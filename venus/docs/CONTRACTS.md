@@ -36,18 +36,34 @@ automated proof. Later proof records retain their own exact scope.
   admission mode is `stdin-ready-focus-v2`.
   Amended on 2026-12-09 (approved by Lucca via desk) by `eon-yp6vg.85`:
   the seat hot-unplug text-input boundary is withdrawn.
+  Amended on 2026-12-11 (EON-C19 and VEN-C19 interface-font amendments approved
+  under the owner's delegation, 2026-12-11, including the 2026-12-11 desk call
+  on interface-font failure and equal-name default selection) by `eon-l41xa`:
+  independent interface-font startup resolution with packaged-provenance default
+  and diagnostic fallback.
 - **Consumer:** One direct or caller-launched Venus surface.
-- **Trigger:** Optional `--font-family`, repeatable `--font-fallback`,
-  `--font-size`, `--line-height`, `--columns`, and `--rows` startup options.
+- **Trigger:** Optional terminal typography and geometry startup options
+  (`--font-family`, repeatable `--font-fallback`, `--font-size`,
+  `--line-height`, `--columns`, `--rows`) and optional interface-font startup
+  inputs documented in [`LAUNCH.md`](LAUNCH.md#typography-and-initial-size).
 - **Result:** Installed primary monospace and ordered fallback families feed the
   existing shaper. One `CellMetrics` grid owns rendering, resize, pointer and
   selection geometry, scrolling, cursor, IME and accessibility. Family names
   are nonempty trimmed UTF-8 without controls, at most 128 bytes; at most eight
   fallbacks are accepted. Nominal font size is 6–96 logical px (default 16);
   line height is 1–3 times that size (default 1.125). Named overrides precede
-  specialty/platform fallback, except for colour emoji below. No font override
-  preserves existing font choice and specialty handling; no overrides preserve
-  10 by 18 logical cells and the 960 by 600 logical initial window.
+  specialty/platform fallback, except for colour emoji below. No terminal font
+  override preserves existing terminal font choice and specialty handling; no
+  terminal typography or geometry overrides preserve 10 by 18 logical cells and
+  the 960 by 600 logical initial window. Interface-font startup inputs resolve
+  interface text (chrome, headings and dialogs) independently of terminal fonts
+  and without changing terminal font selection or cell metrics: an omitted
+  override selects the caller-named default from packaged font directories by
+  source provenance (never letting host fonts win by accident); an explicit
+  installed family is honoured when both Venus and Rune admit it; and an
+  unavailable or rejected explicit family falls back to the packaged default
+  with a stderr diagnostic. Interface-font inputs take effect at startup only
+  (no live reload).
 - **Accelerando specialty font:** U+100000–U+101FFF route through the existing
   specialty path only when no font override is supplied.
 - **Colour emoji:** A two-cell cluster with emoji presentation (U+FE0F, a
@@ -65,10 +81,13 @@ automated proof. Later proof records retain their own exact scope.
   Compositor sizing policy may override the request; actual resize remains
   authoritative. Later user resizing is not constrained to the initial grid.
 - **Important failures:** Invalid values, duplicate singleton options, absent
-  named families, a non-monospace primary, or impossible initial dimensions
-  fail with bounded diagnostics before terminal presentation/attachment.
-  Native output admission can require an initial window buffer to learn scale.
-  Missing named fonts are not silently substituted. Availability does not
+  named terminal families, no usable interface face (the override is absent or
+  unusable and the packaged default is missing or unloadable), a non-monospace
+  primary, or impossible initial dimensions fail with bounded diagnostics before
+  terminal presentation/attachment. Native output admission can require an
+  initial window buffer to learn scale. Missing named terminal fonts are not
+  silently substituted; an unavailable or rejected interface family falls back
+  to the packaged default with a stderr diagnostic. Availability does not
   promise every Unicode glyph or style variant. No live reload is provided.
 - **Owner:** Venus launch, font fitter, `CellMetrics`, and workspace Scene;
   Orbit retains terminal authority and Eon retains product configuration.

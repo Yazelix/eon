@@ -47,6 +47,31 @@ Typography must leave room for a terminal cell in the initial window, including
 workspace headers, even when columns and rows are omitted.
 These are startup options; Eon owns persistent product configuration.
 
+Internal interface-font startup environment inputs (not a public CLI surface;
+passed via environment so older Venus builds ignore them during EON-C11
+mixed-build reload) resolve interface text (bars, tabs, headings, hints and
+dialogs) independently of terminal typography and without altering terminal font
+selection or cell metrics:
+
+- `EON_VENUS_UI_FONT_DIR` points to the single packaged interface-font
+  directory (supplied by Eon's wrapper on Linux and macOS) that Venus loads
+  into an empty `fontdb::Database` to bind packaged default and fallback faces
+  by source provenance. When `EON_VENUS_UI_FONT_DIR` is present without
+  `EON_VENUS_UI_FONT_DEFAULT` (such as reload from an older supervisor), Venus
+  selects the packaged default face from `EON_VENUS_UI_FONT_DIR` by provenance.
+- `EON_VENUS_UI_FONT_DEFAULT` names the caller's packaged default interface font
+  family.
+- `EON_VENUS_UI_FONT_FAMILY` requests an explicit installed interface family;
+  when it matches `EON_VENUS_UI_FONT_DEFAULT`, Venus selects the packaged
+  default copy. A valid installed override admitted by both Venus and Rune
+  never depends on `EON_VENUS_UI_FONT_DIR`. If Venus or Rune cannot load or
+  admit the requested family (in either workspace or standalone mode), Venus
+  falls back to the packaged default from `EON_VENUS_UI_FONT_DIR` with a stderr
+  diagnostic; startup fails before terminal presentation only when no usable
+  interface face exists at all (override absent or unusable, and the packaged
+  default missing or unloadable). Malformed names fail before window creation,
+  and no live reload is provided.
+
 ## Attachment and recovery
 
 Without an argument, Venus uses Orbit's default socket:

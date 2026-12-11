@@ -25,6 +25,15 @@ names the old key and its replacement.
   is still its own. `eon run -- COMMAND` still runs in the first pane when
   terminal-1 is held. The start error no longer says to resolve the launch
   record by hand (`eon-4bban`, EON-C15).
+- Configurable interface font with packaged Open Sans default
+  (`[terminal] ui_font_family`): Eon packages Open Sans (`open-sans` 1.11,
+  Apache-2.0) on Linux and macOS and binds interface chrome, headings, hints
+  and dialogs to the packaged face by default so host fonts never win
+  accidentally. Set `[terminal] ui_font_family` to use another installed
+  interface font; unavailable or unusable families fall back to packaged Open
+  Sans with a diagnostic in the window log. Machines without host Open Sans
+  move from DejaVu Sans to Open Sans for interface text; terminal font
+  resolution is unchanged (`eon-l41xa`, EON-C19, VEN-C19).
 - Eon Bar quota and system chips use the same gap between their icon and value
   (`eon-t9ka2`).
 - Experimental: `eon pane wait PANE|POPUP --until settled|needs-input|attention|ended

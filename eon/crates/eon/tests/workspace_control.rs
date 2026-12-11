@@ -9296,6 +9296,7 @@ fn invalid_presentation_configuration_precedes_supervisor_generation_and_childre
             ("[terminal]\nline_height = 0.9\n", "line_height"),
             ("[terminal]\nfont_family = ' Font'\n", "font_family"),
             ("[terminal]\nfont_fallbacks = ['']\n", "font_fallbacks"),
+            ("[terminal]\nui_font_family = ' Font'\n", "ui_font_family"),
             ("[terminal]\ncolumns = 0\n", "columns"),
             ("[terminal]\nrows = 65536\n", "rows"),
             ("[terminal]\ncolumns = 1000\nrows = 1000\n", "columns"),

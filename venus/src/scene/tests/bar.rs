@@ -1106,77 +1106,84 @@ fn footer_centres_full_name_keycaps_and_keeps_the_version_clear() {
             assert_eq!(seen, steps, "{clock:?} at scale {scale}");
         }
     }
-    // The same order holds with Eon's packaged font, whose measured widths decide each step,
-    // and a 1280-pixel window keeps every hint centred beside the version.
+    // The same order holds with Eon's packaged Open Sans and with DejaVu Sans as an alternative.
     let font = std::env::var_os("EON_VENUS_TEST_SANS_FONT")
-        .expect("EON_VENUS_TEST_SANS_FONT names Eon's packaged DejaVu Sans; run in nix develop");
-    let mut fonts = crate::render::FontSetup::new(&crate::render::FontSettings::default()).unwrap();
-    fonts
-        .set_header_font_file(std::path::Path::new(&font))
+        .expect("EON_VENUS_TEST_SANS_FONT names Eon's packaged Open Sans; run in nix develop");
+    for alt in [None, Some("DejaVu Sans")] {
+        let mut fonts = crate::render::FontSetup::new(&crate::render::FontSettings {
+            ui_family: alt.map(str::to_owned),
+            ..crate::render::FontSettings::default()
+        })
         .unwrap();
-    for scale in [1.0, 2.0] {
-        let metrics = fonts.metrics(scale);
-        for (clock, steps) in clocks(metrics) {
-            let seen = sweep_footer(&hints, scale, metrics, clock, |text: &str| {
-                fonts.measure_header_text(metrics, text)
-            });
-            assert_eq!(seen, steps, "{clock:?} in DejaVu Sans at scale {scale}");
-            let scene = ShortcutHintsScene::new(
-                hints.clone(),
-                PhysicalSize::new((1280.0 * scale) as u32, (800.0 * scale) as u32),
-                metrics,
-                Some("EON 0.1.18".len() as f32 * metrics.width),
-                clock,
-                |text| fonts.measure_header_text(metrics, text),
-            );
-            let left = scene.groups[0].rect.left;
-            let right = scene.pieces.last().unwrap().rect.right();
-            assert!(scene.complete);
-            assert!(((left + right) / 2.0 - 640.0 * scale as f32).abs() < 0.5);
-            // The clock's text starts as far from the left edge as the version's ends from the
-            // right, on the same row.
-            if let Some(clock) = scene.clock {
-                let version = scene.version.unwrap();
-                assert_eq!(clock.left, 1280.0 * scale as f32 - version.right());
-                assert_eq!((clock.top, clock.height), (version.top, version.height));
-            }
+        match alt {
+            None => fonts
+                .set_header_font_file(std::path::Path::new(&font))
+                .unwrap(),
+            Some(name) => assert_eq!(fonts.sans_serif_family_name(), Some(name)),
         }
-        // With the terminal focused (keycaps only), at the widths the bead names: 1280 and 800
-        // show the clock, the centred full names and the version; 400 keeps the full names
-        // without either; 330 takes the short legends.
-        let keycaps = hints
-            .iter()
-            .filter(|hint| !hint.modifiers.is_empty())
-            .cloned()
-            .collect::<Vec<_>>();
-        for (logical, shown, full) in [
-            (1280, true, true),
-            (800, true, true),
-            (400, false, true),
-            (330, false, false),
-        ] {
-            let width = (logical as f64 * scale) as u32;
-            let scene = ShortcutHintsScene::new(
-                keycaps.clone(),
-                PhysicalSize::new(width, (800.0 * scale) as u32),
-                metrics,
-                Some("EON 0.1.18".len() as f32 * metrics.width),
-                Some(5.0 * metrics.width),
-                |text| fonts.measure_header_text(metrics, text),
-            );
-            assert_eq!(scene.clock.is_some(), shown, "{logical} at {scale}");
-            assert_eq!(scene.version.is_some(), shown, "{logical} at {scale}");
-            assert_eq!(
-                scene.groups[0].legend == "Alt",
-                full,
-                "{logical} at {scale}"
-            );
-            let left = scene.groups[0].rect.left;
-            let right = scene.groups.last().unwrap().rect.right();
-            assert!(
-                ((left + right) / 2.0 - width as f32 / 2.0).abs() < 0.5,
-                "{logical}"
-            );
+        for scale in [1.0, 2.0] {
+            let metrics = fonts.metrics(scale);
+            for (clock, steps) in clocks(metrics) {
+                let seen = sweep_footer(&hints, scale, metrics, clock, |text: &str| {
+                    fonts.measure_header_text(metrics, text)
+                });
+                assert_eq!(seen, steps, "{clock:?} in {alt:?} at scale {scale}");
+                let scene = ShortcutHintsScene::new(
+                    hints.clone(),
+                    PhysicalSize::new((1280.0 * scale) as u32, (800.0 * scale) as u32),
+                    metrics,
+                    Some("EON 0.1.18".len() as f32 * metrics.width),
+                    clock,
+                    |text| fonts.measure_header_text(metrics, text),
+                );
+                let left = scene.groups[0].rect.left;
+                let right = scene.pieces.last().unwrap().rect.right();
+                assert!(scene.complete);
+                assert!(((left + right) / 2.0 - 640.0 * scale as f32).abs() < 0.5);
+                if let Some(clock) = scene.clock {
+                    let version = scene.version.unwrap();
+                    assert_eq!(clock.left, 1280.0 * scale as f32 - version.right());
+                    assert_eq!((clock.top, clock.height), (version.top, version.height));
+                }
+            }
+            let keycaps = hints
+                .iter()
+                .filter(|hint| !hint.modifiers.is_empty())
+                .cloned()
+                .collect::<Vec<_>>();
+            for (logical, shown, full) in [
+                (1280, true, true),
+                (800, true, true),
+                (400, false, true),
+                (330, false, false),
+            ] {
+                let width = (logical as f64 * scale) as u32;
+                let scene = ShortcutHintsScene::new(
+                    keycaps.clone(),
+                    PhysicalSize::new(width, (800.0 * scale) as u32),
+                    metrics,
+                    Some("EON 0.1.18".len() as f32 * metrics.width),
+                    Some(5.0 * metrics.width),
+                    |text| fonts.measure_header_text(metrics, text),
+                );
+                assert_eq!(scene.clock.is_some(), shown, "{alt:?} {logical} at {scale}");
+                assert_eq!(
+                    scene.version.is_some(),
+                    shown,
+                    "{alt:?} {logical} at {scale}"
+                );
+                assert_eq!(
+                    scene.groups[0].legend == "Alt",
+                    full,
+                    "{alt:?} {logical} at {scale}"
+                );
+                let left = scene.groups[0].rect.left;
+                let right = scene.groups.last().unwrap().rect.right();
+                assert!(
+                    ((left + right) / 2.0 - width as f32 / 2.0).abs() < 0.5,
+                    "{alt:?} {logical}"
+                );
+            }
         }
     }
     // While the inbox is open, its keys alone centre.

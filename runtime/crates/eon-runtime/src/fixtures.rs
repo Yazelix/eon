@@ -128,6 +128,7 @@ pub(crate) fn inputs() -> Inputs {
                 cursor_trail_duration: None,
                 font_family: None,
                 font_fallbacks: Vec::new(),
+                ui_font_family: "Fixture UI Sans".into(),
                 font_size: None,
                 line_height: None,
                 columns: None,

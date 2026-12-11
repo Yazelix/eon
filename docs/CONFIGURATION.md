@@ -765,6 +765,7 @@ font_fallbacks = ["Symbols Nerd Font Mono", "Accelerando Terminal"] # Ordered fa
 padding_color = "extend" # How terminal padding takes its background colour.
 pane_frames = true # Draw rounded pane frames.
 # rows: unset. Let the window choose initial rows when omitted.
+ui_font_family = "Open Sans" # Interface font family for bars, tabs, headings and dialogs.
 
 [panels]
 heading = "connected" # Panel heading position: notch or connected. Applies on open, reopen or reload.
@@ -1280,9 +1281,20 @@ accepts 6–96 logical pixels, line height accepts 1–3, and a supplied columns
 rows pair must fit 100,000 cells. `font_fallbacks` accepts an ordered array of at
 most eight installed family names. The built-in order is listed above, so alien
 glyphs avoid searching all installed fonts.
-An explicit list replaces that order. The terminal package includes fonts for
-ordinary text, Nerd Font icons, Accelerando and, on Linux, Noto Color Emoji; it
-does not install them system-wide.
+An explicit list replaces that order. `ui_font_family` selects the interface
+font family for the Eon Bar, tabs, headings, hints and dialogs (default
+`"Open Sans"`, packaged with Eon). Names follow the same syntax rules as
+`font_family` (nonempty trimmed UTF-8, up to 128 bytes, no control characters).
+Omitting it uses Eon's packaged Open Sans (host fonts never override the
+default by accident). Setting `ui_font_family = "Open Sans"` also selects Eon's
+packaged copy rather than a host-installed Open Sans, the same as omitting it.
+Setting it to an unavailable or unusable family falls
+back to packaged Open Sans and logs a diagnostic rather than failing startup.
+It applies when a window opens, reopens or reloads (`eon window reload`).
+Terminal cell font resolution (`font_family`, `font_fallbacks`) is unchanged.
+The terminal package includes Open Sans for interface text, DejaVu for ordinary
+text, Nerd Font icons, Accelerando and, on Linux, Noto Color Emoji; it does not
+install them system-wide.
 Compositors may ignore blur or initial window
 sizing.
 

@@ -26,10 +26,16 @@ pub fn run_venus() -> Result {
 }
 
 fn launch_arguments_from_env() -> Result<launch::LaunchArguments> {
-    launch::launch_arguments(
+    let mut args = launch::launch_arguments(
         std::env::args_os().skip(1),
         std::env::var_os("EON_VENUS_PRESENTATION_CONTROL"),
-    )
+    )?;
+    launch::apply_ui_font_env(
+        &mut args.fonts,
+        std::env::var_os("EON_VENUS_UI_FONT_DEFAULT"),
+        std::env::var_os("EON_VENUS_UI_FONT_FAMILY"),
+    )?;
+    Ok(args)
 }
 
 #[cfg(test)]

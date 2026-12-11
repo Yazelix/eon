@@ -681,9 +681,10 @@ pub(super) mod tests {
             fallbacks: vec!["Venus Fallback A".into(), "Venus Fallback B".into()],
             size: 20.0,
             line_height: 1.5,
+            ..FontSettings::default()
         };
         for expected in ["Venus Fallback A", "Venus Fallback B"] {
-            let mut fonts = FontSetup::resolve(&settings, make_system()).unwrap();
+            let mut fonts = FontSetup::resolve(&settings, make_system(), None).unwrap();
             for scale in [1.0, 1.25, 1.5, 2.0] {
                 let metrics = fonts.metrics(scale);
                 assert_eq!(metrics.height, (30.0 * scale as f32).round());
@@ -731,7 +732,7 @@ pub(super) mod tests {
         }
         settings.family = Some("Missing Venus Font".into());
         assert!(
-            FontSetup::resolve(&settings, make_system())
+            FontSetup::resolve(&settings, make_system(), None)
                 .err()
                 .unwrap()
                 .to_string()
@@ -740,7 +741,7 @@ pub(super) mod tests {
         settings.family = None;
         settings.fallbacks = vec!["Missing Venus Fallback".into()];
         assert!(
-            FontSetup::resolve(&settings, make_system())
+            FontSetup::resolve(&settings, make_system(), None)
                 .err()
                 .unwrap()
                 .to_string()
@@ -749,7 +750,7 @@ pub(super) mod tests {
         settings.family = Some("DejaVu Sans".into());
         settings.fallbacks.clear();
         assert!(
-            FontSetup::resolve(&settings, FontSystem::new())
+            FontSetup::resolve(&settings, FontSystem::new(), None)
                 .err()
                 .unwrap()
                 .to_string()

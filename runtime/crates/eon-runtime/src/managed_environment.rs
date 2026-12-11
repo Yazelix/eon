@@ -667,6 +667,7 @@ pub struct TerminalConfig {
     pub cursor_trail_duration: Option<f32>,
     pub font_family: Option<String>,
     pub font_fallbacks: Vec<String>,
+    pub ui_font_family: String,
     pub font_size: Option<f32>,
     pub line_height: Option<f32>,
     pub columns: Option<u16>,
@@ -688,6 +689,7 @@ struct TerminalSettings {
     cursor_trail_duration: Option<f32>,
     font_family: Option<String>,
     font_fallbacks: Option<Vec<String>>,
+    ui_font_family: Option<String>,
     font_size: Option<f32>,
     line_height: Option<f32>,
     columns: Option<u16>,
@@ -876,6 +878,10 @@ fn configuration_metadata() -> &'static [ConfigKey] {
                 "Ordered fallback font families.", WINDOW,
                 bounds: {"max_items": 8, "item_min_length": 1, "item_max_length": 128},
                 rules: &["Trimmed names without controls; Venus admission requires installed fallback families."];
+            "terminal.ui_font_family", "string",
+                "Interface font family for bars, tabs, headings and dialogs.", WINDOW,
+                bounds: {"min_length": 1, "max_length": 128},
+                rules: &["Trimmed, no control characters; an unavailable or unusable family falls back to the packaged default with a diagnostic."];
             "terminal.font_size", "number",
                 "Let Venus choose the font size when omitted.", WINDOW,
                 bounds: {"minimum": 6.0, "maximum": 96.0};
@@ -1155,6 +1161,7 @@ fn all_defaults_config(defaults: &Defaults) -> Result<serde_json::Value, String>
             cursor_trail_duration: defaults.terminal.cursor_trail_duration,
             font_family: defaults.terminal.font_family.clone(),
             font_fallbacks: Some(defaults.terminal.font_fallbacks.clone()),
+            ui_font_family: Some(defaults.terminal.ui_font_family.clone()),
             font_size: defaults.terminal.font_size,
             line_height: defaults.terminal.line_height,
             columns: defaults.terminal.columns,
@@ -1678,6 +1685,9 @@ fn resolve_terminal(
         font_fallbacks: settings
             .font_fallbacks
             .unwrap_or_else(|| base.font_fallbacks.clone()),
+        ui_font_family: settings
+            .ui_font_family
+            .unwrap_or_else(|| base.ui_font_family.clone()),
         font_size: settings.font_size.or(base.font_size),
         line_height: settings.line_height.or(base.line_height),
         columns: settings.columns.or(base.columns),
@@ -1732,6 +1742,7 @@ fn resolve_terminal(
                 .iter()
                 .map(|family| ("font_fallbacks", family)),
         )
+        .chain([("ui_font_family", &terminal.ui_font_family)])
     {
         if !launch::font_family(family) {
             return Err(format!(
@@ -4582,6 +4593,14 @@ nested = { value = true }
         let presentation = f.terminal().unwrap();
         assert_eq!(presentation.background_opacity, 0.6);
         assert!(presentation.background_blur);
+        assert_eq!(presentation.ui_font_family, "Fixture UI Sans");
+        assert_eq!(
+            f.write("[terminal]\nui_font_family = \"DejaVu Sans\"\n")
+                .terminal()
+                .unwrap()
+                .ui_font_family,
+            "DejaVu Sans"
+        );
 
         for (source, expected_opacity, expected_blur) in [
             ("", 0.6, true),
@@ -4636,12 +4655,24 @@ nested = { value = true }
                 "[terminal]\nbackground_blur = true\nbackground_blur = false\n",
                 "background_blur",
             ),
+            ("[terminal]\nui_font_family = \"\"\n", "ui_font_family"),
+            ("[terminal]\nui_font_family = \" Font\"\n", "ui_font_family"),
+            ("[terminal]\nui_font_family = \"x\\n\"\n", "ui_font_family"),
         ] {
             assert!(
                 f.write(source).terminal().unwrap_err().contains(field),
-                "invalid {field} configuration did not name its field"
+                "invalid {field}"
             );
         }
+        assert!(
+            f.write(&format!(
+                "[terminal]\nui_font_family = \"{}\"\n",
+                "a".repeat(129)
+            ))
+            .terminal()
+            .unwrap_err()
+            .contains("ui_font_family")
+        );
     }
 
     #[test]

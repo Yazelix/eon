@@ -711,6 +711,13 @@ fn venus_command(
             command.arg(flag).arg(value);
         }
     }
+    let ui_default = &inputs.defaults.terminal.ui_font_family;
+    command.env("EON_VENUS_UI_FONT_DEFAULT", ui_default);
+    if terminal.ui_font_family != *ui_default {
+        command.env("EON_VENUS_UI_FONT_FAMILY", &terminal.ui_font_family);
+    } else {
+        command.env_remove("EON_VENUS_UI_FONT_FAMILY");
+    }
     if mode == LaunchMode::Workspace {
         if let Some(color) = &terminal.focus_color {
             command.arg("--focus-color").arg(color);
@@ -12377,42 +12384,58 @@ rows = 30
         )
         .unwrap();
         for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
-            let terminal = read_terminal(&root, &inputs.defaults).unwrap();
-            let command = venus_command(
-                &inputs,
-                &inputs.venus,
-                &root,
-                Path::new("/orbit.sock"),
-                mode,
-                &terminal,
-                &inputs.defaults.bar(),
-                "eon",
-                true,
-                true,
-                true,
-                true,
-            );
-            let args = command
-                .get_args()
-                .map(|value| value.to_str().unwrap())
-                .collect::<Vec<_>>();
-            assert!(args.windows(14).any(|args| args
-                == [
-                    "--font-family",
-                    "DejaVu Sans Mono",
-                    "--font-fallback",
-                    "DejaVu Sans",
-                    "--font-fallback",
-                    "Symbols Nerd Font Mono",
-                    "--font-size",
-                    "20.5",
-                    "--line-height",
-                    "1.5",
-                    "--columns",
-                    "100",
-                    "--rows",
-                    "30"
-                ]));
+            for explicit in [None, Some("Fixture UI Sans"), Some("DejaVu Sans")] {
+                let mut terminal = read_terminal(&root, &inputs.defaults).unwrap();
+                if let Some(fam) = explicit {
+                    terminal.ui_font_family = fam.into();
+                }
+                let command = venus_command(
+                    &inputs,
+                    &inputs.venus,
+                    &root,
+                    Path::new("/orbit.sock"),
+                    mode,
+                    &terminal,
+                    &inputs.defaults.bar(),
+                    "eon",
+                    true,
+                    true,
+                    true,
+                    true,
+                );
+                let args = command
+                    .get_args()
+                    .map(|value| value.to_str().unwrap())
+                    .collect::<Vec<_>>();
+                assert!(args.windows(14).any(|w| w
+                    == [
+                        "--font-family",
+                        "DejaVu Sans Mono",
+                        "--font-fallback",
+                        "DejaVu Sans",
+                        "--font-fallback",
+                        "Symbols Nerd Font Mono",
+                        "--font-size",
+                        "20.5",
+                        "--line-height",
+                        "1.5",
+                        "--columns",
+                        "100",
+                        "--rows",
+                        "30",
+                    ]));
+                assert!(!args.iter().any(|a| a.starts_with("--ui-font-")));
+                let envs: std::collections::HashMap<_, _> = command
+                    .get_envs()
+                    .map(|(k, v)| (k.to_str().unwrap(), v.and_then(|v| v.to_str())))
+                    .collect();
+                assert_eq!(
+                    envs.get("EON_VENUS_UI_FONT_DEFAULT"),
+                    Some(&Some("Fixture UI Sans"))
+                );
+                let want = (explicit == Some("DejaVu Sans")).then_some("DejaVu Sans");
+                assert_eq!(envs.get("EON_VENUS_UI_FONT_FAMILY"), Some(&want));
+            }
         }
     }
 

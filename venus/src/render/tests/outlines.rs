@@ -9,7 +9,8 @@ fn panel_heading_fonts() -> glyphon::FontSystem {
         &std::env::var_os("EON_VENUS_TEST_SANS_FONT").expect("run through nix develop -c eon-test"),
     ))
     .unwrap();
-    db.set_sans_serif_family("DejaVu Sans");
+    let family = db.faces().next().unwrap().families[0].0.clone();
+    db.set_sans_serif_family(family);
     glyphon::FontSystem::new_with_locale_and_db("en-US".into(), db)
 }
 
@@ -135,9 +136,9 @@ fn panel_heading_notch_draw_inputs_are_stable() {
     };
     // Hash draw inputs with platform-independent fixture text, not shaping metadata.
     for (scale, expected) in [
-        (1.0_f32, 0xdaf7624831bbf986_u64),
-        (1.125, 0x7d14d19757d49d55),
-        (2.0, 0x9af2c1fc8f559851),
+        (1.0_f32, 0xeb09b144c4dab870_u64),
+        (1.125, 0xdfece9740c93cf3b),
+        (2.0, 0x11cf3dc0e178e6e8),
     ] {
         let mut digest = 0xcbf29ce484222325_u64;
         for size in [16.0, 48.0, 96.0] {
@@ -357,10 +358,10 @@ fn connected_pane_stack_and_header_band_draw_inputs_are_stable() {
         digests.push(digest);
     }
     assert!(cache_checks > 0);
-    // Recorded before the contour extraction, with the packaged test sans face.
+    // Recorded with Eon's packaged Open Sans test sans face.
     assert_eq!(
         digests,
-        [0xb927ec6ec008ba0b, 0x939081b6c6b09945, 0xc91fb2ed20aaee93],
+        [0x6ab306bab883ed88, 0x62dddfddb55732ac, 0xdd1659f4ba081ea1],
     );
 }
 

@@ -2122,18 +2122,15 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         application.workspace_model.apply(response);
     }
     // VEN-C19: fonts and the initial grid are known before the window exists.
-    let mut fonts = FontSetup::with_directories(
+    let (fonts, dialog_font) = FontSetup::admit_startup(
         &application.fonts,
         std::env::var_os("EON_VENUS_FONT_DIRS").as_deref(),
+        std::env::var_os("EON_VENUS_UI_FONT_DIR").as_deref(),
+        application.workspace_socket.is_some(),
     )?;
-    let dialog_font = application
-        .workspace_socket
-        .is_some()
-        .then(|| {
-            let mut text = rune::text::TextSystem::new_local(&[], ("Inter", "ui-monospace"));
-            rune::text::lend(&mut text, || fonts.rune_dialog_font())
-        })
-        .transpose()?;
+    if let Some(warning) = &fonts.ui_font_warning {
+        eprintln!("{warning}");
+    }
     let initial = initial_window_size(
         application.columns,
         application.rows,

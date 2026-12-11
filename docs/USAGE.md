@@ -887,7 +887,7 @@ this order: the cluster moves to stay one padding clear of the clock and the
 version label, then the version label hides, then the clock hides, then keys
 without modifiers drop whole (`Escape terminal` last), and in the narrowest
 windows the keycaps switch to the short legends `A`, `CA`, `AS` and `CAS`;
-keycaps never drop. With Eon's packaged font (DejaVu Sans) at the default size,
+keycaps never drop. With Eon's packaged interface font (Open Sans) at the default size,
 a 1280-pixel-wide window shows every hint centred, clear of the clock and the
 version label; with the terminal focused, an 800-pixel window still shows
 both, a 400-pixel window the full-name keycaps alone, and a 330-pixel window

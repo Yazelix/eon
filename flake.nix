@@ -665,6 +665,7 @@
           ];
           venusFonts = [
             pkgs.dejavu_fonts
+            pkgs.open-sans
             pkgs.nerd-fonts.symbols-only
             anima.packages.${system}.accelerando-font
           ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.noto-fonts-color-emoji ];
@@ -683,15 +684,17 @@
           '';
           # Venus reads Eon's fonts through fontconfig on Linux. On macOS its
           # font database ignores fontconfig and reads EON_VENUS_FONT_DIRS.
-          venusFontEnvironment =
-            if pkgs.stdenv.isLinux then
-              { FONTCONFIG_FILE = "${venusFontsConf}"; }
-            else
-              { EON_VENUS_FONT_DIRS = lib.concatStringsSep ":" venusFonts; };
+          # Both platforms load packaged UI faces from EON_VENUS_UI_FONT_DIR.
+          venusFontEnvironment = {
+            EON_VENUS_UI_FONT_DIR = "${pkgs.open-sans}/share/fonts/truetype";
+          } // (if pkgs.stdenv.isLinux then
+            { FONTCONFIG_FILE = "${venusFontsConf}"; }
+          else
+            { EON_VENUS_FONT_DIRS = lib.concatStringsSep ":" venusFonts; });
           # Venus's hint fit test measures this exact packaged file, not whichever
-          # DejaVu Sans the host also has.
+          # Open Sans the host also has.
           venusTestEnvironment = {
-            EON_VENUS_TEST_SANS_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
+            EON_VENUS_TEST_SANS_FONT = "${pkgs.open-sans}/share/fonts/truetype/OpenSans-Regular.ttf";
             EON_VENUS_TEST_FONT_COLLECTION = "${pkgs.noto-fonts-cjk-sans}/share/fonts/opentype/noto-cjk/NotoSansCJK-VF.otf.ttc";
           };
           venusVulkanDrivers = lib.optionalAttrs pkgs.stdenv.isLinux (

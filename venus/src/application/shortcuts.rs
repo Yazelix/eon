@@ -804,41 +804,47 @@ mod tests {
         use crate::{FontSettings, FontSetup, ShortcutHintsScene};
 
         let entries = default_entries();
-        // Eon's packaged sans face, the exact file its Nix build and dev shell name, which hosts
-        // without their own fontconfig use. A host's sans-serif alias, such as Open Sans, may set
-        // hints narrower; another copy of DejaVu Sans may differ.
-        let font = std::env::var_os("EON_VENUS_TEST_SANS_FONT").expect(
-            "EON_VENUS_TEST_SANS_FONT names Eon's packaged DejaVu Sans; run in nix develop",
-        );
-        let mut fonts = FontSetup::new(&FontSettings::default()).unwrap();
-        fonts
-            .set_header_font_file(std::path::Path::new(&font))
+        // Measure Eon's packaged Open Sans (the exact file its Nix build and dev shell name) and
+        // DejaVu Sans as an explicit wider alternative so both fit at 1280px.
+        let font = std::env::var_os("EON_VENUS_TEST_SANS_FONT")
+            .expect("EON_VENUS_TEST_SANS_FONT names Eon's packaged Open Sans; run in nix develop");
+        for family in [None, Some("DejaVu Sans")] {
+            let mut fonts = FontSetup::new(&FontSettings {
+                ui_family: family.map(str::to_owned),
+                ..FontSettings::default()
+            })
             .unwrap();
-        // On a 13-inch 2560x1600 panel at scale 2, the bar keeps every keycap and expanded hint
-        // centred, clear of the clock and the version label, while the terminal or the tabs have
-        // focus.
-        for focus in [WorkspaceFocus::Terminal, WorkspaceFocus::Tabs] {
-            let hints = shortcut_hints_for(
-                NativePlatform::Linux,
-                focus,
-                &entries,
-                Sidebar::Open,
-                true,
-                Default::default(),
-            );
-            for scale in [1.0, 2.0] {
-                let metrics = fonts.metrics(scale);
-                let size =
-                    winit::dpi::PhysicalSize::new((1280.0 * scale) as u32, (800.0 * scale) as u32);
-                let scene = ShortcutHintsScene::new(
-                    hints.clone(),
-                    size,
-                    metrics,
-                    Some("EON 0.1.18".len() as f32 * metrics.width),
-                    Some("00:00".len() as f32 * metrics.width + metrics.padding * 2.0),
-                    |text| fonts.measure_header_text(metrics, text),
+            match family {
+                None => fonts
+                    .set_header_font_file(std::path::Path::new(&font))
+                    .unwrap(),
+                Some(name) => assert_eq!(fonts.sans_serif_family_name(), Some(name)),
+            }
+            for focus in [WorkspaceFocus::Terminal, WorkspaceFocus::Tabs] {
+                let hints = shortcut_hints_for(
+                    NativePlatform::Linux,
+                    focus,
+                    &entries,
+                    Sidebar::Open,
+                    true,
+                    Default::default(),
                 );
-                assert!(scene.complete, "{focus:?} at scale {scale}");
+                for scale in [1.0, 2.0] {
+                    let metrics = fonts.metrics(scale);
+                    let size = winit::dpi::PhysicalSize::new(
+                        (1280.0 * scale) as u32,
+                        (800.0 * scale) as u32,
+                    );
+                    let scene = ShortcutHintsScene::new(
+                        hints.clone(),
+                        size,
+                        metrics,
+                        Some("EON 0.1.18".len() as f32 * metrics.width),
+                        Some("00:00".len() as f32 * metrics.width + metrics.padding * 2.0),
+                        |text| fonts.measure_header_text(metrics, text),
+                    );
+                    assert!(scene.complete, "{family:?} {focus:?} at scale {scale}");
+                }
             }
         }
     }

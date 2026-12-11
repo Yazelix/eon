@@ -1932,7 +1932,7 @@ impl Application {
         let initial_scale_pending = startup_admission
             || columns.is_some()
             || rows.is_some()
-            || fonts != FontSettings::default();
+            || fonts.has_terminal_override();
         let transport_events = events.clone();
         let workspace_events = events.clone();
         Self {

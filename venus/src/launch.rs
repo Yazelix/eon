@@ -395,6 +395,7 @@ pub(super) fn launch_arguments(
         fallbacks,
         size: font_size.unwrap_or(defaults.size),
         line_height: line_height.unwrap_or(defaults.line_height),
+        ..defaults
     };
     fonts.validate()?;
     if columns == Some(0)
@@ -446,6 +447,16 @@ pub(super) fn launch_arguments(
         columns,
         rows,
     })
+}
+
+pub(super) fn apply_ui_font_env(
+    fonts: &mut FontSettings,
+    ui_default: Option<OsString>,
+    ui_family: Option<OsString>,
+) -> Result {
+    let str_opt = |v: Option<OsString>| v.map(|v| v.into_string().map_err(|_| USAGE)).transpose();
+    (fonts.ui_default, fonts.ui_family) = (str_opt(ui_default)?, str_opt(ui_family)?);
+    Ok(fonts.validate()?)
 }
 
 fn option_value<T: std::str::FromStr>(slot: &mut Option<T>, value: Option<OsString>) -> Result {
@@ -1371,25 +1382,42 @@ mod tests {
     fn typography_options_are_bounded_and_composable() {
         let parse =
             |arguments: &[&str]| launch_arguments(arguments.iter().map(OsString::from), None);
-        assert!(
-            parse(&[
-                "--font-family",
-                "DejaVu Sans Mono",
-                "--font-fallback",
-                "DejaVu Sans",
-                "--font-size",
-                "20",
-                "--line-height",
-                "1.5",
-                "--columns",
-                "100",
-                "--rows",
-                "30",
-                "--workspace",
-                "eon.sock"
-            ])
-            .is_ok()
-        );
+        let mut ui = parse(&[
+            "--font-family",
+            "DejaVu Sans Mono",
+            "--font-fallback",
+            "DejaVu Sans",
+            "--font-size",
+            "20",
+            "--line-height",
+            "1.5",
+            "--columns",
+            "100",
+            "--rows",
+            "30",
+            "--workspace",
+            "eon.sock",
+        ])
+        .unwrap();
+        assert_eq!((&ui.fonts.ui_default, &ui.fonts.ui_family), (&None, &None));
+        apply_ui_font_env(
+            &mut ui.fonts,
+            Some("Open Sans".into()),
+            Some("DejaVu Sans".into()),
+        )
+        .unwrap();
+        assert_eq!(ui.fonts.ui_default.as_deref(), Some("Open Sans"));
+        assert_eq!(ui.fonts.ui_family.as_deref(), Some("DejaVu Sans"));
+        use std::os::unix::ffi::OsStringExt;
+        for (d, f) in [
+            (Some(OsString::from("")), None),
+            (None, Some(OsString::from(" Font"))),
+            (Some(OsString::from("x\n")), None),
+            (None, Some(OsString::from_vec(vec![0xff]))),
+        ] {
+            let mut fonts = FontSettings::default();
+            assert!(apply_ui_font_env(&mut fonts, d, f).is_err());
+        }
         for args in [
             vec!["--font-size", "NaN"],
             vec!["--font-size", "5.9"],

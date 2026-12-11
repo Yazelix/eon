@@ -95,6 +95,7 @@ pub(crate) fn inputs(launch: Result<eon_runtime::LaunchInputs, String>) -> Input
                     "Symbols Nerd Font Mono".into(),
                     "Accelerando Terminal".into(),
                 ],
+                ui_font_family: "Open Sans".into(),
                 font_size: None,
                 line_height: None,
                 columns: None,

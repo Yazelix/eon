@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- VEN-C19: interface text (bars, tabs, headings, hints and dialogs) resolves
+  independently of terminal typography via internal startup environment inputs
+  (`EON_VENUS_UI_FONT_DEFAULT`, `EON_VENUS_UI_FONT_FAMILY`,
+  `EON_VENUS_UI_FONT_DIR`), binding packaged defaults by source provenance and
+  falling back to the packaged default with a stderr diagnostic when an explicit
+  interface family is unavailable or rejected by Rune (`eon-l41xa`, EON-C19 and
+  VEN-C19 interface-font amendments approved under the owner's delegation,
+  2026-12-11, including the 2026-12-11 desk call on interface-font failure and
+  equal-name default selection).
+
 - VEN-C21: every Eon Bar chip's icon sits in one shared icon box and its value
   starts one icon gap after that box, keeping slot widths fixed as readings
   change (`eon-t9ka2`, approved by Lucca 2026-12-09).

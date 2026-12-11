@@ -124,7 +124,8 @@
       "line_height": 1.25,
       "padding_color": "background",
       "pane_frames": false,
-      "rows": 40
+      "rows": 40,
+      "ui_font_family": "Fixture UI Sans"
     }
   },
   "warnings": []

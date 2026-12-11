@@ -9043,9 +9043,20 @@ mod tests {
             .expect("run in nix develop with the exact packaged sans fixture");
         let mut db = fontdb::Database::new();
         db.load_font_file(std::path::Path::new(&font)).unwrap();
-        db.set_sans_serif_family("DejaVu Sans");
-        db.set_monospace_family("DejaVu Sans");
+        let family = db.faces().next().unwrap().families[0].0.clone();
+        db.set_sans_serif_family(&family);
+        db.set_monospace_family(&family);
         FontSystem::new_with_locale_and_db("en-US".into(), db)
+    }
+
+    fn test_sans_variants() -> [FontSystem; 2] {
+        let dejavu = FontSetup::new(&FontSettings {
+            ui_family: Some("DejaVu Sans".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(dejavu.sans_serif_family_name(), Some("DejaVu Sans"));
+        [test_sans(), dejavu.font_system]
     }
 
     #[test]
@@ -9093,6 +9104,17 @@ mod tests {
     #[test]
     fn zoom_marker_uses_the_shared_restore_glyph_and_fits_without_symbol_fonts() {
         let mut fonts = test_sans();
+        let all = FontSystem::new();
+        let id = all
+            .db()
+            .query(&fontdb::Query {
+                families: &[Family::Name("DejaVu Sans")],
+                ..Default::default()
+            })
+            .unwrap();
+        fonts
+            .db_mut()
+            .push_face_info(all.db().face(id).unwrap().clone());
         for scale in [1.0, 1.3, 2.0] {
             let metrics = CellMetrics::for_scale(scale);
             let plain = "1  eon";
@@ -9124,57 +9146,60 @@ mod tests {
 
     #[test]
     fn tab_text_fits_shaped_width_without_splitting_combining_clusters() {
-        let mut fonts = test_sans();
-        for scale in [1.0, 1.25, 2.0] {
-            let metrics = CellMetrics::for_scale(scale);
-            let available = (crate::contour::tab_max_width(metrics, 1000.0 * scale as f32)
-                - metrics.padding * 2.0)
-                .floor();
-            for label in ["1  eon", "2  machine_vs_aliens"] {
-                let fitted = fit_header_text(&mut fonts, metrics, label, available);
-                assert_eq!(fitted.0, label);
-                assert!(fitted.1 > 0.0 && fitted.1 <= available);
-            }
-            let label = format!("3  {}", "e\u{301}".repeat(80));
-            let (fitted, measured) = fit_header_text(&mut fonts, metrics, &label, available);
-            assert!(measured <= available);
-            let (head, tail) = fitted.split_once('…').expect("long label must elide");
-            assert!(head.starts_with("3  ") && head.ends_with('\u{301}'));
-            assert!(tail.starts_with('e') && tail.ends_with('\u{301}'));
-            assert!(label.starts_with(head) && label.ends_with(tail));
-            let exact = fit_header_text(&mut fonts, metrics, &fitted, f32::INFINITY);
-            assert!((exact.1 - measured).abs() < 0.01);
+        for mut fonts in test_sans_variants() {
+            for scale in [1.0, 1.25, 2.0] {
+                let metrics = CellMetrics::for_scale(scale);
+                let available = (crate::contour::tab_max_width(metrics, 1000.0 * scale as f32)
+                    - metrics.padding * 2.0)
+                    .floor();
+                for label in ["1  eon", "2  machine_vs_aliens"] {
+                    let fitted = fit_header_text(&mut fonts, metrics, label, available);
+                    assert_eq!(fitted.0, label);
+                    assert!(fitted.1 > 0.0 && fitted.1 <= available);
+                }
+                let label = format!("3  {}", "e\u{301}".repeat(80));
+                let (fitted, measured) = fit_header_text(&mut fonts, metrics, &label, available);
+                assert!(measured <= available);
+                let (head, tail) = fitted.split_once('…').expect("long label must elide");
+                assert!(head.starts_with("3  ") && head.ends_with('\u{301}'));
+                assert!(tail.starts_with('e') && tail.ends_with('\u{301}'));
+                assert!(label.starts_with(head) && label.ends_with(tail));
+                let exact = fit_header_text(&mut fonts, metrics, &fitted, f32::INFINITY);
+                assert!((exact.1 - measured).abs() < 0.01);
 
-            let identity_width = fit_header_text(&mut fonts, metrics, "64", f32::INFINITY).1;
-            let fitted =
-                fit_header_text(&mut fonts, metrics, "64  machine_vs_aliens", identity_width);
-            assert_eq!(
-                fitted.0, "64",
-                "keep a fitting identity when the name cannot fit"
-            );
-            assert!(fitted.1 <= identity_width);
-            assert_eq!(
-                fit_header_text(&mut fonts, metrics, "64  eon", 0.0),
-                (String::new(), 0.0)
-            );
+                let identity_width = fit_header_text(&mut fonts, metrics, "64", f32::INFINITY).1;
+                let fitted =
+                    fit_header_text(&mut fonts, metrics, "64  machine_vs_aliens", identity_width);
+                assert_eq!(
+                    fitted.0, "64",
+                    "keep a fitting identity when the name cannot fit"
+                );
+                assert!(fitted.1 <= identity_width);
+                assert_eq!(
+                    fit_header_text(&mut fonts, metrics, "64  eon", 0.0),
+                    (String::new(), 0.0)
+                );
+            }
         }
     }
 
     #[test]
     fn sidebar_tag_fit_keeps_the_prefix_whole_and_elides_only_the_tag() {
         use crate::contour::fit_header_text_after as fit;
-        let (mut fonts, metrics) = (test_sans(), CellMetrics::for_scale(1.0));
-        let (prefix, text) = ("1h · p25 · ", "1h · p25 · eon-eon-agent-lr8sx.39.13");
-        let (n, least) = (prefix.len(), format!("{prefix}…"));
-        let full = fit(&mut fonts, metrics, text, 0, f32::INFINITY).1;
-        let (fitted, measured) = fit(&mut fonts, metrics, text, n, full - 1.0);
-        let tag = fitted.strip_prefix(prefix).expect("the prefix stays whole");
-        let (head, tail) = tag.split_once('…').expect("only the tag elides");
-        assert!(measured <= full - 1.0 && !head.is_empty() && !tail.is_empty());
-        assert!(text[n..].starts_with(head) && text.ends_with(tail));
-        let width = fit(&mut fonts, metrics, &least, 0, f32::INFINITY).1;
-        assert_eq!(fit(&mut fonts, metrics, text, n, width).0, least);
-        assert!(fit(&mut fonts, metrics, text, n, width - 1.0).0.len() < n);
+        let metrics = CellMetrics::for_scale(1.0);
+        for mut fonts in test_sans_variants() {
+            let (prefix, text) = ("1h · p25 · ", "1h · p25 · eon-eon-agent-lr8sx.39.13");
+            let (n, least) = (prefix.len(), format!("{prefix}…"));
+            let full = fit(&mut fonts, metrics, text, 0, f32::INFINITY).1;
+            let (fitted, measured) = fit(&mut fonts, metrics, text, n, full - 1.0);
+            let tag = fitted.strip_prefix(prefix).expect("the prefix stays whole");
+            let (head, tail) = tag.split_once('…').expect("only the tag elides");
+            assert!(measured <= full - 1.0 && !head.is_empty() && !tail.is_empty());
+            assert!(text[n..].starts_with(head) && text.ends_with(tail));
+            let width = fit(&mut fonts, metrics, &least, 0, f32::INFINITY).1;
+            assert_eq!(fit(&mut fonts, metrics, text, n, width).0, least);
+            assert!(fit(&mut fonts, metrics, text, n, width - 1.0).0.len() < n);
+        }
     }
 
     #[test]
@@ -10825,19 +10850,18 @@ mod tests {
     }
 
     /// Tab and workspace chip labels and bottom-bar hint text with descenders, shaped in Eon's
-    /// packaged DejaVu Sans, whose ascent and descent (1.164 em) exceed a terminal line of 1 em
-    /// and nearly fill the default 1.125 em: their ink lies inside their clip bounds, drawn where
-    /// their terminal-height line always drew it. In a chip shorter than the face, the line lifts
-    /// by whole pixels to keep the descenders inside.
+    /// packaged Open Sans and in DejaVu Sans (whose ascent and descent, 1.164 em, exceed a
+    /// terminal line of 1 em and nearly fill the default 1.125 em): their ink lies inside their
+    /// clip bounds, drawn where their terminal-height line always drew it. In a chip shorter than
+    /// the face, the line lifts by whole pixels to keep the descenders inside.
     #[test]
     fn chip_label_descenders_stay_inside_their_clip_and_chip() {
         use eon_workspace_protocol::v51::{
             Column, Pane, PopupGeometry, Sidebar, Snapshot, Tab, WorkspaceInfo,
         };
 
-        let font = std::env::var_os("EON_VENUS_TEST_SANS_FONT").expect(
-            "EON_VENUS_TEST_SANS_FONT names Eon's packaged DejaVu Sans; run in nix develop",
-        );
+        let font = std::env::var_os("EON_VENUS_TEST_SANS_FONT")
+            .expect("EON_VENUS_TEST_SANS_FONT names Eon's packaged Open Sans; run in nix develop");
         let tab = |index: usize, directory: &str| Tab {
             id: format!("t{index}"),
             directory: directory.as_bytes().to_vec(),
@@ -10897,229 +10921,274 @@ mod tests {
             sidebar: Sidebar::Closed,
             attention_queue: Vec::new(),
         };
-        for (line_height, scale) in [
-            (1.0, 1.0),
-            (1.0, 1.25),
-            (1.0, 1.5),
-            (1.0, 2.0),
-            (1.125, 1.0),
-            (1.125, 1.25),
-            (1.125, 1.5),
-            (1.125, 2.0),
-        ] {
-            let mut fonts = FontSetup::new(&FontSettings {
-                line_height,
-                ..FontSettings::default()
-            })
-            .unwrap();
-            fonts
-                .set_header_font_file(std::path::Path::new(&font))
+        for ui_family in [None, Some("DejaVu Sans")] {
+            let setup = |size, line_height| {
+                let mut fonts = FontSetup::new(&FontSettings {
+                    ui_family: ui_family.map(str::to_owned),
+                    size,
+                    line_height,
+                    ..FontSettings::default()
+                })
                 .unwrap();
-            let metrics = fonts.metrics(scale);
-            let case = format!("line height {line_height} at scale {scale}");
-            let size = PhysicalSize::new((1280.0 * scale) as u32, (800.0 * scale) as u32);
-            let width = WorkspaceScene::tab_text_width(size, metrics);
-            let workspace =
-                WorkspaceScene::from_snapshot(&snapshot, size, metrics, 0.0, 0.0, |_, label| {
-                    fit_header_text(&mut fonts.font_system, metrics, label, width)
-                });
-            let tab = &workspace.tabs[1];
-            assert_eq!(tab.label(), "2  rota-gtp");
-            let name = workspace.workspace_label.as_ref().unwrap();
-            assert!(name.label.contains("gpy-jq"), "{}", name.label);
-            let cell_font = fitted_cell_font(&mut fonts.font_system, metrics, fonts.family, false);
-            let line = chrome_title_metrics(metrics).line_height;
-            let mut swash_cache = SwashCache::new();
-            let mut place = |font_system: &mut FontSystem, text: &str, label: SceneRect| {
-                let mut buffer = shape_styled_text(
-                    font_system,
+                match ui_family {
+                    None => fonts
+                        .set_header_font_file(std::path::Path::new(&font))
+                        .unwrap(),
+                    Some(name) => assert_eq!(fonts.sans_serif_family_name(), Some(name)),
+                }
+                fonts
+            };
+            let fam = ui_family.unwrap_or("Open Sans");
+            for (line_height, scale) in [
+                (1.0, 1.0),
+                (1.0, 1.25),
+                (1.0, 1.5),
+                (1.0, 2.0),
+                (1.125, 1.0),
+                (1.125, 1.25),
+                (1.125, 1.5),
+                (1.125, 2.0),
+            ] {
+                let mut fonts = setup(FontSettings::default().size, line_height);
+                let metrics = fonts.metrics(scale);
+                let case = format!("{fam} line height {line_height} at scale {scale}");
+                let size = PhysicalSize::new((1280.0 * scale) as u32, (800.0 * scale) as u32);
+                let width = WorkspaceScene::tab_text_width(size, metrics);
+                let workspace = WorkspaceScene::from_snapshot(
+                    &snapshot,
+                    size,
                     metrics,
-                    cell_font,
-                    text,
-                    label.width,
-                    line,
-                    DrawStyleKind::Status(Wrap::None),
+                    0.0,
+                    0.0,
+                    |_, label| fit_header_text(&mut fonts.font_system, metrics, label, width),
                 );
-                let top = chip_label_top(font_system, &mut swash_cache, &mut buffer, label, line);
-                let ink = drawn_ink(font_system, &buffer, label.left, top);
-                (buffer, top, ink)
-            };
-            let header_clip = SceneRect {
-                top: workspace.header.top,
-                height: workspace.header.height,
-                ..name.rect
-            };
-            for (text, slot, clip) in [
-                (tab.label(), tab.rect, workspace.tab_label_clip),
-                (name.label.as_str(), name.rect, header_clip),
-            ] {
-                let label = chip_label_box(&workspace, slot, metrics);
-                let (buffer, top, ink) = place(&mut fonts.font_system, text, label);
-                let bounds = chip_label_bounds(label, clip).unwrap();
-                assert!(
-                    ink.1 >= bounds.top && ink.3 <= bounds.bottom,
-                    "{text} at {case}: ink rows {}..{} leave the clip rows {}..{}",
-                    ink.1,
-                    ink.3,
-                    bounds.top,
-                    bounds.bottom
-                );
-                let pill = workspace.bar_pill_rect(slot, metrics);
-                assert_eq!((label.top, label.height), (pill.top, pill.height));
-                // The label draws where the line centred in the pill always put it, and at 1 em
-                // the descenders reach below that line, the box that used to clip them.
-                let centred = pill.top + (pill.height - line) / 2.0;
-                assert_eq!(top, centred, "{text} at {case}");
-                assert_eq!(
-                    ink,
-                    drawn_ink(&mut fonts.font_system, &buffer, label.left, centred)
-                );
-                if line_height == 1.0 {
-                    assert!(ink.3 as f32 > centred + line, "{text} at {case}");
-                }
-            }
-            let slot = SceneRect {
-                left: 100.0 * metrics.scale,
-                width: 400.0 * metrics.scale,
-                ..workspace.header
-            };
-            let visual = workspace.bar_pill_rect(header_item_visual(slot, metrics), metrics);
-            let outline_top = visual.bottom().round()
-                - physical_outline_width(tokens::CHIP_OUTLINE_WIDTH, metrics.scale);
-            for text in ["100%", "gpy 2h30m/5h 50% old"] {
-                let (_, _, ink) = place(
-                    &mut fonts.font_system,
-                    text,
-                    SceneRect {
-                        left: slot.left + metrics.padding,
-                        width: slot.width - metrics.padding * 2.0,
-                        ..visual
-                    },
-                );
-                assert!(
-                    ink.3 as f32 <= outline_top,
-                    "{text} at {case}: ink bottom {} overlaps outline interior edge {outline_top}",
-                    ink.3
-                );
-            }
-            // Bare hint text in the bottom bar, as Left/Right and its label show in tabs focus.
-            let hints = ShortcutHintsScene::new(
-                vec![crate::ShortcutHint {
-                    modifiers: String::new(),
-                    modifier_names: String::new(),
-                    key: "Left/Right".into(),
-                    label: "gpy-jq".into(),
-                    short: "gpy-jq".into(),
-                    description: "gpy-jq".into(),
-                    section: crate::HintSection::Actions,
-                    accessible_label: "Left/Right gpy-jq".into(),
-                    priority: 0,
-                }],
-                size,
-                metrics,
-                None,
-                None,
-                |text| fit_header_text(&mut fonts.font_system, metrics, text, f32::INFINITY).1,
-            );
-            let piece = &hints.pieces[0];
-            for (text, left, width) in [
-                (piece.key.as_str(), piece.rect.left, piece.label_offset),
-                (
-                    piece.label.as_str(),
-                    piece.rect.left + piece.label_offset,
-                    piece.rect.width - piece.label_offset,
-                ),
-            ] {
-                let label = hint_label_box(&hints, piece.rect, left, width, metrics);
-                let (_, top, ink) = place(&mut fonts.font_system, text, label);
-                let clip = SceneRect {
-                    top: label.top,
-                    height: label.height,
-                    ..piece.rect
+                let tab = &workspace.tabs[1];
+                assert_eq!(tab.label(), "2  rota-gtp");
+                let name = workspace.workspace_label.as_ref().unwrap();
+                assert!(name.label.contains("gpy-jq"), "{}", name.label);
+                let cell_font =
+                    fitted_cell_font(&mut fonts.font_system, metrics, fonts.family, false);
+                let line = chrome_title_metrics(metrics).line_height;
+                let mut swash_cache = SwashCache::new();
+                let mut place = |font_system: &mut FontSystem, text: &str, label: SceneRect| {
+                    let mut buffer = shape_styled_text(
+                        font_system,
+                        metrics,
+                        cell_font,
+                        text,
+                        label.width,
+                        line,
+                        DrawStyleKind::Status(Wrap::None),
+                    );
+                    let top =
+                        chip_label_top(font_system, &mut swash_cache, &mut buffer, label, line);
+                    let ink = drawn_ink(font_system, &buffer, label.left, top);
+                    (buffer, top, ink)
                 };
-                let bounds = chip_label_bounds(label, clip).unwrap();
+                let header_clip = SceneRect {
+                    top: workspace.header.top,
+                    height: workspace.header.height,
+                    ..name.rect
+                };
+                for (text, slot, clip) in [
+                    (tab.label(), tab.rect, workspace.tab_label_clip),
+                    (name.label.as_str(), name.rect, header_clip),
+                ] {
+                    let label = chip_label_box(&workspace, slot, metrics);
+                    let (buffer, top, ink) = place(&mut fonts.font_system, text, label);
+                    let bounds = chip_label_bounds(label, clip).unwrap();
+                    assert!(
+                        ink.1 >= bounds.top && ink.3 <= bounds.bottom,
+                        "{text} at {case}: ink rows {}..{} leave the clip rows {}..{}",
+                        ink.1,
+                        ink.3,
+                        bounds.top,
+                        bounds.bottom
+                    );
+                    let pill = workspace.bar_pill_rect(slot, metrics);
+                    assert_eq!((label.top, label.height), (pill.top, pill.height));
+                    // The label draws where the line centred in the pill always put it, and at 1 em
+                    // the descenders reach below that line, the box that used to clip them.
+                    let centred = pill.top + (pill.height - line) / 2.0;
+                    assert_eq!(top, centred, "{text} at {case}");
+                    assert_eq!(
+                        ink,
+                        drawn_ink(&mut fonts.font_system, &buffer, label.left, centred)
+                    );
+                    if line_height == 1.0 {
+                        assert!(ink.3 as f32 > centred + line, "{text} at {case}");
+                    }
+                }
+                let slot = SceneRect {
+                    left: 100.0 * metrics.scale,
+                    width: 400.0 * metrics.scale,
+                    ..workspace.header
+                };
+                let visual = workspace.bar_pill_rect(header_item_visual(slot, metrics), metrics);
+                let outline_top = visual.bottom().round()
+                    - physical_outline_width(tokens::CHIP_OUTLINE_WIDTH, metrics.scale);
+                for text in ["100%", "gpy 2h30m/5h 50% old"] {
+                    let (_, _, ink) = place(
+                        &mut fonts.font_system,
+                        text,
+                        SceneRect {
+                            left: slot.left + metrics.padding,
+                            width: slot.width - metrics.padding * 2.0,
+                            ..visual
+                        },
+                    );
+                    assert!(
+                        ink.3 as f32 <= outline_top,
+                        "{text} at {case}: ink bottom {} overlaps outline interior edge {outline_top}",
+                        ink.3
+                    );
+                }
+                // Bare hint text in the bottom bar, as Left/Right and its label show in tabs focus.
+                let hints = ShortcutHintsScene::new(
+                    vec![crate::ShortcutHint {
+                        modifiers: String::new(),
+                        modifier_names: String::new(),
+                        key: "Left/Right".into(),
+                        label: "gpy-jq".into(),
+                        short: "gpy-jq".into(),
+                        description: "gpy-jq".into(),
+                        section: crate::HintSection::Actions,
+                        accessible_label: "Left/Right gpy-jq".into(),
+                        priority: 0,
+                    }],
+                    size,
+                    metrics,
+                    None,
+                    None,
+                    |text| fit_header_text(&mut fonts.font_system, metrics, text, f32::INFINITY).1,
+                );
+                let piece = &hints.pieces[0];
+                for (text, left, width) in [
+                    (piece.key.as_str(), piece.rect.left, piece.label_offset),
+                    (
+                        piece.label.as_str(),
+                        piece.rect.left + piece.label_offset,
+                        piece.rect.width - piece.label_offset,
+                    ),
+                ] {
+                    let label = hint_label_box(&hints, piece.rect, left, width, metrics);
+                    let (_, top, ink) = place(&mut fonts.font_system, text, label);
+                    let clip = SceneRect {
+                        top: label.top,
+                        height: label.height,
+                        ..piece.rect
+                    };
+                    let bounds = chip_label_bounds(label, clip).unwrap();
+                    assert!(
+                        ink.1 >= bounds.top && ink.3 <= bounds.bottom,
+                        "hint {text} at {case}: ink rows {}..{} leave the clip rows {}..{}",
+                        ink.1,
+                        ink.3,
+                        bounds.top,
+                        bounds.bottom
+                    );
+                    assert_eq!(top, piece.rect.top, "hint {text} at {case}");
+                    if line_height == 1.0 && text.contains('g') {
+                        assert!(ink.3 as f32 > piece.rect.top + line, "hint at {case}");
+                    }
+                }
+                // A chip shorter than the face lifts the line by whole pixels, keeping g and p in.
+                let short = SceneRect {
+                    height: metrics.font_size.round(),
+                    ..chip_label_box(&workspace, tab.rect, metrics)
+                };
+                let (_, top, ink) = place(&mut fonts.font_system, tab.label(), short);
+                let bounds = chip_label_bounds(short, short).unwrap();
                 assert!(
                     ink.1 >= bounds.top && ink.3 <= bounds.bottom,
-                    "hint {text} at {case}: ink rows {}..{} leave the clip rows {}..{}",
+                    "short chip at {case}: ink rows {}..{} leave the clip rows {}..{}",
                     ink.1,
                     ink.3,
                     bounds.top,
                     bounds.bottom
                 );
-                assert_eq!(top, piece.rect.top, "hint {text} at {case}");
-                if line_height == 1.0 && text.contains('g') {
-                    assert!(ink.3 as f32 > piece.rect.top + line, "hint at {case}");
-                }
+                let centred = short.top + (short.height - line) / 2.0;
+                assert!(top != centred && top.fract() == centred.fract(), "{case}");
             }
-            // A chip shorter than the face lifts the line by whole pixels, keeping g and p in.
-            let short = SceneRect {
-                height: metrics.font_size.round(),
-                ..chip_label_box(&workspace, tab.rect, metrics)
-            };
-            let (_, top, ink) = place(&mut fonts.font_system, tab.label(), short);
-            let bounds = chip_label_bounds(short, short).unwrap();
-            assert!(
-                ink.1 >= bounds.top && ink.3 <= bounds.bottom,
-                "short chip at {case}: ink rows {}..{} leave the clip rows {}..{}",
-                ink.1,
-                ink.3,
-                bounds.top,
-                bounds.bottom
-            );
-            let centred = short.top + (short.height - line) / 2.0;
-            assert!(top != centred && top.fract() == centred.fract(), "{case}");
-        }
-        // At font size 96, a chip shorter than the face but taller than "É-gp"'s ink keeps both
-        // the accent and the descenders; one shorter than that ink keeps the descenders.
-        let mut fonts = FontSetup::new(&FontSettings {
-            size: 96.0,
-            line_height: 1.0,
-            ..FontSettings::default()
-        })
-        .unwrap();
-        fonts
-            .set_header_font_file(std::path::Path::new(&font))
-            .unwrap();
-        let metrics = fonts.metrics(1.0);
-        let cell_font = fitted_cell_font(&mut fonts.font_system, metrics, fonts.family, false);
-        let line = metrics.height;
-        let mut buffer = shape_styled_text(
-            &mut fonts.font_system,
-            metrics,
-            cell_font,
-            "É-gp",
-            1000.0,
-            line,
-            DrawStyleKind::Status(Wrap::None),
-        );
-        let free = drawn_ink(&mut fonts.font_system, &buffer, 0.0, 0.0);
-        let face = buffer.line_layout(&mut fonts.font_system, 0).unwrap()[0].clone();
-        let ink_height = (free.3 - free.1) as f32;
-        assert!(ink_height + 2.0 < face.max_ascent + face.max_descent);
-        let mut swash_cache = SwashCache::new();
-        for (height, fits) in [(ink_height + 1.0, true), (ink_height - 6.0, false)] {
-            let chip = SceneRect {
-                left: 0.0,
-                top: 50.0,
-                width: 1000.0,
-                height,
-            };
-            let top = chip_label_top(
+            // At font size 96, a chip shorter than the face but taller than "É-gp"'s ink keeps both
+            // the accent and the descenders; one shorter than that ink keeps the descenders.
+            let mut fonts = setup(96.0, 1.0);
+            let metrics = fonts.metrics(1.0);
+            let cell_font = fitted_cell_font(&mut fonts.font_system, metrics, fonts.family, false);
+            let line = metrics.height;
+            let mut buffer = shape_styled_text(
                 &mut fonts.font_system,
-                &mut swash_cache,
-                &mut buffer,
-                chip,
+                metrics,
+                cell_font,
+                "É-gp",
+                1000.0,
                 line,
+                DrawStyleKind::Status(Wrap::None),
             );
-            let ink = drawn_ink(&mut fonts.font_system, &buffer, 0.0, top);
-            let bounds = chip_label_bounds(chip, chip).unwrap();
+            let free = drawn_ink(&mut fonts.font_system, &buffer, 0.0, 0.0);
+            let face = buffer.line_layout(&mut fonts.font_system, 0).unwrap()[0].clone();
+            let ink_height = (free.3 - free.1) as f32;
+            assert!(ink_height + 2.0 < face.max_ascent + face.max_descent);
+            let mut swash_cache = SwashCache::new();
+            for (height, fits) in [(ink_height + 1.0, true), (ink_height - 6.0, false)] {
+                let chip = SceneRect {
+                    left: 0.0,
+                    top: 50.0,
+                    width: 1000.0,
+                    height,
+                };
+                let top = chip_label_top(
+                    &mut fonts.font_system,
+                    &mut swash_cache,
+                    &mut buffer,
+                    chip,
+                    line,
+                );
+                let ink = drawn_ink(&mut fonts.font_system, &buffer, 0.0, top);
+                let bounds = chip_label_bounds(chip, chip).unwrap();
+                assert!(
+                    ink.3 <= bounds.bottom && (ink.1 >= bounds.top) == fits,
+                    "{fam} É-gp in a {height}-pixel chip: ink rows {}..{}, clip rows {}..{}",
+                    ink.1,
+                    ink.3,
+                    bounds.top,
+                    bounds.bottom
+                );
+            }
+        }
+        // Long workspace chip with position/count suffix under Open Sans and DejaVu Sans.
+        let mut multi = snapshot.clone();
+        multi.workspaces[0].name = Some("very-long-workspace-session-name-for-ellipsis-gpy".into());
+        multi
+            .workspaces
+            .extend(["s2", "s3"].map(|id| WorkspaceInfo {
+                id: id.into(),
+                persistent_id: Some(id.into()),
+                name: Some(id.into()),
+                ..multi.workspaces[0].clone()
+            }));
+        for mut fs in test_sans_variants() {
+            let (metrics, size) = (CellMetrics::for_scale(1.0), PhysicalSize::new(1280, 800));
+            let ws = WorkspaceScene::from_snapshot(&multi, size, metrics, 0.0, 0.0, |k, l| {
+                fit_header_text(
+                    &mut fs,
+                    metrics,
+                    l,
+                    match k {
+                        crate::HeaderText::Fit(w) => w,
+                        _ => f32::INFINITY,
+                    },
+                )
+            });
+            let chip = ws.workspace_label.as_ref().unwrap();
+            let measured = fit_header_text(&mut fs, metrics, &chip.label, f32::INFINITY).1;
+            assert!(chip.label.contains('…') && chip.label.ends_with(" 1/3"));
             assert!(
-                ink.3 <= bounds.bottom && (ink.1 >= bounds.top) == fits,
-                "É-gp in a {height}-pixel chip: ink rows {}..{}, clip rows {}..{}",
-                ink.1,
-                ink.3,
-                bounds.top,
-                bounds.bottom
+                measured <= chip.rect.width - metrics.padding * 2.0 + 1.0
+                    && chip.rect.width
+                        <= WorkspaceScene::tab_text_width(size, metrics)
+                            + metrics.padding * 2.0
+                            + 1.0
             );
         }
     }

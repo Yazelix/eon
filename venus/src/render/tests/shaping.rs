@@ -220,6 +220,7 @@ fn emoji_fallback_preserves_ordinary_cell_routing() {
                 ..Default::default()
             },
             FontSystem::new_with_locale_and_db("en-US".into(), db),
+            None,
         )
         .unwrap();
         let metrics = fonts.metrics(1.0);

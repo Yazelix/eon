@@ -6242,3 +6242,23 @@ fn slow_notice_wiring_holds_through_answer_and_clears_after_hold() {
     ev(&mut rt, snapshot_event(snap), t + ms(5_000));
     step(&mut rt, true, [2, 0, 2]);
 }
+
+#[test]
+fn standalone_startup_admits_ui_font_in_rune_and_falls_back_on_rejection() {
+    let ui_dir = std::env::var_os("EON_VENUS_UI_FONT_DIR").expect("EON_VENUS_UI_FONT_DIR");
+    let settings = crate::FontSettings {
+        ui_default: Some("Open Sans".into()),
+        ui_family: Some("Symbols Nerd Font Mono".into()),
+        ..Default::default()
+    };
+    let (fonts, dialog) = FontSetup::admit_startup(&settings, None, Some(&ui_dir), false).unwrap();
+    assert!(dialog.is_none() && fonts.sans_serif_family_name() == Some("Open Sans"));
+    let w = fonts.ui_font_warning.as_deref().unwrap_or("");
+    assert!(
+        w.contains("Symbols Nerd Font Mono") && w.contains("Open Sans"),
+        "{w}"
+    );
+    let mut args = crate::launch::launch_arguments([OsString::from("orbit.sock")], None).unwrap();
+    args.fonts = settings;
+    assert!(!Application::new(args, EventSink(Arc::new(|_| true))).initial_scale_pending);
+}

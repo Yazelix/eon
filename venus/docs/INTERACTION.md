@@ -291,7 +291,7 @@ the clock hides and the cluster centres again; then keys without modifiers
 drop whole, `Escape terminal` last; and when the full-name keycaps alone exceed
 the bar, they switch to the short legends `A`, `CA`, `AS` and `CAS` (C for
 Ctrl, A for Alt, S for Shift), which clip only in the narrowest windows. With
-Eon's packaged font (DejaVu Sans) at the default size and the terminal
+Eon's packaged interface font (Open Sans) at the default size and the terminal
 focused, 1280- and 800-pixel-wide windows show the clock, the centred keycaps
 and the version; a 400-pixel window shows the full-name keycaps alone; a
 330-pixel window shows the short legends. Each pane is its own

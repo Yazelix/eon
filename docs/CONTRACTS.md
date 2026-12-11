@@ -4788,22 +4788,36 @@ popup or automatic tutorial launch.
   installed configured typography and geometry remain pending.
   Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
   by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-12-11 (EON-C19 and VEN-C19 interface-font amendments approved
+  under the owner's delegation, 2026-12-11, including the 2026-12-11 desk call
+  on interface-font failure and equal-name default selection) by `eon-l41xa`:
+  configurable `[terminal] ui_font_family` with packaged Open Sans default.
 - **Consumer:** Eon and eonbase users opening a native surface.
 - **Trigger:** Create or reopen Venus using one `$EON_CONFIG_HOME/config.toml`
   snapshot.
 - **Result:**
   - Optional `[terminal]` fields are `font_family`, ordered `font_fallbacks`
-    (at most eight), `font_size` (finite 6–96 logical px), `line_height` (finite
-    1–3 multiplier) and integer `columns`/`rows` (1–65,535; a supplied pair at
-    most 100,000 cells). Names are nonempty trimmed UTF-8, at most 128 bytes
-    without controls. The primary family must be installed and monospace;
-    requested fallback families must be installed.
-  - Omission emits no override, preserving Venus font selection, nominal
-    16 px / 1.125 line height and 960×600 logical window. Each omitted dimension
-    retains its initial window dimension. Explicit grids include workspace
-    chrome; later compositor/user resizing remains authoritative. Reopen reads
-    current settings without replacing Orbit or its PTY; live Venus keeps its
-    snapshot.
+    (at most eight), `ui_font_family` (default `"Open Sans"`), `font_size`
+    (finite 6–96 logical px), `line_height` (finite 1–3 multiplier) and integer
+    `columns`/`rows` (1–65,535; a supplied pair at most 100,000 cells). Names
+    are nonempty trimmed UTF-8, at most 128 bytes without controls. The primary
+    terminal family must be installed and monospace; requested terminal fallback
+    families must be installed. Omitting `ui_font_family` uses Eon's packaged
+    default `"Open Sans"` (never an accidental host font); setting
+    `ui_font_family` to an installed family uses that face for interface chrome,
+    headings and dialogs, and setting it to an unavailable or rejected family
+    falls back to Eon's packaged default with a diagnostic rather than failing
+    startup. Setting `ui_font_family` to the default name `"Open Sans"` selects
+    Eon's packaged copy, the same as omitting it.
+  - Omitting terminal typography or geometry fields (`font_family`, `font_size`,
+    `line_height`, `columns`, `rows`) emits no override, preserving Venus
+    terminal font selection, nominal 16 px / 1.125 line height and 960×600
+    logical window. Each omitted dimension retains its initial window dimension.
+    Explicit grids include workspace chrome; later compositor/user resizing
+    remains authoritative. `[terminal]` typography settings, including
+    `ui_font_family`, apply when a window opens, reopens after detach, or
+    accepts `eon window reload`; reopen reads current settings without replacing
+    Orbit or its PTY, and live Venus keeps its startup snapshot.
   - `[terminal] padding_color` accepts `extend` (default), `extend-always`, or
     `background`; Eon Runtime resolves it and supplies Venus's `--padding-color`
     launch input for terminal padding as
@@ -4826,10 +4840,11 @@ popup or automatic tutorial launch.
   argv projection and authoritative startup Snapshot transfer; Venus owns font
   resolution, native readiness and geometry.
 - **Consumes:** Exact accepted Venus VEN-C19 startup admission.
-- **Packaged fonts:** The Venus font configuration includes DejaVu, Symbols
-  Nerd Font Mono, Anima's font-only Accelerando Terminal artifact and, on Linux,
-  Noto Color Emoji. Eon and eonbase share that configuration; eonbase does not
-  consume the Anima executable.
+- **Packaged fonts:** The Venus font configuration includes DejaVu, Open Sans,
+  Symbols Nerd Font Mono, Anima's font-only Accelerando Terminal artifact and,
+  on Linux, Noto Color Emoji. Eon and eonbase share that configuration on Linux
+  and in the `aarch64-darwin` preview package (with Linux remaining the proved
+  product surface under EON-C7); eonbase does not consume the Anima executable.
   The exact Anima component pin owns the font revision. Its U+100000–U+101FFF
   mapping preserves Venus's Nerd Font ranges and the primary text family.
 - **Boundary:** Native Linux Wayland; no system-wide font installation, live
