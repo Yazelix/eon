@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- If Eon Desktop cannot start while recovering a window, its existing
+  terminals and Scrollback snapshots survive. Reopening the window after
+  fixing the launch failure recovers the same terminals (`eon-15jvy`).
 - Releasing a terminal selection under output backpressure discards obsolete
   drag frames while delivering queued clipboard replies in order (`eon-ogsae`).
 - Screen readers no longer move focus to the window for a frame when the

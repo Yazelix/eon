@@ -3061,6 +3061,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   fields `eon-agent-sidebar-yx8.9` (installed tier); `eon workspace` `caller`
   `eon-ed9d.1` (automated and installed tiers); `eon keys [--json]`
   `eon-configurability-qkq8.4` (automated and installed tiers).
+  Scrollback survival and re-adoption after a failed Venus spawn: `eon-15jvy`
+  (automated tier, x86_64 Linux).
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
     (`6818aee17b131b4156515c0cf3f0067020558b0f`). It is pre-Bend candidate
@@ -3219,9 +3221,11 @@ names its socket. CLI JSON names a session `session` and a terminal
     it launches (every Scrollback process test). A recovering supervisor
     sweeps a dead supervisor's snapshot and adopts its recovered Scrollback
     terminal's, removing it when the editor exits
-    (`recovery_adopts_a_live_scrollback_snapshot_and_sweeps_stale_ones`), and
-    one whose Venus cannot start stops the adopted editor and removes its
-    snapshot (`recovery_whose_venus_cannot_start_removes_adopted_snapshots`).
+    (`recovery_adopts_a_live_scrollback_snapshot_and_sweeps_stale_ones`).
+    After a failed Venus spawn, the recovered Scrollback terminal and its
+    snapshot survive. A subsequent supervisor adopts the same run and snapshot,
+    and explicit Stop removes the snapshot
+    (`recovery_preserves_live_runs_when_venus_cannot_spawn`, `eon-15jvy`).
     A start that fails without confirming its rollback keeps its recorded
     snapshot while the editor may run: a stop that ends the editor removes
     it and the store
@@ -3321,7 +3325,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     on-disk `[session] number_keys = false` projection (`number_keys_source`
     equal to `"config"`).
 - **Open proof:** Re-proof of EON-C10 on the beta candidate is pending under
-  eon-igae.7.5, after the remote-chain amendments.
+  eon-igae.7.5, after the remote-chain amendments. Installed Scrollback
+  re-adoption after a failed Venus spawn remains open.
 
 
 - **Tutor amendment (2026-11-15):** Exact text approved by eon-overseer under
@@ -4397,6 +4402,8 @@ popup or automatic tutorial launch.
   `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` and
   `/nix/store/vscla3lxvsn3mm5hv51lpcqjn1w97fvp-eon-0.1.0` of
   `a3cc5e0d687c73bb482dd6f7887a49c9c9c23c0a`, `eon-upgrade-continuity-kgba`.
+  Same-run recovery after a failed Venus spawn: `eon-15jvy`
+  (automated tier, x86_64 Linux).
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
     (`6818aee17b131b4156515c0cf3f0067020558b0f`). It is pre-Bend candidate
@@ -4411,14 +4418,14 @@ popup or automatic tutorial launch.
   - **Evidence:** Identity and Ready
     (`session_identity_is_positive_canonical_decimal`,
     `marked_ready_claim_never_falls_back_to_child_stop`,
-    `rejected_ready_identity_stops_the_spawned_session_through_management`,
-    `desktop_launch_failure_stops_the_ready_session_through_management`);
+    `rejected_ready_identity_stops_the_spawned_session_through_management`);
     replacement and recovery
     (`replacement_eon_adopts_exact_runs_and_projects_numeric_workspace`,
     `replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacements`,
     `replacement_with_only_a_stale_initial_picker_falls_back_without_reopening_it`,
     `eonbase_replaces_exact_residue_after_its_supervisor_and_session_die`,
-    `recovery_refuses_more_than_256_live_runs_before_leasing`);
+    `recovery_refuses_more_than_256_live_runs_before_leasing`,
+    `recovery_preserves_live_runs_when_venus_cannot_spawn` from `eon-15jvy`);
     Stop and cleanup
     (`stop_accounts_for_late_ready_picker_and_retains_partial_cleanup_owner`,
     `stop_result_covers_queued_operation_and_managed_cleanup`,
@@ -4456,6 +4463,7 @@ popup or automatic tutorial launch.
   Re-proof of EON-C15 on the beta candidate is pending under eon-igae.7.1,
   after eon-remote-workspaces-52i4.6 and eon-remote-ssh-x7dr.2; the Apple
   Silicon observation under EON-C7 retains only its recorded scope.
+  Installed same-run recovery after a failed Venus spawn remains open.
 
 ## EON-C16 — Caller-owned application identity
 
@@ -4850,6 +4858,8 @@ popup or automatic tutorial launch.
 - **Boundary:** Native Linux Wayland; no system-wide font installation, live
   reload, Eon renderer, second schema or primary-font default change.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
+  Recovery after a failed Venus spawn: `eon-15jvy` (automated tier,
+  x86_64 Linux).
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
     (`6818aee17b131b4156515c0cf3f0067020558b0f`). It is pre-Bend candidate
@@ -4860,7 +4870,10 @@ popup or automatic tutorial launch.
     `configured_typography_reaches_both_product_launches`,
     `startup_snapshot_transfer_uses_the_admission_deadline`,
     `rejected_native_startup_creates_no_session_in_either_product` and
-    `invalid_presentation_configuration_precedes_supervisor_generation_and_children`;
+    `invalid_presentation_configuration_precedes_supervisor_generation_and_children`.
+    A failed Venus spawn preserves the recovered runs. With a working test
+    Venus, the next supervisor becomes ready with those same runs
+    (`recovery_preserves_live_runs_when_venus_cannot_spawn`, `eon-15jvy`).
     Venus `configured_fonts_resolve_fallbacks_and_scale_one_grid`,
     `typography_options_are_bounded_and_composable`,
     `default_font_matches_nova_at_supported_scales`,
@@ -4875,6 +4888,7 @@ popup or automatic tutorial launch.
   build, full fractional/HiDPI coverage, stable-seat IME, broader compositors
   and installed non-systemd support remain unproved.
   Re-proof of EON-C19 on the beta candidate is pending under eon-igae.7.1.
+  Native installed proof of recovery after a failed Venus spawn remains open.
 
 ## EON-C20 — Discoverable native shortcuts
 

@@ -14150,33 +14150,6 @@ fn launch_sweeps_257_dead_lifetimes_and_exact_stop_survives_retained_overflow() 
 }
 
 #[test]
-fn desktop_launch_failure_stops_the_ready_session_through_management() {
-    let window = PairWindow::new();
-    let mut first = window.start_ready(window.command_with_arguments(&[
-        "run",
-        "--dir",
-        window.launch.to_str().unwrap(),
-    ]));
-    let orbit_pid = live_identity(&window.generation().join("orbit.sock")).process_id;
-    window.crash(&mut first);
-
-    let mut command = window.command_with_arguments(&["run"]);
-    command
-        .env("EON_VENUS", window.root.join("missing-venus"))
-        .stderr(Stdio::piped());
-    let output = command.output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot launch Eon Desktop"));
-    wait_for_process_removal(orbit_pid, "recovered Orbit survived Stop");
-    assert_eq!(
-        fs::read_dir(window.runtime.join("generations"))
-            .unwrap()
-            .count(),
-        0
-    );
-}
-
-#[test]
 fn rejected_ready_identity_stops_the_spawned_session_through_management() {
     for (variable, value, expected_error) in [
         (
@@ -23332,22 +23305,64 @@ fn recovery_adopts_a_live_scrollback_snapshot_and_sweeps_stale_ones() {
     window.stop_generation(&mut replacement);
 }
 
-/// A recovering supervisor whose Venus cannot start stops the terminals it
-/// adopted and removes their snapshots with them (EON-C10).
 #[test]
-fn recovery_whose_venus_cannot_start_removes_adopted_snapshots() {
+fn recovery_preserves_live_runs_when_venus_cannot_spawn() {
     let window = PairWindow::new();
     let mut first = scrollback_window(&window, "");
     let (_, file) = window.open_scrollback("open");
-    let snapshots = window.generation().join("snapshots");
+    let scrollback = fs::read(&file).unwrap();
+    let generation = window.generation();
+    let identity_path = generation.join("identity");
+    let identity = fs::read(&identity_path).unwrap();
+    let mut terminals = snapshot_terminals(&window.inspect("before-venus-failure"));
+    terminals.sort_unstable();
+    let hosts: Vec<_> = terminals
+        .iter()
+        .map(|(_, endpoint)| live_identity(endpoint))
+        .collect();
     window.crash(&mut first);
+    let lease_log = window.root.join("lease-released");
+    fs::remove_file(&lease_log).unwrap();
 
     let mut command = window.scrollback_command();
     command.env("EON_VENUS", window.root.join("missing-venus"));
-    let mut replacement = window.start(command);
-    assert!(!wait_for_exit(&mut replacement.child).success());
-    assert!(!file.parent().unwrap().exists());
-    assert!(!snapshots.exists());
+    let output = bounded_window_output(&mut command, &window.root, None).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot launch Eon Desktop"), "{stderr}");
+    assert!(
+        window
+            .logs()
+            .contains("supervisor failed: cannot launch Eon Desktop")
+    );
+    for ((session, endpoint), host) in terminals.iter().zip(&hosts) {
+        let record = fs::read(artifact_path(endpoint, ".record"))
+            .ok()
+            .and_then(|bytes| management::decode_record(&bytes).ok());
+        assert_eq!(
+            record,
+            Some(ManagementRecord::Live(host.clone())),
+            "{session} did not survive Venus spawn failure"
+        );
+        assert_eq!(process::start_identity(host.process_id), host.process_start);
+    }
+    assert_eq!(fs::read(&identity_path).unwrap(), identity);
+    assert!(!generation.join("eon.sock").try_exists().unwrap());
+    assert_eq!(fs::read(&file).unwrap(), scrollback);
+    wait_for_lines(&lease_log, hosts.len());
+
+    let mut recovered = window.spawn_scrollback();
+    let snapshot = window.inspect("after-venus-failure");
+    assert_eq!(window.generation(), generation);
+    let mut recovered_terminals = snapshot_terminals(&snapshot);
+    recovered_terminals.sort_unstable();
+    assert_eq!(recovered_terminals, terminals);
+    for ((_, endpoint), host) in terminals.iter().zip(hosts) {
+        assert_eq!(live_identity(endpoint), host);
+    }
+    assert_eq!(fs::read(&file).unwrap(), scrollback);
+    window.stop_generation(&mut recovered);
+    assert!(!file.exists());
 }
 
 /// With `[agents] terminal_access = "none"`, a calling terminal cannot

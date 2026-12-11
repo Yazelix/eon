@@ -915,58 +915,25 @@ struct PresentationProcess {
     focus: NativeFocus,
 }
 
-enum PresentationStartError {
-    /// Eon Desktop could not be spawned or wired before startup admission.
-    Launch(String),
-    /// Eon Desktop started, then failed or timed out during startup admission.
-    Admission(String),
-}
-
-impl PresentationStartError {
-    fn into_message(self) -> String {
-        match self {
-            Self::Launch(error) | Self::Admission(error) => error,
-        }
-    }
-}
-
 impl PresentationProcess {
     /// Starts Venus and names it to `sessions` before it can learn of them
     /// (EON-C11).
     fn start(
-        command: Command,
-        admission: bool,
-        snapshot: Option<Snapshot>,
-        timeout: Duration,
-        sessions: &mut [RunningSession],
-        log: &Arc<DiagnosticLog>,
-    ) -> Result<Self, String> {
-        Self::start_checked(command, admission, snapshot, timeout, sessions, log)
-            .map_err(PresentationStartError::into_message)
-    }
-
-    fn start_checked(
         mut command: Command,
         admission: bool,
         snapshot: Option<Snapshot>,
         timeout: Duration,
         sessions: &mut [RunningSession],
         log: &Arc<DiagnosticLog>,
-    ) -> Result<Self, PresentationStartError> {
+    ) -> Result<Self, String> {
         let deadline = Instant::now() + timeout;
-        let (control, input) = UnixStream::pair().map_err(|error| {
-            PresentationStartError::Launch(format!(
-                "cannot create Eon Desktop presentation control: {error}"
-            ))
+        let (control, input) = UnixStream::pair()
+            .map_err(|error| format!("cannot create Eon Desktop presentation control: {error}"))?;
+        let output = input.try_clone().map_err(|error| {
+            format!("cannot create Eon Desktop presentation return channel: {error}")
         })?;
         command
-            .stdout(Stdio::from(OwnedFd::from(input.try_clone().map_err(
-                |error| {
-                    PresentationStartError::Launch(format!(
-                        "cannot create Eon Desktop presentation return channel: {error}"
-                    ))
-                },
-            )?)))
+            .stdout(Stdio::from(OwnedFd::from(output)))
             .env(
                 "EON_VENUS_PRESENTATION_CONTROL",
                 if admission {
@@ -982,9 +949,9 @@ impl PresentationProcess {
         }
         let executable = PathBuf::from(command.get_program());
         let arguments = command.get_args().map(OsStr::to_owned).collect();
-        let mut child = command.spawn().map_err(|error| {
-            PresentationStartError::Launch(format!("cannot launch Eon Desktop: {error}"))
-        })?;
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("cannot launch Eon Desktop: {error}"))?;
         // Command retains its Stdio handles; release them so child exit yields EOF.
         drop(command);
         log.record(&format!("Eon Desktop started: pid {}", child.id()));
@@ -1011,9 +978,10 @@ impl PresentationProcess {
             reported: false,
             focus: NativeFocus::default(),
         };
-        process.relay = Some(log.relay(stderr).map_err(|error| {
-            PresentationStartError::Launch(format!("cannot relay Eon Desktop diagnostics: {error}"))
-        })?);
+        process.relay = Some(
+            log.relay(stderr)
+                .map_err(|error| format!("cannot relay Eon Desktop diagnostics: {error}"))?,
+        );
         name_presentation(sessions, name, true, log);
         if admission {
             let not_ready = || format!("Venus was not ready within {timeout:?}");
@@ -1085,9 +1053,7 @@ impl PresentationProcess {
             })();
             if let Err(error) = result {
                 stop(&mut process.child);
-                return Err(PresentationStartError::Admission(format!(
-                    "cannot admit Eon Desktop presentation: {error}"
-                )));
+                return Err(format!("cannot admit Eon Desktop presentation: {error}"));
             }
         }
         bound_io(
@@ -1096,11 +1062,7 @@ impl PresentationProcess {
                 .control
                 .set_write_timeout(Some(Duration::from_millis(250))),
         )
-        .map_err(|error| {
-            PresentationStartError::Admission(format!(
-                "cannot bound Eon Desktop presentation control: {error}"
-            ))
-        })?;
+        .map_err(|error| format!("cannot bound Eon Desktop presentation control: {error}"))?;
         Ok(process)
     }
 
@@ -1398,7 +1360,7 @@ fn supervise(
             attention.recover(session.run_id());
         }
     }
-    let mut scrollback = Snapshots::adopt(
+    let scrollback = Snapshots::adopt(
         runtime,
         sessions.iter().map(|session| session.id.as_str()),
         log,
@@ -1598,37 +1560,17 @@ fn supervise(
         } else {
             None
         };
-        match PresentationProcess::start_checked(
+        // Every run already here was recovered. If Venus cannot start, dropping
+        // the leases leaves those runs available to the next supervisor.
+        PresentationProcess::start(
             initial_venus(),
             true,
             snapshot,
             PRESENTATION_ADMISSION_TIMEOUT,
             &mut sessions,
             log,
-        ) {
-            Ok(venus) => venus,
-            Err(PresentationStartError::Admission(error)) => {
-                // Any sessions already present here were recovered from surviving Orbit runs;
-                // a refused Venus admission (e.g. missing Wayland display or GPU init failure)
-                // must leave them and their live state intact (EON-C11/EON-C15).
-                return Err(startup_error(error));
-            }
-            Err(PresentationStartError::Launch(mut error)) => {
-                if let Err(cleanup) = stop_managed_sessions(&mut sessions, SESSION_CLEANUP_TIMEOUT)
-                {
-                    error.push_str(&format!("; cannot roll back terminals: {cleanup}"));
-                }
-                retain_popup_files(
-                    &mut scrollback,
-                    &mut editor_sockets,
-                    &sessions,
-                    Instant::now(),
-                    log,
-                );
-                scrollback.remove_empty_root();
-                return Err(startup_error(error));
-            }
-        }
+        )
+        .map_err(&startup_error)?
     };
     let mut initial_child = if sessions.is_empty() {
         InitialPane::pending(child.to_vec())
@@ -1996,25 +1938,6 @@ fn service(
     state.retain_popup_files(Instant::now());
     state.scrollback.remove_empty_root();
     status
-}
-
-fn retain_popup_files(
-    scrollback: &mut Snapshots,
-    editor_sockets: &mut Sockets,
-    sessions: &[RunningSession],
-    now: Instant,
-    log: &DiagnosticLog,
-) {
-    scrollback.retain(
-        |terminal, uncertain| {
-            sessions
-                .iter()
-                .any(|session| session.id == terminal && !session.is_finished())
-                || uncertain.is_some_and(sessions::launch_record_remains)
-        },
-        log,
-    );
-    editor_sockets.retain(sessions, now, log);
 }
 
 fn await_initial_registration(
@@ -2729,13 +2652,16 @@ impl SupervisorState {
 
     /// Removes private popup files after their terminals end (EON-C10).
     fn retain_popup_files(&mut self, now: Instant) {
-        retain_popup_files(
-            &mut self.scrollback,
-            &mut self.editor_sockets,
-            &self.sessions,
-            now,
+        self.scrollback.retain(
+            |terminal, uncertain| {
+                self.sessions
+                    .iter()
+                    .any(|session| session.id == terminal && !session.is_finished())
+                    || uncertain.is_some_and(sessions::launch_record_remains)
+            },
             &self.log,
         );
+        self.editor_sockets.retain(&self.sessions, now, &self.log);
     }
 
     fn reap_visits(&mut self) {
