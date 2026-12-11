@@ -454,7 +454,11 @@ fn rust_decisions(out: &mut String, schema: &Schema) {
     }
     out.push_str(
         "}\n\ntype Words<'a> = std::str::Split<'a, char>;\n\n\
-         fn number(words: &mut Words<'_>) -> Option<u32> {\n    words.next()?.parse().ok()\n}\n",
+         /// A canonical decimal word only: `str::parse` also reads `+1` and `01`.\n\
+         fn number(words: &mut Words<'_>) -> Option<u32> {\n    \
+         let word = words.next()?;\n    \
+         if word.starts_with('+') || (word.len() > 1 && word.starts_with('0')) {\n        \
+         return None;\n    }\n    word.parse().ok()\n}\n",
     );
     if Schema::uses(&schema.decisions, &Type::Bool) {
         out.push_str(

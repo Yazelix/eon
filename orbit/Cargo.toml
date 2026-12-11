@@ -17,6 +17,7 @@ rustix = { version = "=1.1.4", default-features = false, features = ["param"] }
 [dev-dependencies]
 eon-process = { path = "../eon/crates/eon-process", features = ["test-support"] }
 eon-test-support = { path = "../eon/crates/eon-test-support" }
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 
 [lints.rust]
 unsafe_code = "deny"

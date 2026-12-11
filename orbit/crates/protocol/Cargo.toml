@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 
+[dev-dependencies]
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+
 [lints.rust]
 unused_crate_dependencies = "warn"
 unsafe_code = "forbid"

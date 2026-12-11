@@ -905,7 +905,15 @@ fn decode_change(decoder: &mut Decoder<'_>) -> Result<Change> {
             target: decode_target(decoder)?,
             previous: decode_state(decoder, "previous state")?,
             attention: decode_attention(decoder)?,
-            closed: decoder.offset < decoder.bytes.len() && decoder.boolean("closed")?,
+            closed: if decoder.offset == decoder.bytes.len() {
+                false
+            } else if decoder.boolean("closed")? {
+                true
+            } else {
+                // Only a closed event carries the byte: an explicit 0 would
+                // be a second spelling of an open one.
+                return Err(Error::InvalidValue { field: "closed" });
+            },
         },
         EventKind::Queue => Change::Queue(decode_queue(decoder)?),
         EventKind::Busy => Change::Busy {
@@ -1066,7 +1074,7 @@ pub fn decode_subscription_message(bytes: &[u8]) -> Result<SubscriptionMessage> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::assert_wire_tags;
     use super::super::tests::{
         hex, maximal_attention, maximal_pane, maximal_workspace_info, padded_name, pane, popup,
@@ -1232,7 +1240,7 @@ mod tests {
     }
 
     /// One sample per message form and change name.
-    fn samples() -> Vec<SubscriptionMessage> {
+    pub(in crate::v51) fn samples() -> Vec<SubscriptionMessage> {
         let mut samples = vec![
             subscribed(None),
             subscribed(Some(window_snapshot())),
@@ -1490,15 +1498,8 @@ mod tests {
     }
 
     #[test]
-    fn subscription_messages_round_trip() {
-        for message in samples() {
-            round_trip(
-                &message,
-                encode_subscription_message,
-                decode_subscription_message,
-            );
-        }
-        // A subscription message is not a one-shot response, nor the reverse.
+    fn subscription_messages_are_not_responses() {
+        // The round trip of every sample is the laws' `eonw_values_round_trip`.
         let bytes = encode_subscription_message(&subscribed(None)).unwrap();
         assert!(super::super::decode_response(&bytes).is_err());
         let ended =

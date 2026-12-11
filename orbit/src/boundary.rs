@@ -643,8 +643,13 @@ pub(crate) enum Decision {
 
 type Words<'a> = std::str::Split<'a, char>;
 
+/// A canonical decimal word only: `str::parse` also reads `+1` and `01`.
 fn number(words: &mut Words<'_>) -> Option<u32> {
-    words.next()?.parse().ok()
+    let word = words.next()?;
+    if word.starts_with('+') || (word.len() > 1 && word.starts_with('0')) {
+        return None;
+    }
+    word.parse().ok()
 }
 
 fn flag(words: &mut Words<'_>) -> Option<bool> {

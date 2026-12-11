@@ -4,6 +4,8 @@ use std::{
 };
 
 mod boundary;
+#[cfg(test)]
+mod boundary_tests;
 mod cli;
 mod frame;
 mod history;

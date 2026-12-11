@@ -54,6 +54,40 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### `proptest` dev-dependency for wire codec laws (eon-s6deb)
+
+For `eon-s6deb` over `644593c8`, `orbit/Cargo.toml`,
+`orbit/crates/protocol/Cargo.toml`, and
+`runtime/crates/eon-workspace-protocol/Cargo.toml` add `proptest =1.12.0`
+(`default-features = false`) under `[dev-dependencies]` for wire codec law
+tests. The workspace `Cargo.lock` adds eight dev-only packages (`chacha20
+0.10.2`, `core_detect 1.0.0`, `proptest 1.12.0`, `rand 0.10.5`, `rand_core
+0.10.1`, `rand_xorshift 0.5.0`, `regex-syntax 0.8.12`, and `unarray 0.1.4`),
+dev-dependency edges from `eon-orbit`, `orbit-protocol`, and
+`eon-workspace-protocol` to `proptest`, and via `proptest 1.12.0` → `rand
+0.10.5` → `getrandom 0.4.3` → `rand_core 0.10.1` a `"rand_core"` dependency
+edge under the already-locked `getrandom 0.4.3`; `lab/Cargo.lock` is unchanged.
+In Eon's exact `x86_64-unknown-linux-gnu` vendor/feature-selected Cargo trees
+(`/nix/store/w9rylr10xfzql7nxd5gcrqgw712aknsg-eon-cargo-notices-0.1.29/audit/{runtime-crates.txt,native-packages.txt}`:
+189 runtime / 267 native entries, unchanged), `getrandom 0.4.3` (reached via
+`tempfile 3.27.0`) has empty features (`features=`), and `rand_core 0.10.1` is
+absent from both `runtime-crates.txt` and `native-packages.txt`. The
+`eon-rust-0.1.29` build log (`cargoBuildHook flags: -j 8 --target
+x86_64-unknown-linux-gnu --offline --profile release --package eon`) does not
+compile `rand_core 0.10.1` (only the shared `eon-workspace-deps-0` build
+compiles it for dev-dependencies), while `cargo-auditable` conservatively
+retains `rand_core 0.10.1` in `eon`'s ELF audit data from the lockfile edge,
+growing Eon's unselected exceptions from 2 to 3. With `["rand_core", "0.10.1"]`
+added to Eon's unselected identities, `archive-notices propose-audit-renewal`
+against realized notice input
+`/nix/store/flpya3fq0alz0kzq4kcz4074bhmjz0vq-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` (Eon 12
+host / 3 unselected, Orbit 6 / 1, and Venus 20 / 10; Orbit's and Venus's
+runtime, native, and audited sets are unchanged), renewing only the three
+workspace `graph_sha256` context digests: `596bddf4` → `27104e51` for Eon,
+`fce295cb` → `412b96d9` for Orbit, and `25709358` → `9dd73fd6` for Venus. The
+other producers' graphs are unchanged. This records no new license decision.
+
 ### serde_json float_roundtrip feature (eon-6anao)
 
 For `eon-6anao` over `4c257722`, `runtime/crates/eon-runtime/Cargo.toml`

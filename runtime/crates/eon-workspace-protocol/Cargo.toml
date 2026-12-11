@@ -6,6 +6,9 @@ rust-version = "1.95"
 license = "Apache-2.0"
 publish = false
 
+[dev-dependencies]
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+
 [lints.rust]
 unused_crate_dependencies = "warn"
 unsafe_code = "forbid"

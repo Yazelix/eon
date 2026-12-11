@@ -4307,6 +4307,8 @@ impl<'a> Decoder<'a> {
 mod tests {
     use super::*;
 
+    mod laws;
+
     // Keep these expected tags independent of the production mapping.
     macro_rules! assert_wire_tags {
         ($ty:ident: $first:literal; $($variant:ident),+ $(,)?) => {{
@@ -5732,11 +5734,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn history_alone_exceeds_two_mib_and_only_where_asked() {
-        const HISTORY_FRAME_LIMIT: usize = 8_397_884;
+    /// A history with every field but `text` at its widest.
+    fn maximal_history(text: String) -> TerminalHistory {
         let longest = |id: char| id.to_string().repeat(128);
-        let history = |text: String| TerminalHistory {
+        TerminalHistory {
             target: TerminalTarget {
                 workspace: longest('s'),
                 tab: longest('t'),
@@ -5758,7 +5759,13 @@ mod tests {
             omitted_lines: u32::MAX,
             cut_bytes: u32::MAX,
             text,
-        };
+        }
+    }
+
+    #[test]
+    fn history_alone_exceeds_two_mib_and_only_where_asked() {
+        const HISTORY_FRAME_LIMIT: usize = 8_397_884;
+        let history = maximal_history;
         // The largest history is exactly the bound, and only the response
         // reader admits it.
         let largest = Response::History(history("\u{4e00}\n".repeat(2 * 1024 * 1024)));
@@ -6126,9 +6133,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn terminal_text_is_bounded_plain_text_on_both_sides() {
-        let text = |text: String| TerminalText {
+    /// A terminal read with every field but `text` at its widest.
+    fn maximal_text(text: String) -> TerminalText {
+        TerminalText {
             target: terminal_target(TargetId::Popup("u1".into()), "terminal-2"),
             caller: Some(terminal_target(TargetId::Pane("p1".into()), "terminal-1")),
             revision: u64::MAX,
@@ -6139,7 +6146,12 @@ mod tests {
             directory: vec![0xff; MAX_TERMINAL_METADATA_BYTES / 2],
             omitted_rows: u32::MAX,
             text,
-        };
+        }
+    }
+
+    #[test]
+    fn terminal_text_is_bounded_plain_text_on_both_sides() {
+        let text = maximal_text;
         // The largest read fits one frame.
         let largest = Response::Text(text("\u{4e00}\n".repeat(256 * 1024)));
         let bytes = encode_response(&largest).unwrap();

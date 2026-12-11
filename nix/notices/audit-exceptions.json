@@ -2,7 +2,7 @@
   "eon": [
     {
       "root": "eon",
-      "graph_sha256": "596bddf486ad247c84ad8f37da2351d1c0a7a845fb72dd91e8e58fada2ffe3cc",
+      "graph_sha256": "27104e515f637158740183c74cc2767aed78dc0457f69b2b8e1e16e5bc607512",
       "reason": "Only host proc-macro/build dependency paths in the exact producer graph; no target runtime dependency path.",
       "evidence": "nix/notices/audit-evidence.md#eon",
       "packages": [
@@ -22,19 +22,20 @@
     },
     {
       "root": "eon",
-      "graph_sha256": "596bddf486ad247c84ad8f37da2351d1c0a7a845fb72dd91e8e58fada2ffe3cc",
+      "graph_sha256": "27104e515f637158740183c74cc2767aed78dc0457f69b2b8e1e16e5bc607512",
       "reason": "Conservative audit over-report: not selected in the exact producer normal/build graph and not compiled during its build.",
       "evidence": "nix/notices/audit-evidence.md#eon",
       "packages": [
         ["foldhash", "0.2.0"],
-        ["libm", "0.2.16"]
+        ["libm", "0.2.16"],
+        ["rand_core", "0.10.1"]
       ]
     }
   ],
   "orbit": [
     {
       "root": "eon-orbit",
-      "graph_sha256": "fce295cbfcf6fa1bd6a8015a83a057e960e2dc4fd18839f74c1c9c376d22b92f",
+      "graph_sha256": "412b96d9101193cd13e1482dc492bf3790749b59f685e5492b8bfbaced56c3c1",
       "reason": "Only host proc-macro/build dependency paths in the exact producer graph; no target runtime dependency path.",
       "evidence": "nix/notices/audit-evidence.md#orbit",
       "packages": [
@@ -48,7 +49,7 @@
     },
     {
       "root": "eon-orbit",
-      "graph_sha256": "fce295cbfcf6fa1bd6a8015a83a057e960e2dc4fd18839f74c1c9c376d22b92f",
+      "graph_sha256": "412b96d9101193cd13e1482dc492bf3790749b59f685e5492b8bfbaced56c3c1",
       "reason": "Conservative audit over-report: not selected in the exact producer normal/build graph and not compiled during its build.",
       "evidence": "nix/notices/audit-evidence.md#orbit",
       "packages": [
@@ -59,7 +60,7 @@
   "venus": [
     {
       "root": "eon-venus",
-      "graph_sha256": "2570935881434c49d63991eff777b620e5becd4246e4ffeb8ca52adecbf87072",
+      "graph_sha256": "9dd73fd65363ce7952d0e45354c419ecc2f0da8767cfccc6848b16b209c34ab0",
       "reason": "Only host proc-macro/build dependency paths in the exact producer graph; no target runtime dependency path.",
       "evidence": "nix/notices/audit-evidence.md#venus-rune-default",
       "packages": [
@@ -87,7 +88,7 @@
     },
     {
       "root": "eon-venus",
-      "graph_sha256": "2570935881434c49d63991eff777b620e5becd4246e4ffeb8ca52adecbf87072",
+      "graph_sha256": "9dd73fd65363ce7952d0e45354c419ecc2f0da8767cfccc6848b16b209c34ab0",
       "reason": "Conservative audit over-report: not selected in the exact producer normal/build graph and not compiled during its build.",
       "evidence": "nix/notices/audit-evidence.md#venus-rune-default",
       "packages": [

@@ -6,6 +6,9 @@ use orbit_protocol::management::{
 };
 use orbit_protocol::session::{Modifiers, PhysicalKey};
 
+#[path = "management/laws.rs"]
+mod laws;
+
 fn program_record(id: &str, state: ProgramState) -> ProgramRecord {
     ProgramRecord {
         id: id.into(),
@@ -88,12 +91,11 @@ fn tombstone() -> Tombstone {
     }
 }
 
-#[test]
-fn management_messages_and_records_round_trip_canonically() {
-    let identity = live_identity();
-    let client_messages = [
+/// Every client message kind, with edge values: seeds for the laws.
+fn client_messages() -> Vec<ClientMessage> {
+    vec![
         ClientMessage::Acquire {
-            expected: identity.clone(),
+            expected: live_identity(),
             record: ObjectIdentity {
                 device: 7,
                 inode: 13,
@@ -129,19 +131,14 @@ fn management_messages_and_records_round_trip_canonically() {
             process_id: 4242,
             process_start: 987_654_321,
         },
-    ];
-    for message in client_messages {
-        let bytes = management::encode_client_message(&message).unwrap();
-        assert_eq!(
-            management::client_message_len(&bytes).unwrap(),
-            Some(bytes.len())
-        );
-        assert_eq!(management::decode_client_message(&bytes).unwrap(), message);
-    }
+    ]
+}
 
-    let server_messages = [
-        ServerMessage::Lease(identity.clone()),
-        ServerMessage::Status(identity.clone()),
+/// Every server message kind, with edge values: seeds for the laws.
+fn server_messages() -> Vec<ServerMessage> {
+    vec![
+        ServerMessage::Lease(live_identity()),
+        ServerMessage::Status(live_identity()),
         ServerMessage::Busy,
         ServerMessage::Stopped(tombstone()),
         ServerMessage::Failure(Failure {
@@ -195,17 +192,19 @@ fn management_messages_and_records_round_trip_canonically() {
         ServerMessage::Refused(Refusal::ReadFailed),
         ServerMessage::Refused(Refusal::Closed),
         ServerMessage::Refused(Refusal::Typing),
-    ];
-    for message in server_messages {
-        let bytes = management::encode_server_message(&message).unwrap();
-        assert_eq!(
-            management::server_message_len(&bytes).unwrap(),
-            Some(bytes.len())
-        );
-        assert_eq!(management::decode_server_message(&bytes).unwrap(), message);
-    }
+    ]
+}
 
-    for record in [Record::Live(identity), Record::Tombstone(tombstone())] {
+fn records() -> Vec<Record> {
+    vec![
+        Record::Live(live_identity()),
+        Record::Tombstone(tombstone()),
+    ]
+}
+
+#[test]
+fn management_records_keep_their_golden_bytes() {
+    for record in records() {
         let bytes = management::encode_record(&record).unwrap();
         let golden: &[u8] = match record {
             Record::Live(_) => include_bytes!("../testdata/orbr-v10-live.bin"),

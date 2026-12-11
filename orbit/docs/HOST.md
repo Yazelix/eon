@@ -142,11 +142,11 @@ out ORB-C7.
 
 A decision crosses the pipe as one line of numbers, `CODE ARG...`, and the
 worker ends each answer with a line `end`. The host fails the session, as a
-protocol error, on a line that does not decode to a decision. A rejection
-carries a typed reason (`Reject PtyFull`); the host owns each reason's
-Failure code and exact text for the request it answers
-(`Reason::failure` in [src/host.rs](../src/host.rs)), so Bend never writes
-one.
+protocol error, on a line that does not decode to a decision, which includes a
+word with a sign or a leading zero (`src/boundary_tests.rs` states the
+boundary's laws). A rejection carries a typed reason (`Reject PtyFull`); the
+host owns each reason's Failure code and exact text for the request it answers
+(`Reason::failure` in [src/host.rs](../src/host.rs)), so Bend never writes one.
 
 Bend keeps the presentation revision as two U32 halves
 ([src/revision.bend](../src/revision.bend)), since it has no U64, and

@@ -247,6 +247,19 @@ dependency gate, and Beads retain the full candidate evidence.
 - **Evidence:** Crate and reference gates in `orb-9o6`; consolidated-tree record in
   `eon-monorepo-2oko.9`
 
+### Codec law fuzzing
+
+- **Selected shape:** `proptest` =1.12.0, default features off and `std` on, as a
+  dev-dependency of `eon-orbit` and `orbit-protocol` (and of `eon-workspace-protocol`)
+- **Status:** Selected for test builds only; not a product dependency
+- **Credible alternatives:** `cargo-fuzz` with `arbitrary`; `quickcheck`; a seeded generator
+  with no shrinking
+- **Why:** Shrinking gives each counterexample a minimal reproducer, and the tests run in
+  `eon-test` on stable with a fixed seed. The `fork` and `timeout` features stay off, so
+  `rusty-fork`, `tempfile` and `wait-timeout` do not enter the graph.
+- **Evidence:** `eon-s6deb` (laws in `src/boundary_tests.rs` and
+  `crates/protocol/tests/management/laws.rs`)
+
 ### Structured presentation extraction
 
 - **Selected shape:** The `RenderState`, row/cell iterators, and terminal grid
