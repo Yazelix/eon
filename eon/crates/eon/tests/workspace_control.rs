@@ -384,6 +384,36 @@ fn config_check_validates_offline_without_changing_state() {
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
         assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
     }
+    // `eon config check` surfaces every warning kind in human stderr and JSON.
+    fs::write(
+        &path,
+        "[terminal]\nfont_sise = 18\n[bar]\nwidgets = ['cpu', 'future_widget']\n\
+         [keys]\nrelease = ['alt+m', 'Alt+X', 'F6', 'not-a-chord']\n\
+         [agents]\nterminal_access = 'future'\n[popups.git]\nkeybinding = 'Alt+K'\n",
+    )
+    .unwrap();
+    let human = run(&config, &["config", "check"]);
+    let json = run(&config, &["config", "check", "--json"]);
+    assert!(human.status.success() && json.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let f = path.to_string_lossy().escape_debug().to_string();
+    let (mut want, mut lines) = (Vec::new(), String::new());
+    for spec in [
+        "unknown-key|terminal.font_sise|ignoring unknown setting terminal.font_sise in @",
+        "unknown-list-value|bar.widgets|ignoring unknown bar.widgets name \"future_widget\" in @",
+        "unknown-list-value|keys.release|ignoring unknown keys.release chord \"Alt+X\" in @",
+        "unknown-list-value|keys.release|ignoring unknown keys.release chord \"F6\" in @",
+        "unknown-list-value|keys.release|ignoring unknown keys.release chord \"not-a-chord\" in @",
+        "unknown-trust-value|agents.terminal_access|unknown agents.terminal_access value \"future\" in @; \"none\" takes effect at supervisor start",
+        "reserved-focus-key|popups.git.keybinding|popups.git.keybinding Alt+K in @ is reserved for moving focus; popup git loads without a key",
+    ] {
+        let [c, k, m]: [&str; 3] = spec.splitn(3, '|').collect::<Vec<_>>().try_into().unwrap();
+        let d = format!("eon: {}", m.replace('@', &f));
+        want.push(serde_json::json!({"code": c, "key": k, "detail": d}));
+        lines.push_str(&format!("{d}\n"));
+    }
+    assert_eq!(value["warnings"], serde_json::Value::Array(want));
+    assert_eq!(String::from_utf8_lossy(&human.stderr), lines);
     for arguments in [&["config", "--help"][..], &["config", "check", "--help"]] {
         let help = run(&config, arguments);
         assert!(help.status.success(), "{help:?}");
@@ -464,22 +494,14 @@ fn config_check_reports_validation_and_read_failures_as_data() {
              user- and 1-59 ASCII letters, digits, _ or -, or remove a table for a built-in \
              this build lacks",
         ),
+        (
+            "[bar]\ndisk_path = \"/data\\u0000x\"",
+            "bar.disk_path must not contain NUL",
+        ),
         ("[keys]\nrelease = 'Alt+M'", "release"),
         (
-            "[keys]\nrelease = ['Alt+K']",
-            "keys.release: \"Alt+K\": unsupported",
-        ),
-        (
-            "[keys]\nrelease = ['Alt+Slash']",
-            "keys.release: \"Alt+Slash\": unsupported",
-        ),
-        (
-            "[keys]\nrelease = ['Alt+X']",
-            "keys.release: \"Alt+X\": unsupported",
-        ),
-        (
-            "[keys]\nrelease = ['Alt+Q', 'Alt+Q']",
-            "keys.release: \"Alt+Q\": duplicate",
+            "[keys]\nrelease = ['Alt+Q', 'alt+q']",
+            "keys.release: \"alt+q\": duplicate chord",
         ),
         (
             "[keys]\nrelease = ['Alt+M']\n[popups.project]\nkeybinding = 'alt+m'",
@@ -490,6 +512,16 @@ fn config_check_reports_validation_and_read_failures_as_data() {
         check("invalid-configuration", detail, true, &[]);
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
     }
+    fs::write(&path, "[keys]\nrelease = ['Alt+X', 'alt+x']").unwrap();
+    let json = run(true, true);
+    let v: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(v["warnings"][0]["code"], "unknown-list-value");
+    let detail = v["error"]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("keys.release: \"alt+x\": duplicate chord"),
+        "{v}"
+    );
     // A typo is reported beside a resolver failure, and not when the typed parse fails.
     fs::write(&path, "[terminal]\nfont_size = 0\nfont_sise = 18").unwrap();
     let typo = &["terminal.font_sise"];
@@ -9301,8 +9333,8 @@ fn invalid_presentation_configuration_precedes_supervisor_generation_and_childre
             ("[terminal]\nrows = 65536\n", "rows"),
             ("[terminal]\ncolumns = 1000\nrows = 1000\n", "columns"),
             (
-                "[keys]\nrelease = ['Alt+K']\n",
-                "keys.release: \"Alt+K\": unsupported",
+                "[keys]\nrelease = ['Alt+M', 'alt+m']\n",
+                "keys.release: \"alt+m\": duplicate chord",
             ),
             (
                 "[keys]\nrelease = ['Alt+M']\n[popups.project]\nkeybinding = 'alt+m'\n",
@@ -24277,69 +24309,73 @@ fn a_recovery_adopts_the_snapshot_of_an_unconfirmed_scrollback_start() {
 
 #[test]
 fn terminal_access_none_refuses_every_read_and_send() {
-    let root = temporary_directory();
-    let (mut supervisor, _, control) =
-        terminal_access_workspace(&root, "\n[agents]\nterminal_access = \"none\"\n");
-    let caller = process::environ(
-        live_identity(&generation_runtime(&root.join("runtime")).join("orbit.sock")).process_id,
-    )
-    .split(|byte| *byte == 0)
-    .find_map(|entry| entry.strip_prefix(b"EON_TERMINAL="))
-    .map(|token| String::from_utf8(token.to_vec()).unwrap())
-    .unwrap();
-    for (id, action) in [
-        (
-            "read",
-            ProtocolAction::ReadTerminal {
-                target: "p1".into(),
-            },
-        ),
-        (
-            "history",
-            ProtocolAction::ReadTerminalHistory {
-                target: "p1".into(),
-            },
-        ),
-        (
-            "edit",
-            ProtocolAction::EditTerminalHistory {
-                target: "p1".into(),
-            },
-        ),
-        (
-            "enter",
-            ProtocolAction::SendTerminal {
-                target: "p1".into(),
-                force: false,
-                input: TerminalInput::Enter,
-            },
-        ),
-        (
-            "send",
-            ProtocolAction::SendTerminal {
-                target: "p1".into(),
-                force: false,
-                input: TerminalInput::Paste("echo hi".into()),
-            },
-        ),
-    ] {
-        for caller in [None, Some(caller.as_str())] {
-            assert!(matches!(
-                protocol_action_from(&control, id, caller, action.clone()),
-                Response::Failure(failure) if failure.code == "terminal-access-off"
-            ));
+    for access in ["none", "future"] {
+        let root = temporary_directory();
+        let (mut supervisor, _, control) = terminal_access_workspace(
+            &root,
+            &format!("\n[agents]\nterminal_access = \"{access}\"\n"),
+        );
+        let caller = process::environ(
+            live_identity(&generation_runtime(&root.join("runtime")).join("orbit.sock")).process_id,
+        )
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"EON_TERMINAL="))
+        .map(|token| String::from_utf8(token.to_vec()).unwrap())
+        .unwrap();
+        for (id, action) in [
+            (
+                "read",
+                ProtocolAction::ReadTerminal {
+                    target: "p1".into(),
+                },
+            ),
+            (
+                "history",
+                ProtocolAction::ReadTerminalHistory {
+                    target: "p1".into(),
+                },
+            ),
+            (
+                "edit",
+                ProtocolAction::EditTerminalHistory {
+                    target: "p1".into(),
+                },
+            ),
+            (
+                "enter",
+                ProtocolAction::SendTerminal {
+                    target: "p1".into(),
+                    force: false,
+                    input: TerminalInput::Enter,
+                },
+            ),
+            (
+                "send",
+                ProtocolAction::SendTerminal {
+                    target: "p1".into(),
+                    force: false,
+                    input: TerminalInput::Paste("echo hi".into()),
+                },
+            ),
+        ] {
+            for caller in [None, Some(caller.as_str())] {
+                assert!(matches!(
+                    protocol_action_from(&control, id, caller, action.clone()),
+                    Response::Failure(failure) if failure.code == "terminal-access-off"
+                ));
+            }
         }
+        assert!(!root.join("input.log").exists());
+        assert!(!root.join("content.log").exists());
+        assert!(
+            !generation_runtime(&root.join("runtime"))
+                .join("snapshots")
+                .exists()
+        );
+        fs::write(&supervisor.stop, "").unwrap();
+        wait_for_successful_exit(&mut supervisor.child);
+        fs::remove_dir_all(root).unwrap();
     }
-    assert!(!root.join("input.log").exists());
-    assert!(!root.join("content.log").exists());
-    assert!(
-        !generation_runtime(&root.join("runtime"))
-            .join("snapshots")
-            .exists()
-    );
-    fs::write(&supervisor.stop, "").unwrap();
-    wait_for_successful_exit(&mut supervisor.child);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -28020,11 +28056,13 @@ fn keys_cli_errors_and_live_projection() {
     assert_eq!(bad_human.status.code(), Some(1), "{bad_human:?}");
     assert!(bad_human.stdout.is_empty());
 
-    fs::write(&config_path, "[keys]\nrelease = ['Alt+Slash']\n").unwrap();
+    fs::write(&config_path, "[keys]\nrelease = ['Alt+M', 'alt+m']\n").unwrap();
     let semantic_json = run(&["keys", "--json"], None);
     assert_eq!(semantic_json.status.code(), Some(1), "{semantic_json:?}");
     let semantic_err: serde_json::Value = serde_json::from_slice(&semantic_json.stdout).unwrap();
     assert_eq!(semantic_err["error"]["code"], "invalid-configuration");
+    let detail = semantic_err["error"]["detail"].as_str().unwrap();
+    assert!(detail.contains("keys.release: \"alt+m\": duplicate chord"));
     let semantic_human = run(&["keys"], None);
     assert_eq!(semantic_human.status.code(), Some(1), "{semantic_human:?}");
     assert!(semantic_human.stdout.is_empty());

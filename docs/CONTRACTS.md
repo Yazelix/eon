@@ -1284,6 +1284,10 @@ names its socket. CLI JSON names a session `session` and a terminal
   Eon `config.toml` from Nova's configuration and otherwise changes no file.
   Amended on 2026-12-01 (approved by eon-desk under Lucca's delegation,
   relayed by eon-lead) by `eon-11iaw`: `config.toml` discovery in config help.
+  Amended on 2026-12-11 by `eon-w958v` (approved under the owner's delegation):
+  `eon config check [--json]` reports all four configuration warning codes,
+  and unknown `keys.release` entries and `agents.terminal_access` strings
+  follow EON-C28 instead of failing configuration load.
 - **Consumer:** People and agents inspecting Eon configuration defaults and
   paths, checking configuration or importing Nova configuration, Eon terminals
   launched under Nushell or Bash,
@@ -1320,12 +1324,15 @@ names its socket. CLI JSON names a session `session` and a terminal
     without a diagnostic. Checking configuration does not establish availability
     of external programs, files or services used at runtime. It checks settings
     Eon would reject at startup or during later use. After a successful typed
-    parse, it reports one warning per unknown setting key, even if a resolver
-    rejects a known value. Root-discovery, read and typed-parse failures yield
-    no warnings. Warnings leave the exit status unchanged.
+    parse, it reports each configuration warning (unknown setting keys,
+    skipped unknown list values, unknown trust values resolved closed, and
+    popup bindings on reserved focus keys), even if a resolver rejects a known
+    value. Root-discovery, read and typed-parse failures yield no warnings.
+    Warnings leave the exit status unchanged.
     Human mode writes each warning to stderr before any validation error.
     Each JSON validation report (`path`, `valid`, `error`) includes `warnings`,
-    an array of objects with `code` (`unknown-key`), `key` (the dotted setting
+    an array of objects with `code` (`unknown-key`, `unknown-list-value`,
+    `unknown-trust-value`, or `reserved-focus-key`), `key` (the dotted setting
     name) and `detail` (the human warning, including the file). Consumers allow
     new warning codes; invalid arguments use EON-C10's error-only envelope.
   - `eon config path` creates the configuration root if it is missing and
@@ -1387,12 +1394,17 @@ names its socket. CLI JSON names a session `session` and a terminal
     rewriting running shells.
   - An Eon build ignores a configuration key it does not know, with one warning
     naming the key and file, so a newer setting never breaks an older running
-    window. A known key with a wrong type or value still fails, and so does a
-    `[popups.<id>]` table that names no built-in and lacks `user-` (EON-C37).
+    window. A known key with a wrong type or value still fails (except the
+    EON-C28 list and trust rules below), and so does a `[popups.<id>]` table
+    that names no built-in and lacks `user-` (EON-C37).
   - An unknown or malformed name in `[bar] widgets` is ignored with a warning
     naming the value and file; known repeated names and wrong types still fail.
     Recognized names include EON-C32's exact Google scope/window selectors,
-    without a bare `google_quota` alias.
+    without a bare `google_quota` alias. Likewise, any non-duplicate
+    `[keys] release` string that is not one of the four offered chords
+    (EON-C20) is skipped with a warning naming the value and file, and an
+    unknown `[agents] terminal_access` string warns and resolves to `"none"` at
+    supervisor start (EON-C28); non-string values still fail.
   - When mise is enabled and the inherited PATH has a `mise` executable, an
     interactive managed shell evaluates that host mise's own `mise activate`
     output after Eon's other integrations, so mise-managed tools and
@@ -1610,6 +1622,14 @@ names its socket. CLI JSON names a session `session` and a terminal
     `shell-environment` check went with them; its Zsh and Fish evidence above
     no longer applies. The remaining checks cover Nushell and Bash launch
     and versions.
+  - **Config warnings and EON-C28 exceptions (`eon-w958v`):** Runtime
+    `agent_settings_take_window_or_none_and_a_bounded_enter_delay`,
+    `input_lock_resolves_modified_chords_and_refuses_effective_collisions`,
+    `rereads_through_one_log_warn_once_per_unknown_key`,
+    `configuration_corpus_loads_from_the_migration_floor` (`v0.2.0-warnings`),
+    and CLI `config_check_validates_offline_without_changing_state`,
+    `config_check_reports_validation_and_read_failures_as_data`, and
+    `terminal_access_none_refuses_every_read_and_send`.
 - **Open proof:** Pending re-proof in this repository: interactive managed
   startup of each shell, and a native Wayland clipboard round trip through
   `clip copy`, the aliases and `wl-paste`. Agent session (`eon-geigu`): a
@@ -4902,6 +4922,9 @@ popup or automatic tutorial launch.
   by `eon-30skm` (S3): its prose says session for the product concept.
   Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
   eon-lead): individual fixed-shortcut releases in `config.toml`.
+  Amended on 2026-12-11 by `eon-w958v` (approved under the owner's delegation,
+  2026-12-11): a `keys.release` string not offered for release is skipped with
+  a warning (EON-C28).
 - **Consumer:** One installed full-Eon user under EON-C7.
 - **Trigger:** The Shortcuts control or the admitted Alt+Slash shortcut
   opens the viewer (VEN-C20). Runtime resolves the input-lock shortcut
@@ -4915,9 +4938,11 @@ popup or automatic tutorial launch.
   popup shortcut on the key of any other fixed binding, except Alt+H, Alt+J,
   Alt+K and Alt+L, takes that key; the fixed binding is unbound while that
   configuration is active, and the viewer lists it as overridden by the popup.
-  In `[keys]`, `release` is an array of zero to four distinct physical chord
-  strings chosen from `"Alt+M"`, `"Alt+W"`, `"Alt+Q"` and `"Alt+G"`.
-  The names use that exact spelling on both platforms. The default is `[]`.
+  In `[keys]`, `release` is an array of strings choosing from the four offered
+  physical chords `"Alt+M"`, `"Alt+W"`, `"Alt+Q"` and `"Alt+G"` (matched on the
+  parsed chord, using `Alt` on both platforms). The written array may hold
+  other strings, which are skipped with a warning (EON-C28), and only distinct
+  offered chords are applied. The default is `[]`.
   Runtime resolves the setting with the popup catalog at supervisor start.
   Reopen and presentation reload keep that supervisor's accepted set.
   When a listed chord is pressed with terminal focus, Venus routes it as
@@ -4947,10 +4972,15 @@ popup or automatic tutorial launch.
   previous agent needing attention" (EON-C31, VEN-C30) under every `sidebar`,
   and Ctrl+Tab and Ctrl+Shift+Tab, listed as "Focus next tab" and "Focus
   previous tab" (VEN-C8).
-- **Important failures:** Eon rejects an invalid `keys.release` value before
-  session mutation. A diagnostic identifies the setting and any invalid,
-  unsupported or duplicate chord. If an enabled popup's effective shortcut
-  is also released, the diagnostic identifies that chord and popup.
+- **Important failures:** Eon rejects an invalid `keys.release` value (such as
+  a non-array, non-string entry, or duplicate entry) before session mutation.
+  Duplicates are detected on the parsed chord when an entry parses, and by
+  string otherwise; the diagnostic identifies the setting and repeated chord.
+  Any non-duplicate string that is not one of the four offered chords
+  (including one this build cannot parse) is skipped with a warning naming the
+  setting, the value and the file (EON-C28). If an enabled popup's effective
+  shortcut is also released by an applied chord, the diagnostic identifies that
+  chord and popup.
   Eon rejects an invalid `keys.input_lock` value or a normalized toggle chord
   matching a fixed keyboard binding on either supported native
   host, the bundled AppKit Hide or Hide Others chord (Super+H or
@@ -5036,6 +5066,12 @@ popup or automatic tutorial launch.
     after Detach; the hints bar showed `Q quit` at 1280 px and dropped it at
     640 px; with `[popups.monitor] keybinding = "Alt+Shift+Q"` the key opened
     Monitor and the row read "(overridden by Monitor)".
+  - **Unsupported release chords (`eon-w958v`):** Runtime
+    `input_lock_resolves_modified_chords_and_refuses_effective_collisions`,
+    `rereads_through_one_log_warn_once_per_unknown_key`,
+    `configuration_corpus_loads_from_the_migration_floor` (`v0.2.0-warnings`),
+    and CLI `config_check_validates_offline_without_changing_state` /
+    `config_check_reports_validation_and_read_failures_as_data`.
 - **Open proof:** Pending re-proof in this repository: header spacing at
   compact sizes, rebound and disabled popup rows, and AT-SPI projection on an
   installed surface. No eonbase, fractional-scale, screen-reader workflow,
@@ -6554,6 +6590,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   r1 absolute gate was waived by eon-overseer (`eon-4porr`), not passed here.
   Amended on 2026-12-01 (approved by eon-desk, item 20) by `eon-28737`: NVIDIA cooldown scope.
   Amended on 2026-12-06 (approved by Lucca under `eon-57jc3`) by `eon-57jc3.1`: the leftover `show_version` alias is removed.
+  Amended on 2026-12-11 by eon-w958v (approved under the owner's delegation): a disk_path containing NUL fails at configuration load.
 - **Consumer:** Full-Eon session users.
 - **Trigger:** A full-Eon window opens, reopens, or accepts an EON-C11 reload.
 - **Result:** `[bar] widgets` is an ordered list of unique names from
@@ -6624,7 +6661,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   value that is not a list, a GPU query interval that is not a whole number
   from 5 through 3600, a load level that is not a whole number in its
   range, explicitly inverted percentage levels, a critical temperature below
-  its warning level, a `disk_path` other than
+  its warning level, a `disk_path` containing NUL, or a `disk_path` other than
   `~`, a path starting with `~/` or an absolute path fails through the existing
   startup and replacement handling, preserving live terminals.
 - **Owner:** Eon owns the settings, their names and defaults. Runtime parses

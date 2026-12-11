@@ -1,6 +1,6 @@
 # Settings v0.2.0 loads with a warning instead of failing: an unknown key and
-# table, unknown bar widget names, and a popup on a key reserved for moving
-# focus.
+# table, unknown bar widget names, a skipped release chord, an unknown trust
+# setting resolved to none, and a popup on a key reserved for moving focus.
 
 [bar]
 widgets = ["codex_quota", "cpu", "future_quota"]
@@ -8,6 +8,12 @@ future_level = 1
 
 [future]
 enabled = true
+
+[keys]
+release = ["Alt+X", "F6"]
+
+[agents]
+terminal_access = "future"
 
 [popups.git]
 keybinding = "Alt+K"

@@ -10,8 +10,9 @@ validation failure, and 2 for invalid arguments. Errors name the file and the
 key or source location when available. `eon config check --json` returns
 `{path, valid, error, warnings}`, with `error` null or `{code, detail}`; see
 [Exit status](USAGE.md#exit-status) for the error codes. Once every value
-parses with the right type, it warns about each setting key Eon ignores, such
-as a typo, on stderr or in `warnings` as `{code, key, detail}`, without
+parses with the right type, it reports configuration warnings on stderr in
+human mode and in `--json` `warnings` as `{code, key, detail}` (`unknown-key`,
+`unknown-list-value`, `unknown-trust-value`, or `reserved-focus-key`), without
 changing the exit status. It does not check availability of external programs,
 files or services.
 
@@ -877,9 +878,11 @@ label = "Sessions" # Popup display name.
 
 Each build ignores keys it does not know, with one warning per key and read
 naming its dotted path and the configuration file. This lets an older running
-window keep using the settings it knows after a newer build adds a key. Known
-keys with wrong types or values still fail, including unsupported widget names.
-Eon never rewrites `config.toml`.
+window keep using the settings it knows after a newer build adds a key. An
+unknown `[bar] widgets` name or unoffered `[keys] release` string is skipped
+with a warning, and an unknown `[agents] terminal_access` string warns and
+takes effect as `"none"` at supervisor start; known keys with wrong types or
+other unsupported values still fail. Eon never rewrites `config.toml`.
 
 `[bar] widgets` chooses which Eon Bar widgets show and their order, left to
 right between the tabs and the Shortcuts button, except `clock` and `version`,
@@ -1007,8 +1010,8 @@ parity is tracked by `eon-agent-parity-a9g0.12`, without extra GPU queries.
 The disk chip shows how full the filesystem holding `disk_path` is, read every
 30 seconds: used space over used plus available space, rounded up as GNU df
 rounds it. `disk_path` is an absolute path, or `~` or a path starting with
-`~/` for your home directory and paths under it; empty, relative and `~user`
-paths are configuration errors. A path that doesn't exist is not an error: the
+`~/` for your home directory and paths under it; empty, relative, `~user`, and
+NUL-containing paths are configuration errors. A path that doesn't exist is not an error: the
 chip shows no reading. The chip uses the same notice, warning and critical
 grades described above. The 30-second
 refresh is fixed, since disk use changes slowly. Like the other `[bar]` keys,
@@ -1381,12 +1384,14 @@ See [Input lock](USAGE.md#input-lock).
 
 `[keys] release` passes individual fixed shortcuts to the focused terminal.
 The default is `[]`. Use any combination of `"Alt+M"`, `"Alt+W"`,
-`"Alt+Q"` and `"Alt+G"`, with that exact spelling on Linux and macOS.
-For example, `release = ["Alt+M", "Alt+W"]` releases pane creation and pane
-close. Invalid values, repeated chords, and chords also bound to an enabled
-popup fail configuration validation. The next supervisor start applies the
-setting. Reopening or reloading a window with its existing supervisor keeps
-that window's applied releases.
+`"Alt+Q"` and `"Alt+G"` (matched on the parsed chord, using `Alt` on Linux
+and macOS). For example, `release = ["Alt+M", "Alt+W"]` releases pane
+creation and pane close. Any non-duplicate string not in that set (including
+strings this build cannot parse) is skipped with a warning; non-string
+entries, repeated chords, and applied chords also bound to an enabled popup
+fail configuration validation. The next supervisor start applies the setting.
+Reopening or reloading a window with its existing supervisor keeps that
+window's applied releases.
 
 `[sidebar] enabled = true` offers the agent sidebar, which lists
 the coding agents in the window's tabs that report their status. `false` turns
@@ -1435,7 +1440,9 @@ with or without a calling terminal, including commands run outside Eon.
   comes from the supervised window process, rather than merely naming no
   calling terminal.
 
-The window reads the setting when it starts. `none` is a direct-content
+The window reads the setting when it starts. An unknown string value warns and
+takes effect as `"none"` at the next supervisor start; non-string values still
+fail configuration validation. `none` is a direct-content
 preference and kill switch. It does not isolate an agent or other client
 that can reach Eon's socket. Workspace inspection still exposes metadata
 such as terminal titles, working directories and reported attention. The

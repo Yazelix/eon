@@ -1920,11 +1920,15 @@ invalid arguments exit 2. `--json` prints `{path, valid, error, warnings}` on
 stdout with no stderr: `path` is the absolute file path (null if root discovery
 failed), and `error` is null or `{code, detail}`. `invalid-configuration` means a
 parser or settings error; `unreadable-configuration` means discovery or reading
-failed. Once every value parses with the right type, each setting key Eon
-ignores, such as a typo, adds a warning without changing the exit status, even
-beside a value Eon then rejects: a line on stderr, or `{code, key, detail}` in
-`warnings` (`code` `unknown-key`). Consumers allow additional fields and warning
-codes. It does not check availability of external programs, files or services.
+failed. Once every value parses with the right type, configuration warnings are
+reported without changing the exit status, even beside a value Eon then
+rejects: one line per warning on stderr in human mode, and `{code, key, detail}`
+objects in `--json` `warnings` (`unknown-key` for unknown setting keys,
+`unknown-list-value` for skipped `[bar] widgets` or `[keys] release` entries,
+`unknown-trust-value` for unknown `[agents] terminal_access` strings, and
+`reserved-focus-key` for popups on reserved focus keys). Consumers allow
+additional fields and warning codes. It does not check availability of external
+programs, files or services.
 
 `eon update --install` exits 0 for installed, unchanged or a human
 decline; 1 for failed checks/builds/selection, invalid configuration or absent

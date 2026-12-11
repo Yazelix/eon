@@ -3,7 +3,7 @@
     "agents": {
       "send_enter_delay_ms": 300,
       "send_typing_quiet_ms": 2000,
-      "terminal_access": "window"
+      "terminal_access": "none"
     },
     "anima": {
       "duration_seconds": 2,
@@ -111,6 +111,9 @@
     "eon: ignoring unknown setting future in config.toml",
     "eon: ignoring unknown bar.widgets name \"codex_quota\" in config.toml",
     "eon: ignoring unknown bar.widgets name \"future_quota\" in config.toml",
+    "eon: ignoring unknown keys.release chord \"Alt+X\" in config.toml",
+    "eon: ignoring unknown keys.release chord \"F6\" in config.toml",
+    "eon: unknown agents.terminal_access value \"future\" in config.toml; \"none\" takes effect at supervisor start",
     "eon: popups.git.keybinding Alt+K in config.toml is reserved for moving focus; popup git loads without a key"
   ]
 }

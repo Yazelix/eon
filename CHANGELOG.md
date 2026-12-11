@@ -15,6 +15,18 @@ names the old key and its replacement.
   fixing the launch failure recovers the same terminals (`eon-15jvy`).
 - The directory picker keeps the running-windows count on its own line, so it
   stays visible in a 60-column pane (`eon-1mdij`).
+- An unknown `[agents] terminal_access` string warns and takes effect as
+  `"none"` at supervisor start instead of failing configuration load
+  (non-string values still fail), any non-duplicate `[keys] release` string
+  outside the four offered chords (including unparseable strings such as
+  `"F6"`) is skipped with a warning instead of failing (offered choices and
+  duplicates match on the parsed chord, and duplicates and applied-chord
+  popup collisions still fail), `eon config check [--json]` reports every
+  configuration warning (`unknown-key`, `unknown-list-value`,
+  `unknown-trust-value`, and `reserved-focus-key`), and a NUL byte in
+  `[bar] disk_path` fails at configuration load with an error naming
+  `bar.disk_path` instead of at window launch (`eon-w958v`, EON-C9, EON-C20,
+  EON-C28, EON-C32).
 - Releasing a terminal selection under output backpressure discards obsolete
   drag frames while delivering queued clipboard replies in order (`eon-ogsae`).
 - Screen readers no longer move focus to the window for a frame when the

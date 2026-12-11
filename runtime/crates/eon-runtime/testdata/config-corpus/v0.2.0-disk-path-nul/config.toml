@@ -1,0 +1,4 @@
+# A NUL byte in [bar] disk_path fails at configuration load rather than at Venus launch.
+
+[bar]
+disk_path = "/data\u0000x"

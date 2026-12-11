@@ -12268,6 +12268,11 @@ mod tests {
                 "bar.disk_path must be ~, absolute, or start with ~/",
                 false,
             ),
+            (
+                "[bar]\ndisk_path = \"/data\\u0000x\"\n",
+                "bar.disk_path must not contain NUL",
+                false,
+            ),
             ("[bar]\ndisk_path = 1\n", "invalid type", true),
         ] {
             fs::write(root.join("config.toml"), source).unwrap();

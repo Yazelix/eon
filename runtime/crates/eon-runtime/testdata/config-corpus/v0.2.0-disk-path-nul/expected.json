@@ -1,0 +1,4 @@
+{
+  "error": "bar.disk_path must not contain NUL",
+  "expected_failure": "A NUL byte cannot cross into Venus launch arguments and must fail at configuration load."
+}

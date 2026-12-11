@@ -279,6 +279,9 @@ fn bar_widget(name: &str) -> bool {
 /// The absolute path `value` names: itself when absolute, or under `home` for `~` and `~/...`.
 /// `~` under a HOME that is unset or relative names no path.
 fn disk_path(value: &str, home: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    if value.contains('\0') {
+        return Err("bar.disk_path must not contain NUL".into());
+    }
     // Redundant slashes after `~/` stay under `home`: `~//data` is `home/data`.
     let under_home = if value == "~" {
         Some("")
@@ -479,6 +482,13 @@ pub enum TerminalAccess {
     None,
 }
 
+impl TerminalAccess {
+    fn parse(value: &str) -> Option<Self> {
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
+            .ok()
+    }
+}
+
 const MAX_TYPING_QUIET_MS: u16 = 60000;
 
 /// Built-in and custom popups each own half of EONW's 32 entries, so a new
@@ -490,7 +500,7 @@ const MAX_CUSTOM_ENTRIES: usize = MAX_ENTRIES - MAX_BUILTIN_ENTRIES;
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct AgentSettings {
-    terminal_access: Option<TerminalAccess>,
+    terminal_access: Option<String>,
     send_enter_delay_ms: Option<u64>,
     send_typing_quiet_ms: Option<u64>,
     #[serde(flatten)]
@@ -832,7 +842,7 @@ fn configuration_metadata() -> &'static [ConfigKey] {
                 bounds: {"minimum": 30, "maximum": 120}, rules: &[CPU_TEMP_RULE];
             "bar.disk_path", "string",
                 "Path whose filesystem the disk chip measures.", WINDOW,
-                rules: &["Absolute path, ~ or ~/...; an unset/relative HOME leaves ~ paths without a reading."];
+                rules: &["Absolute path, ~ or ~/...; no NUL; an unset/relative HOME leaves ~ paths without a reading."];
             "bar.gpu_interval_seconds", "integer",
                 "Minimum seconds between NVIDIA GPU queries; a larger readable kernel autosuspend delay extends it.", WINDOW,
                 bounds: {"minimum": 5, "maximum": 3600};
@@ -932,14 +942,15 @@ fn configuration_metadata() -> &'static [ConfigKey] {
             "keys.release", "string-array",
                 "Pass these fixed physical shortcuts to the focused terminal.", SUPERVISOR,
                 choices: &RELEASE_CHOICES.map(|(name, _)| name),
-                rules: &["Use each chord at most once. An enabled popup cannot use a released chord."];
+                rules: &["Unrecognized entries warn and are skipped. Use each chord at most once. An enabled popup cannot use a released chord."];
             "attention.notify", "boolean",
                 "Send desktop agent attention notifications on Linux.", SUPERVISOR;
             "attention.notify_names", "boolean",
                 "Use location names in agent attention notices. False uses IDs.", SUPERVISOR;
             "agents.terminal_access", "string",
                 "\"none\" denies pane read/history/send and CLI Scrollback, even when you run them yourself; the window shortcut still works. This is not sandbox isolation.", SUPERVISOR,
-                choices: &["window", "none"];
+                choices: &["window", "none"],
+                rules: &["Unknown strings warn and resolve to \"none\" at supervisor start."];
             "agents.send_enter_delay_ms", "integer",
                 "Wait between `eon pane send` text and its --enter.", SUPERVISOR,
                 bounds: {"minimum": 0, "maximum": MAX_ENTER_DELAY_MS};
@@ -1229,7 +1240,9 @@ fn all_defaults_config(defaults: &Defaults) -> Result<serde_json::Value, String>
             unknown: BTreeMap::new(),
         },
         agents: AgentSettings {
-            terminal_access: Some(defaults.terminal_access),
+            terminal_access: serde_json::to_value(defaults.terminal_access)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned)),
             send_enter_delay_ms: Some(u64::from(defaults.send_enter_delay_ms)),
             send_typing_quiet_ms: Some(u64::from(defaults.send_typing_quiet_ms)),
             unknown: BTreeMap::new(),
@@ -1645,7 +1658,12 @@ fn resolve_agents(settings: AgentSettings, defaults: &Defaults) -> Result<Agents
             .ok_or_else(|| {
                 format!("agents.send_typing_quiet_ms must be from 0 through {MAX_TYPING_QUIET_MS}")
             })?,
-        terminal_access: settings.terminal_access.unwrap_or(defaults.terminal_access),
+        terminal_access: settings
+            .terminal_access
+            .as_deref()
+            .map_or(defaults.terminal_access, |value| {
+                TerminalAccess::parse(value).unwrap_or(TerminalAccess::None)
+            }),
         send_enter_delay_ms: u16::try_from(delay)
             .ok()
             .filter(|delay| *delay <= MAX_ENTER_DELAY_MS)
@@ -1760,6 +1778,13 @@ fn resolve_terminal(
     Ok(terminal)
 }
 
+fn release_choice(chord: &Shortcut) -> Option<&'static str> {
+    let canonical = config_chord(chord.modifiers, &chord.key);
+    RELEASE_CHOICES
+        .iter()
+        .find_map(|(choice, _)| (*choice == canonical).then_some(*choice))
+}
+
 fn resolve_popups(
     mut popups: BTreeMap<String, PopupEntrySettings>,
     keys: KeysSettings,
@@ -1774,10 +1799,18 @@ fn resolve_popups(
         format!("keys.input_lock: {chord} conflicts with a fixed keyboard shortcut")
     })?;
     let mut released_shortcuts = ReleasedShortcuts::default();
+    let mut seen = Vec::with_capacity(keys.release.len());
     for name in &keys.release {
-        released_shortcuts
-            .insert(name)
-            .map_err(|reason| format!("keys.release: {name:?}: {reason}"))?;
+        let key = parse_shortcut("", name).map_err(|_| name.as_str());
+        if seen.contains(&key) {
+            return Err(format!("keys.release: {name:?}: duplicate chord"));
+        }
+        if let Some(choice) = key.as_ref().ok().and_then(release_choice) {
+            released_shortcuts
+                .insert(choice)
+                .map_err(|reason| format!("keys.release: {name:?}: {reason}"))?;
+        }
+        seen.push(key);
     }
     // Popup margins are Eon's fixed values, not configuration (EON-C10).
     let geometry = defaults.popups.geometry;
@@ -2770,7 +2803,7 @@ fn read_config(root: &Path, log: Option<&DiagnosticLog>) -> Result<EonConfig, St
 
 type ConfigurationError = (&'static str, String);
 
-/// An unknown setting key that `eon config check` reports (EON-C9).
+/// A configuration warning that `eon config check` and runtime logs report (EON-C9, EON-C28).
 #[derive(Serialize)]
 pub(super) struct ConfigurationWarning {
     code: &'static str,
@@ -2790,7 +2823,7 @@ pub(super) fn check_configuration(
     let mut warnings = Vec::new();
     let result = config.and_then(|config| {
         let path = path.as_ref().unwrap();
-        warnings.extend(unknown_key_warnings(&config, path));
+        warnings.extend(warning_records(&config, path));
         validate_config(config, path, defaults).map_err(|detail| ("invalid-configuration", detail))
     });
     (path, result, warnings)
@@ -2866,50 +2899,82 @@ fn read_configuration_for_check() -> (
     (path, result)
 }
 
-/// One warning per unknown key of the configuration read from `path`.
-fn unknown_key_warnings(
-    config: &EonConfig,
-    path: &Path,
-) -> impl Iterator<Item = ConfigurationWarning> {
+/// Configuration warnings for `config` read from `path`, in deterministic order (EON-C9, EON-C28).
+fn warning_records(config: &EonConfig, path: &Path) -> Vec<ConfigurationWarning> {
     let path = path.to_string_lossy().escape_debug().to_string();
-    config.unknown_keys().into_iter().map(move |key| {
-        let detail = format!(
-            "eon: ignoring unknown setting {} in {path}",
-            key.escape_debug()
+    let mut warnings = Vec::new();
+    let mut push = |code, key: String, detail| {
+        warnings.push(ConfigurationWarning { code, key, detail });
+    };
+    for key in config.unknown_keys() {
+        let escaped = key.escape_debug().to_string();
+        push(
+            "unknown-key",
+            key,
+            format!("eon: ignoring unknown setting {escaped} in {path}"),
         );
-        let code = "unknown-key";
-        ConfigurationWarning { code, key, detail }
-    })
-}
-
-/// One warning per unknown key of the configuration read from `path`,
-/// and per popup it configures on a focus key.
-fn config_warnings(config: &EonConfig, path: &Path) -> Vec<String> {
-    let unknown = unknown_key_warnings(config, path).map(|warning| warning.detail);
-    let path = path.to_string_lossy();
-    let path = path.escape_debug();
-    let widgets = config
-        .bar
-        .widgets
-        .iter()
-        .flatten()
-        .filter(|name| !bar_widget(name))
-        .map(|name| format!("eon: ignoring unknown bar.widgets name {name:?} in {path}"));
-    let focus = config.popups.iter().filter_map(|(id, settings)| {
-        let keybinding = settings.keybinding.as_deref()?;
-        (settings.enabled != Some(false)
-            && parse_shortcut("", keybinding).is_ok_and(|shortcut| {
-                popup_policy(shortcut.modifiers, &shortcut.key) == PopupPolicy::Focus
-            }))
-        .then(|| {
-            format!(
+    }
+    for name in config.bar.widgets.as_deref().unwrap_or_default() {
+        if !bar_widget(name) {
+            push(
+                "unknown-list-value",
+                "bar.widgets".into(),
+                format!("eon: ignoring unknown bar.widgets name {name:?} in {path}"),
+            );
+        }
+    }
+    for name in &config.keys.release {
+        if parse_shortcut("", name)
+            .ok()
+            .as_ref()
+            .and_then(release_choice)
+            .is_none()
+        {
+            push(
+                "unknown-list-value",
+                "keys.release".into(),
+                format!("eon: ignoring unknown keys.release chord {name:?} in {path}"),
+            );
+        }
+    }
+    if let Some(value) = config.agents.terminal_access.as_deref()
+        && TerminalAccess::parse(value).is_none()
+    {
+        let detail = format!(
+            "eon: unknown agents.terminal_access value {value:?} in {path}; \"none\" takes effect at supervisor start"
+        );
+        push(
+            "unknown-trust-value",
+            "agents.terminal_access".into(),
+            detail,
+        );
+    }
+    for (id, settings) in &config.popups {
+        if settings.enabled != Some(false)
+            && let Some(keybinding) = settings.keybinding.as_deref()
+            && parse_shortcut("", keybinding)
+                .is_ok_and(|s| popup_policy(s.modifiers, &s.key) == PopupPolicy::Focus)
+        {
+            let detail = format!(
                 "eon: popups.{id}.keybinding {} in {path} is reserved for moving focus; popup {id} loads without a key",
                 keybinding.escape_debug(),
                 id = id.escape_debug()
-            )
-        })
-    });
-    unknown.chain(widgets).chain(focus).collect()
+            );
+            push(
+                "reserved-focus-key",
+                format!("popups.{id}.keybinding"),
+                detail,
+            );
+        }
+    }
+    warnings
+}
+
+fn config_warnings(config: &EonConfig, path: &Path) -> Vec<String> {
+    warning_records(config, path)
+        .into_iter()
+        .map(|warning| warning.detail)
+        .collect()
 }
 
 /// Read without creating directories; a missing file selects the build's defaults.
@@ -3273,6 +3338,30 @@ mod tests {
             collision,
             "keys.input_lock: Alt+Shift+I is bound to popup \"user-take-default\""
         );
+        let skipped = "[keys]\nrelease = ['alt+m', 'Alt+X', 'F6', 'X', 'not-a-chord', '']\n\
+                       [popups.user-extra]\ncommand = ['sh']\nkeybinding = 'Alt+X'\n";
+        let mut expected = super::ReleasedShortcuts::default();
+        expected.insert("Alt+M").unwrap();
+        assert_eq!(resolve(skipped).unwrap().released_shortcuts, expected);
+        let warn = |c| format!("eon: ignoring unknown keys.release chord {c:?} in config.toml");
+        assert_eq!(
+            super::configuration_warnings(skipped, Path::new("config.toml"), &defaults).unwrap(),
+            ["Alt+X", "F6", "X", "not-a-chord", ""].map(warn)
+        );
+        for (a, b) in [
+            ("Alt+M", "alt+m"),
+            ("Alt+X", "alt+x"),
+            ("Shift+Alt+X", "Alt+Shift+X"),
+            ("F6", "F6"),
+        ] {
+            let err = resolve(&format!("[keys]\nrelease = [{a:?}, {b:?}]\n")).unwrap_err();
+            assert_eq!(err, format!("keys.release: {b:?}: duplicate chord"));
+        }
+        let hit = "[keys]\nrelease = ['alt+m']\n[popups.user-extra]\ncommand = ['sh']\nkeybinding = 'Alt+M'\n";
+        assert_eq!(
+            resolve(hit).unwrap_err(),
+            "keys.release: Alt+M is bound to popup \"user-extra\""
+        );
     }
 
     #[test]
@@ -3358,7 +3447,6 @@ mod tests {
                 _ => panic!("enum probe did not return its supported variants"),
             }
         }
-        let defaults = crate::fixtures::inputs().defaults;
         let keys = super::schema_keys(&defaults).unwrap();
         for (path, supported) in [
             ("terminal.padding_color", variants::<super::PaddingColor>()),
@@ -3717,6 +3805,12 @@ mod tests {
                 Err("bar.disk_path must be ~, absolute, or start with ~/".into()),
                 "{value}"
             );
+        }
+        let nul_err = Err("bar.disk_path must not contain NUL".into());
+        for value in ["/data\0x", "~/data\0x", "\0"] {
+            for home in [home(), None] {
+                assert_eq!(disk_path(value, home), nul_err, "{value:?}");
+            }
         }
     }
 
@@ -4120,8 +4214,22 @@ mod tests {
                 send_typing_quiet_ms: 2000,
             })
         );
+        for value in ["all", "future", "", "Window"] {
+            let resolved = agents(&format!("[agents]\nterminal_access = {value:?}\n")).unwrap();
+            assert_eq!(
+                resolved.terminal_access,
+                super::TerminalAccess::None,
+                "{value:?}"
+            );
+            let warn = format!(
+                "eon: unknown agents.terminal_access value {value:?} in config.toml; \"none\" takes effect at supervisor start"
+            );
+            assert_eq!(f.warnings(), [warn]);
+        }
         for source in [
-            "[agents]\nterminal_access = \"all\"\n",
+            "[agents]\nterminal_access = 1\n",
+            "[agents]\nterminal_access = true\n",
+            "[agents]\nterminal_access = [\"none\"]\n",
             "[agents]\nsend_enter_delay_ms = 5001\n",
             "[agents]\nsend_enter_delay_ms = 4294967296\n",
             "[agents]\nsend_enter_delay_ms = -1\n",
@@ -4255,7 +4363,10 @@ nested = { value = true }
             parsed.terminal_presentation(&f.defaults).unwrap();
             super::shell_command(&f.root, &f.defaults, Some(&log)).unwrap();
         }
-        f.write("[popup]\nside_margin = 13.0\n[terminal]\nnew_field = 1\n");
+        f.write(
+            "[popup]\nside_margin = 13.0\n[terminal]\nnew_field = 1\n\
+             [agents]\nterminal_access = 'future'\n[keys]\nrelease = ['Alt+X']\n",
+        );
         for _ in 0..2 {
             let parsed = ParsedConfig::read(&f.root).unwrap();
             parsed.warn(Some(&log));
@@ -4268,8 +4379,15 @@ nested = { value = true }
             .find(|path| path.is_file())
             .unwrap();
         let logged = fs::read_to_string(log_path).unwrap();
-        for key in ["popup", "terminal.new_field"] {
-            let warning = format!("eon: ignoring unknown setting {key} in {}", path.display());
+        let p = path.display();
+        for warning in [
+            format!("eon: ignoring unknown setting popup in {p}"),
+            format!("eon: ignoring unknown setting terminal.new_field in {p}"),
+            format!("eon: ignoring unknown keys.release chord \"Alt+X\" in {p}"),
+            format!(
+                "eon: unknown agents.terminal_access value \"future\" in {p}; \"none\" takes effect at supervisor start"
+            ),
+        ] {
             assert_eq!(
                 logged
                     .lines()
