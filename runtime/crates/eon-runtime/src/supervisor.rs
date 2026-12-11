@@ -8675,7 +8675,6 @@ mod tests {
 
     /// Attaches a Venus whose native focus reports are what the returned
     /// peer writes. Its process runs until the returned control end closes.
-    #[cfg(target_os = "linux")]
     fn attach_reporting_venus(state: &mut SupervisorState) -> (UnixStream, UnixStream) {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "exec cat >/dev/null"]);
@@ -10538,6 +10537,58 @@ mod tests {
         assert_eq!(refusal(&reply), Some("stop-incomplete"));
         assert!(lease_untouched(&peer));
         drop((stopping, peer));
+    }
+
+    #[test]
+    fn orbit_owned_request_guards_refuse_before_dispatch() {
+        use eon_workspace_protocol::v51;
+        use std::io::Write;
+
+        let root = TempDir::new();
+        let (mut state, lease, pane) = leased_window(&root);
+        let (_focus, _keepalive) = attach_reporting_venus(&mut state);
+        let focus = &mut state.venus.as_mut().unwrap().focus;
+        focus.focused = Some(true);
+        focus.terminal = Some("terminal-1".into());
+        focus.usable = true;
+        let send = |expected: &str| Action::SendTerminal {
+            target: super::SendTarget::Focused {
+                expected_terminal: Some(expected.into()),
+            },
+            input: super::TerminalInput::Enter,
+            force: true,
+        };
+        let close = Action::CloseColumn {
+            pane,
+            consent: Some(v51::CloseConsent {
+                generation: ADMISSION_GENERATION.into(),
+                runs: vec!["run-1".into(), "terminal-1".into()],
+                end: v51::CloseEnd::Window,
+            }),
+        };
+        for (action, code) in [
+            (send("p1"), "malformed-action"),
+            (close, "malformed-action"),
+            (send("terminal-2"), "focus-changed"),
+        ] {
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            let request = super::Request {
+                id: "guard".into(),
+                caller: None,
+                action,
+            };
+            peer.write_all(&v51::encode_request(&request).unwrap())
+                .unwrap();
+            let client = crate::control::read_client(stream).unwrap();
+            let dispatched = client.incoming.is_ok();
+            let reply = match client.incoming {
+                Ok(_) => admitted_as(Principal::Owner, &mut state, &root, None, request.action),
+                Err(reply) => reply,
+            };
+            assert_eq!(refusal(&reply), Some(code));
+            assert_eq!(dispatched, code == "focus-changed");
+            assert!(lease_untouched(&lease));
+        }
     }
 
     /// EON-C36: `terminal_access = "none"` refuses a focused, forced key in

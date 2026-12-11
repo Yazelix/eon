@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MANAGED: [&str; 4] = ["--management-v10", "session-1", "run-1", "component-1"];
+const MANAGED: [&str; 4] = ["--management-v11", "terminal-1", "run-1", "component-1"];
 
 /// The record at a path, decoded canonically.
 pub fn record(path: &Path) -> Record {
@@ -60,7 +60,32 @@ fn child_script(directory: &Path, text: &str) -> PathBuf {
     executable(directory, "child.sh", text)
 }
 
+fn management_launch_refuses_wrong_kind_before_spawn() {
+    let directory = TempDir::new();
+    let path = directory.join("orbit.sock");
+    let long = format!("run-{}", "a".repeat(125));
+    for (values, expected) in [
+        (&["run-1", "run-2", MANAGED[3]][..], "terminal-N"),
+        (&["terminal-1", "terminal-2", MANAGED[3]], "run- followed"),
+        (&["", "run-1", MANAGED[3]], "terminal-N"),
+        (&["terminal-1", &long, MANAGED[3]], "run- followed"),
+        (&["terminal-1", "run-1"], "requires"),
+    ] {
+        let options = [&MANAGED[..1], values].concat();
+        let child = ["/bin/sh", "-c", "touch \"$MARKER\""].map(OsStr::new);
+        let output = run_command(
+            &server_command(&path, &child, &options),
+            &[("MARKER", &directory.join("spawned"))],
+            30.0,
+        );
+        output.assert_refused();
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+        assert_eq!(fs::read_dir(&*directory).unwrap().count(), 0);
+    }
+}
+
 pub fn run() {
+    management_launch_refuses_wrong_kind_before_spawn();
     let euid = rustix::process::geteuid().as_raw();
 
     // A managed run publishes its live record at Ready and a tombstone with
@@ -92,7 +117,7 @@ pub fn run() {
                 live.run_id.as_str(),
                 live.component_generation.as_str(),
             ),
-            ("session-1", "run-1", "component-1"),
+            ("terminal-1", "run-1", "component-1"),
             "{live:?}"
         );
         assert_eq!(live.presentation.path, server.path.as_os_str().as_bytes());
@@ -196,7 +221,7 @@ pub fn run() {
                 finished.code() == Some(1)
                     && finished.stderr.starts_with(b"orbit: ")
                     && finished.stderr.iter().filter(|&&byte| byte == b'\n').count() == 1
-                    && finished.stderr.ends_with(b"; session session-1, run run-1\n"),
+                    && finished.stderr.ends_with(b"; session terminal-1, run run-1\n"),
                 "status {:?}, stderr {:?}",
                 finished.status,
                 String::from_utf8_lossy(&finished.stderr)
@@ -257,27 +282,6 @@ pub fn run() {
         .assert_silent(3);
         let tombstone = tombstone(&record_path);
         assert_eq!(tombstone.outcome, ProcessOutcome::ExitCode(3), "{tombstone:?}");
-    }
-
-    // Identities outside the bounds are refused before anything
-    // starts.
-    {
-        let directory = TempDir::new();
-        let path = directory.join("orbit.sock");
-        let long = "s".repeat(129);
-        for options in [
-            &["--management-v10", "", "run", "component"][..],
-            &["--management-v10", &long, "run", "component"],
-            &["--management-v10", "session", "run"],
-        ] {
-            run_command(
-                &server_command(&path, &[OsStr::new("/bin/true")], options),
-                &[],
-                30.0,
-            )
-            .assert_refused();
-        }
-        assert_eq!(fs::read_dir(&*directory).expect("directory").count(), 0);
     }
 
     // An untrusted object at the record's pathname, or an untrusted runtime

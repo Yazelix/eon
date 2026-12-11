@@ -42,7 +42,7 @@ pub(crate) const NEGOTIATION_MS: u32 = 1000;
 
 static NEXT_ARTIFACT: AtomicU64 = AtomicU64::new(0);
 
-/// The identities `--management-v10` names.
+/// The identities `--management-v11` names.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Launch {
     pub(crate) session_id: String,
@@ -51,30 +51,30 @@ pub(crate) struct Launch {
 }
 
 impl Launch {
-    /// Checks the bounds: each identity has 1 to 128 UTF-8 bytes.
-    pub(crate) fn new(values: [&OsStr; 3]) -> Result<Self, String> {
-        let mut checked = Vec::with_capacity(3);
-        for (field, value) in ["Session ID", "run ID", "component generation"]
-            .into_iter()
-            .zip(values)
-        {
-            let value = value
-                .to_str()
-                .filter(|value| !value.is_empty() && value.len() <= protocol::MAX_ID_BYTES)
-                .ok_or_else(|| {
-                    format!(
-                        "{field} must contain 1 through {} UTF-8 bytes",
-                        protocol::MAX_ID_BYTES
-                    )
-                })?;
-            checked.push(value.to_owned());
-        }
-        let [session_id, run_id, component_generation] =
-            <[String; 3]>::try_from(checked).map_err(|_| "three identities".to_owned())?;
+    pub(crate) fn new(
+        [session_id, run_id, component_generation]: [&OsStr; 3],
+    ) -> Result<Self, String> {
+        let session_id = session_id
+            .to_str()
+            .filter(|id| protocol::terminal_number(id).is_some())
+            .ok_or("Session ID must be terminal-N with a positive canonical decimal ordinal")?;
+        let run_id = run_id
+            .to_str()
+            .filter(|id| protocol::valid_run_id(id))
+            .ok_or("run ID must be run- followed by lowercase alphanumeric groups separated by single hyphens (at most 128 bytes total)")?;
+        let component_generation = component_generation
+            .to_str()
+            .filter(|id| !id.is_empty() && id.len() <= protocol::MAX_ID_BYTES)
+            .ok_or_else(|| {
+                format!(
+                    "component generation must contain 1 through {} UTF-8 bytes",
+                    protocol::MAX_ID_BYTES
+                )
+            })?;
         Ok(Self {
-            session_id,
-            run_id,
-            component_generation,
+            session_id: session_id.to_owned(),
+            run_id: run_id.to_owned(),
+            component_generation: component_generation.to_owned(),
         })
     }
 

@@ -11,10 +11,11 @@ pub(super) use eon_process::socket::{
 use eon_workspace_protocol::stop;
 use eon_workspace_protocol::v51::{
     Action, Error as ProtocolError, Failure, HEADER_BYTES, LifecycleResponse, MAX_DETAIL_BYTES,
-    Request, Response, Runtime, VERSION, WorkspaceAction, declared_message_len,
+    Request, Response, Runtime, SendTarget, VERSION, WorkspaceAction, declared_message_len,
     declared_response_len, decode_lifecycle_response, decode_request, decode_response,
     encode_lifecycle_response, encode_request, encode_response,
 };
+use orbit_protocol::management::{terminal_number, valid_run_id};
 use rustix::event::{PollFd, PollFlags};
 use std::{
     collections::VecDeque,
@@ -1197,9 +1198,27 @@ fn read_incoming(stream: &mut impl Source, deadline: Instant) -> Result<Incoming
         declared_message_len(&message).map_err(|error| workspace(protocol_failure(error)))?;
     message.resize(length, 0);
     read(&mut message[HEADER_BYTES..]).map_err(|error| workspace(incomplete(error)))?;
-    decode_request(&message)
-        .map(Incoming::Request)
-        .map_err(|error| workspace(protocol_failure(error)))
+    let request = decode_request(&message).map_err(|error| workspace(protocol_failure(error)))?;
+    match &request.action {
+        Action::SendTerminal {
+            target:
+                SendTarget::Focused {
+                    expected_terminal: Some(terminal),
+                },
+            ..
+        } if terminal_number(terminal).is_none() => Err(workspace(failure(
+            "malformed-action",
+            "expected terminal must be a canonical terminal-N ID",
+        ))),
+        Action::CloseColumn {
+            consent: Some(consent),
+            ..
+        } if !consent.runs.iter().all(|run| valid_run_id(run)) => Err(workspace(failure(
+            "malformed-action",
+            "close consent requires canonical run- IDs",
+        ))),
+        _ => Ok(Incoming::Request(request)),
+    }
 }
 
 fn protocol_failure(error: ProtocolError) -> Failure {

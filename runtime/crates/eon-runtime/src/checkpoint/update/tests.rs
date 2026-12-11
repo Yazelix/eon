@@ -1126,7 +1126,7 @@ fn update_attention_record_frames_are_canonical() {
             records: vec![record(7, ProgramState::Blocked)],
         };
         change(&mut status);
-        management::encode_server_message(&ServerMessage::ProgramStatus(status)).unwrap()
+        encode_attention_frame(&ServerMessage::ProgramStatus(status)).unwrap()
     };
     let variants = [
         variant(|status| {
@@ -1146,19 +1146,19 @@ fn update_attention_record_frames_are_canonical() {
             splice(&payload(), &blob(&canonical), &blob(&frame)),
         );
     }
-    let busy = management::encode_server_message(&ServerMessage::Busy).unwrap();
-    red_payload(
-        invalid("attention record"),
-        splice(&payload(), &blob(&canonical), &blob(&busy)),
-    );
+    let busy = encode_attention_frame(&ServerMessage::Busy).unwrap();
     let two = variant(|status| {
         status.count = 2;
         status.records.push(record(8, ProgramState::Idle));
     });
-    red_payload(
-        invalid("attention record"),
-        splice(&payload(), &blob(&canonical), &blob(&two)),
-    );
+    let mut live = canonical.clone();
+    live[4..6].copy_from_slice(&management::VERSION.to_le_bytes());
+    for frame in [busy, two, live] {
+        red_payload(
+            invalid("attention record"),
+            splice(&payload(), &blob(&canonical), &blob(&frame)),
+        );
+    }
     let trailing = [canonical.as_slice(), b"\0"].concat();
     let bytes = checkpoint(
         fixture().0,

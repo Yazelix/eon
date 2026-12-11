@@ -15,7 +15,7 @@ use crate::attention::Attention;
 use crate::checkpoint::{Core, Error, Result};
 use crate::managed_environment::PopupCatalog;
 use crate::session_registry::Registry;
-use crate::sessions::RunningSession;
+use crate::sessions::{RunningSession, session_number};
 use crate::workspace::{WorkspaceSet, terminal_endpoint};
 use std::{
     collections::HashSet,
@@ -95,12 +95,7 @@ pub(crate) fn match_rows(
     let slots = update.slots(core)?;
     let mut order = Vec::with_capacity(slots.len());
     for slot in &slots {
-        let number = slot
-            .run
-            .terminal_id
-            .strip_prefix("terminal-")
-            .and_then(|number| number.parse().ok())
-            .ok_or(Error::Invalid("terminal id"))?;
+        let number = session_number(&slot.run.terminal_id).ok_or(Error::Invalid("terminal id"))?;
         let mut rows = sessions
             .iter()
             .enumerate()

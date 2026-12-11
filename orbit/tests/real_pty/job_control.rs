@@ -32,7 +32,13 @@ fn send_until(client: &mut Peer, message: &ClientMessage, want: &str) {
 fn managed(dir: &TempDir, script: &str, env: &[(&str, &Path)]) -> (Server, Manager, Peer) {
     let b = bash();
     let argv = [b.as_os_str(), "-c".as_ref(), script.as_ref()];
-    let opts = ["--management-v10", "jc", "jc", "jc", "--resume-stops"];
+    let opts = [
+        "--management-v11",
+        "terminal-1",
+        "run-jc",
+        "jc",
+        "--resume-stops",
+    ];
     let server = Server::launch(dir, &argv, env, &[], &opts);
     let record = suffixed(&server.path, ".record");
     wait_for(&record);

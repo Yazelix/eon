@@ -141,7 +141,7 @@ superseded preview (ORB-C8).
 
 ## ORB-C3 — Bounded interactive and metadata attachment
 
-- **Status:** Proved
+- **Status:** Partially proved
 - **Consumer:** One local input-capable client, which in a run with management
   is the process the lease holder names (ORB-C13 `AttachAllow`), and one local
   read-only metadata observer.
@@ -182,7 +182,7 @@ superseded preview (ORB-C8).
     because its start identity differs.
 - **Owner:** Orbit's Bend admission policy and Rust socket transport with
   canonical `orbit-protocol` ORBS v16; the named process comes from management
-  v10 (ORB-C13), and the peer process ID and start identity come from Orbit's
+  v11 (ORB-C13), and the peer process ID and start identity come from Orbit's
   isolated Linux and Darwin peer-credential and process-start mechanics.
 - **Consumes:** Canonical ORBS v7 behavior, preserved through ORBS v16; Venus
   and Eon consume it in this repository.
@@ -193,7 +193,9 @@ superseded preview (ORB-C8).
   Admission tells processes apart, not people or agents: same-user code that
   controls the named process or the lease holder is out of scope, since no
   same-UID sandbox is promised (ORB-C13).
-- **Proof:** the `eon-awmq.3` import commit, with the
+- **Proof:** Earlier admission versions have the evidence below. Management
+  v11 admission needs the re-proof named in Open proof.
+  The `eon-awmq.3` import commit, with the
   `eon-title-utf8-ends-terminal-atq2` commit for invalid metadata and the
   `eon-agent-parity-a9g0.15` commit (`9c90032`) for interactive admission,
   proved installed by the `eon-agent-parity-a9g0.19` commit and on Darwin at
@@ -254,6 +256,13 @@ superseded preview (ORB-C8).
       read back with `eon pane read`, and `eon pane send --enter` ran a
       command in the hidden shell.
   - Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: ORBS v15 and management v10 in Owner.
+  - Typed-ID amendment (`eon-tlam2`): Lucca, 2026-12-06 (Rex API comparison).
+    User value: a valid management v11 lease still names the sole interactive
+    peer, with unchanged ORBS framing. Estimated Rust cost shared with
+    Child A, +105 production / +132 test.
+- **Open proof:** Re-run `orbit-attach-allow` with a management v11 launch and
+  lease on Linux and Apple Silicon Darwin. The ORBS Hello/Attached and
+  metadata-observer fixtures must retain their framing and admission behavior.
 
 ## ORB-C4 — Coherent ordered presentation
 
@@ -369,7 +378,7 @@ superseded preview (ORB-C8).
   selection policy for the pointer route, and its Rust host's libghostty input
   encoding.
 - **Consumes:** Canonical ORBS v9 semantic input, preserved through ORBS v16,
-  and management v10 lease input; Venus and Eon consume it in this repository.
+  and management v11 lease input; Venus and Eon consume it in this repository.
 - **Boundary:** Candidate-list IME and native input quality remain Venus-owned.
   Lease input admits only the 74 canonical keys (F1–F12, arrows, Home, End,
   PageUp, PageDown, Insert, Delete, Escape, Enter, Tab, Backspace, Space, and
@@ -1084,12 +1093,17 @@ superseded preview (ORB-C8).
   - Only a launcher winning the still-empty retained inode may use pre-Ready
     local-child rollback.
   - After Ready, supervisor loss does not stop or hold open the Orbit run.
-  - One replacement may acquire the sole private management lease only after a
-    live handshake matches:
-    - the bounded logical Session ID and fresh run ID;
+  - One replacement may acquire the sole private management lease only after
+    a live handshake matches:
+    - the canonical logical Session ID `terminal-N` and fresh run ID `run-…`;
     - the exact record plus component and management generations;
     - Orbit PID and start identity, both endpoint identities, and expected peer
       UID.
+  - N is a positive unsigned 64-bit integer in ASCII decimal with no leading
+    zero or sign. A run ID is `run-` followed by one or more groups of lowercase
+    ASCII letters and digits, separated by single hyphens, at most 128 bytes
+    including the prefix. Launch, management message and record codecs require
+    canonical IDs in their respective fields.
   - Files and process metadata locate or corroborate a candidate but never
     authorize attach or Stop.
   - Lease disconnect before Stop is non-destructive. Two replacements produce
@@ -1113,8 +1127,11 @@ superseded preview (ORB-C8).
     with one non-authoritative terminal tombstone containing termination reason
     and exact exit-code-or-signal outcome, then remove only exact endpoints.
 - **Important failures:**
-  - Validation or transport failure authorizes no PID, process group, process
-    name, pathname, procfs scan, cgroup, or pidfd fallback.
+  - Untyped, malformed and wrong-kind live IDs are rejected. Launch validates
+    them before spawning the child or publishing Ready. A malformed message or
+    record cannot authorize adoption, attachment or Stop. Validation or transport
+    failure authorizes no PID, process group, process name, pathname, procfs scan,
+    cgroup, or pidfd fallback.
   - Bounds are explicit:
     - Eon new-terminal spawn, Ready and lease acquisition: fifteen seconds;
       recovery: five seconds; failed-start rollback: a fresh five seconds;
@@ -1131,14 +1148,14 @@ superseded preview (ORB-C8).
     malformed or incompatible state, and slow peers fail closed without blocking
     PTY, presentation, child observation, or shutdown.
   - Management messages (`ORBM`) and records (`ORBR` live records and
-    tombstones) carry the exact management version in their frame header;
-    bumping management v9 to v10 rejects v9 `ORBR` live records and tombstones
-    (`UnsupportedVersion`) even though `RECORD_GENERATION` stays 1, so
-    mixed-version recovery fails closed and live update refuses v9 hosts
-    before handoff.
-- **Owner:** Orbit's private management owner and canonical protocol package;
-  platform mechanics remain isolated, while Eon owns consumer policy.
-- **Consumes:** Canonical management v10, ORB-C12, ORB-C3, ORB-C5 and ORB-C17.
+    tombstones) carry management version 11 in their frame header and reject
+    other versions with `UnsupportedVersion`. `RECORD_GENERATION` remains 1.
+    Mixed-version recovery fails closed and Eon's live update refuses a
+    mismatched host before handoff. Presentation uses its own wire versions.
+- **Owner:** Orbit's private management owner and canonical protocol package
+  own the logical Session and run grammars and validate their fields. Platform
+  mechanics remain isolated. Eon owns consumer policy and supplies the IDs.
+- **Consumes:** Canonical management v11, ORB-C12, ORB-C3, ORB-C5 and ORB-C17.
 - **Boundary:**
   - The contract is per live Orbit run. Eon retains topology, enumeration,
     cleanup, and recovery policy.
@@ -1148,7 +1165,9 @@ superseded preview (ORB-C8).
   - Platform-neutral identity, lease, status, and failure values use shared
     endpoint, permission, record, and polling mechanics with isolated Linux and
     Darwin peer-credential and process-start identity mechanisms.
-- **Proof:** the `eon-awmq.3` import commit, with the `eon-awmq.7.4` commit
+- **Proof:** The evidence below applies to its named earlier versions. V11
+  codec, launch and mixed-version recovery proof is pending under Open proof.
+  The `eon-awmq.3` import commit, with the `eon-awmq.7.4` commit
   for untrusted records and runtime directories, the
   `eon-agent-sidebar-yx8.5` commit for management v2, and the
   `eon-agent-parity-a9g0.15` commit (`9c90032`) for the management v4
@@ -1206,7 +1225,16 @@ superseded preview (ORB-C8).
       rejects v9-framed `ORBR` live records and tombstones
       (`UnsupportedVersion`). Update preflight refuses v9 hosts
       (`HostProtocol`) before handoff.
-- **Open proof:** Mixed-version fail-closed recovery in Eon Runtime.
+  - Typed-ID amendment (`eon-tlam2`): Lucca, 2026-12-06 (Rex API comparison).
+    User value: Orbit validates each live identity kind before allowing
+    management. Estimated Rust cost shared with Child A, +105 production /
+    +132 test.
+- **Open proof:** Re-prove the v11 ORBM/ORBR boundary with
+  `live_identity_requires_canonical_kinds`, the managed-launch refusal and
+  the real-PTY `orbit-management-record`/`orbit-management-lease` fixtures.
+  Mixed-version recovery in Runtime is covered by EON-C15's pending
+  `sessions::tests::discovery_fails_closed_on_a_management_v10_record`,
+  replacing its v9 case. EON-C15 also requires old-host preflight refusal.
 
 ## ORB-C14 — Apple Silicon macOS platform
 
@@ -1827,7 +1855,7 @@ superseded preview (ORB-C8).
 
 ## ORB-C17 — Bounded terminal text reads
 
-- **Status:** Proved
+- **Status:** Partially proved
 - **Consumer:** The one validated management lease holder (ORB-C13); in Eon,
   Eon Runtime acting for `eon pane read` and `EON-C31` startup trust-dialog
   checks.
@@ -1900,7 +1928,7 @@ superseded preview (ORB-C8).
     reply;
   - its Rust host, which extracts the text with libghostty's plain-text
     formatter;
-  - canonical `orbit-protocol` management v10.
+  - canonical `orbit-protocol` management v11.
 - **Consumes:** ORB-C13 (lease, validation, slow-peer rule), ORB-C4 (held
   updates), ORB-C3 (title and directory values).
 - **Boundary:**
@@ -1910,10 +1938,10 @@ superseded preview (ORB-C8).
   - No reader other than the lease holder, and no secret redaction.
   - The text cannot prove ORB-C6 fidelity.
   - Orbit identifies no agent; Eon owns agent policy.
-- **Proof:** the `eon-agent-parity-a9g0.15` commit (`9c90032`), proved
-  installed by the `eon-agent-parity-a9g0.19` commit, with the `eon-u5bvd.2`
-  commit (`9a2031d`) for `ReadHistory` and the `eon-57t2p.13` commit for a
-  cut `ReadVisible` row
+- **Proof:** The earlier management versions were proved by the
+  `eon-agent-parity-a9g0.15` commit (`9c90032`), proved installed by the
+  `eon-agent-parity-a9g0.19` commit, with the `eon-u5bvd.2` commit (`9a2031d`)
+  for `ReadHistory` and the `eon-57t2p.13` commit for a cut `ReadVisible` row.
   - **Environment:** x86_64 Linux; `nix build --keep-going` of every
     `orbit-*` check on tree `7b02ce4` and 53 real-PTY checks again on
     `a75917e`, as `eon-agent-parity-a9g0.15` records; sandboxed
@@ -1968,6 +1996,10 @@ superseded preview (ORB-C8).
   - Amended on 2026-12-01 (approved by eon-desk, items 15 and 16) by `eon-28737`: framing failures and raw directory bytes.
   - Amended on 2026-12-07 (approved by eon-desk under Lucca's delegation 10:51 BRT) by `eon-3872z`: Eon Runtime startup trust-dialog check listed as an `ORB-C17` consumer.
   - Amended on 2026-12-08 (approved by eon-desk under Lucca's delegation) by `eon-57t2p.13`: when the whole rows or lines that fit would leave the text empty or only blank rows, the newest one that does not fit is cut; `ReadVisible` counts the cut row in `omitted_rows`.
+- **Open proof:** Re-prove `ReadVisible` and `ReadHistory` on management v11
+  (Child A of `eon-tlam2`). Use the indexed visible-text, history, lease-input,
+  management codec and Bend law checks. Advance the proof revision once the
+  v11 results are recorded.
 
 ## Focused terminal conformance corpus
 

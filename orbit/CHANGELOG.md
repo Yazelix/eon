@@ -6,6 +6,11 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- Managed Orbit runs use ORBM and ORBR v11. Launch with `--management-v11`,
+  a positive `terminal-N` ID, and a `run-…` ID. V11 refuses v10 messages,
+  live records, and tombstones. ORBS stays v16 and ORBF stays v3
+  (`eon-tlam2.1`, ORB-C3 and ORB-C13).
+
 - `eon-orbit serve` accepts `--resume-stops`, running a minimal session-leader
   job-control parent that places the command in its own non-orphaned foreground
   group, preserves `ORB-C15` `Foreground::Child`, resumes `SIGTSTP`/`SIGTTIN`/

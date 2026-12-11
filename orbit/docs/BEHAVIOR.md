@@ -55,7 +55,7 @@ blind to the schema.
 `eon-orbit` takes this command line:
 
 ```sh
-eon-orbit serve [SOCKET] [--management-v10 SESSION_ID RUN_ID COMPONENT_GENERATION]
+eon-orbit serve [SOCKET] [--management-v11 SESSION_ID RUN_ID COMPONENT_GENERATION]
                 [--ansi-palette-v1 RGB,...] [--default-colors-v1 FG,BG]
                 [--resume-stops] [-- COMMAND ...]
 ```
@@ -191,11 +191,16 @@ same way.
 
 ## Management record
 
-`--management-v10` makes the run managed (ORB-C13).
-Each identity has 1 to 128 UTF-8 bytes. Before the child starts, Rust opens a
-private management socket at `SOCKET.management`; at Ready it publishes an
-exact user-owned 0600 live record at `SOCKET.record` naming the three
-identities, both protocol generations, the host's PID and kernel start time,
+`--management-v11` makes the run managed (ORB-C13).
+The session ID is `terminal-N`, with a positive ASCII decimal u64 without a
+sign or leading zero. The run ID is `run-` followed by nonempty lowercase
+ASCII alphanumeric groups separated by single hyphens, up to 128 bytes
+including the prefix. The component generation takes 1 to 128 UTF-8 bytes.
+`live_identity_requires_canonical_kinds` checks the grammar at the codec boundary.
+Before the child starts, Rust opens a private management socket at
+`SOCKET.management`. At Ready it publishes an exact user-owned 0600 live
+record at `SOCKET.record` naming the three identities, both protocol
+generations, the host's PID and kernel start time,
 the UID, and the path and inode of both sockets, written through a private
 temporary file and one rename. When a launcher retained an empty 0600 record
 there, Rust first claims it with an exclusive lock and marks it, so a run
@@ -219,7 +224,9 @@ another listener before the child exits 5
 and finds the server exits 5, the replacement intact, the management socket
 gone and the natural tombstone,
 refuses a start whose retained record is locked and claims it once it is
-free, and refuses identities outside the bounds.
+free. It also verifies that untyped, wrong-kind, and overlong IDs are refused
+before the child starts. Deferring kind validation to record publication or
+removing the launcher's run-ID byte limit makes its diagnostic check fail.
 
 Rust checks the runtime directory and any object at `SOCKET.record` before it
 publishes: the directory must be an exact user-owned 0700 directory, reached
@@ -1303,7 +1310,7 @@ byte after the process census (the foreground tag dates to management v5).
 it and refuses any other tag. Orbit gives the foreground no status meaning.
 
 The real-PTY program-status check reads the records through a
-`--management-v10` lease:
+`--management-v11` lease:
 
 - One write carrying `working`, `blocked` and `done` reports, a prompt mark
   and a `working` report leaves the `done` record and the last report. The

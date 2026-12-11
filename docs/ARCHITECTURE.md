@@ -251,9 +251,12 @@ Credential contents, account identity and raw provider output stay
 outside EONW and Venus.
 
 Within one exact runtime generation, Eon consumes Orbit's canonical private
-management records and lease stream without copying their schema. Eon validates
-the complete live identity and acquires every lease before publishing EONW or
-Venus. Same-boot supervisor replacement retains the exact Orbit runs and maps
+management records and lease stream. Orbit owns the `terminal-N` and `run-…`
+grammars. EONW carries these IDs as bounded opaque strings. Runtime uses Orbit's
+validators on focused-send and close-consent guards before dispatch, and checks
+the complete live identity before acquiring a lease. It acquires every lease
+before publishing EONW or Venus. Same-boot supervisor replacement retains
+the exact Orbit runs and maps
 their numeric terminal identities into one synthetic `t1` whose launch directory
 is fresh replacement policy; it does not reconstruct prior topology or launch
 directories. Whole-generation stop is EONW-owned product

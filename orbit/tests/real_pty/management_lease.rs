@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MANAGED: [&str; 4] = ["--management-v10", "session-2", "run-2", "component-2"];
+const MANAGED: [&str; 4] = ["--management-v11", "terminal-2", "run-2", "component-2"];
 
 /// How long a Stop's answer may take within Orbit's own bounds, in seconds:
 /// two worker decisions of at most `DECISION_DEADLINE` (2 s) each, ORB-C12's

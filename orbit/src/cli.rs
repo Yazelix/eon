@@ -1,5 +1,5 @@
 //! Orbit's `serve` command line (consumer compatibility):
-//! `serve [SOCKET] [--management-v10 SESSION_ID RUN_ID COMPONENT_GENERATION]
+//! `serve [SOCKET] [--management-v11 SESSION_ID RUN_ID COMPONENT_GENERATION]
 //! [--ansi-palette-v1 RGB,...] [--default-colors-v1 FG,BG] [-- COMMAND ...]`.
 
 use crate::management::Launch;
@@ -14,9 +14,9 @@ use std::{
 
 const ANSI_PALETTE_ARGUMENT: &str = "--ansi-palette-v1";
 const DEFAULT_COLORS_ARGUMENT: &str = "--default-colors-v1";
-const MANAGEMENT_ARGUMENT: &str = "--management-v10";
+const MANAGEMENT_ARGUMENT: &str = "--management-v11";
 const RESUME_STOPS_ARGUMENT: &str = "--resume-stops";
-const USAGE: &str = "usage: eon-orbit serve [SOCKET] [--management-v10 SESSION_ID RUN_ID COMPONENT_GENERATION] [--ansi-palette-v1 RGB,...] [--default-colors-v1 FG,BG] [--resume-stops] [-- COMMAND ...]";
+const USAGE: &str = "usage: eon-orbit serve [SOCKET] [--management-v11 SESSION_ID RUN_ID COMPONENT_GENERATION] [--ansi-palette-v1 RGB,...] [--default-colors-v1 FG,BG] [--resume-stops] [-- COMMAND ...]";
 
 /// One session to serve: its socket pathname, its management identities, the
 /// terminal's starting colors, and the PTY child's command line.
@@ -57,10 +57,10 @@ pub(crate) fn parse(arguments: &[OsString]) -> Result<Serve, String> {
             Some(RESUME_STOPS_ARGUMENT) => resume_stops = true,
             Some(MANAGEMENT_ARGUMENT) => {
                 if management.is_some() || rest.iter().take(3).any(|id| id == MANAGEMENT_ARGUMENT) {
-                    return Err("duplicate --management-v10 argument".into());
+                    return Err("duplicate --management-v11 argument".into());
                 }
                 let (values, remaining) = launch_values(rest)
-                    .ok_or("--management-v10 requires Session, run, and component identities")?;
+                    .ok_or("--management-v11 requires Session, run, and component identities")?;
                 management = Some(Launch::new(values.each_ref().map(OsString::as_os_str))?);
                 prefix = remaining;
             }
@@ -220,7 +220,7 @@ mod tests {
             // A command needs the separator, and an earlier management generation's flag or any
             // other unknown flag is a stray argument, even where SOCKET is omitted.
             &["serve", "/tmp/orbit.sock", "/bin/sh"],
-            &["serve", "/tmp/orbit.sock", "--management-v4", "s", "r", "c"],
+            &["serve", "s", "--management-v10", "terminal-1", "run-1", "c"],
             &["serve", "--unknown", "--", "/bin/sh"],
             &["serve", "--management-v4"],
             &[
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn launch_blocks_commute_and_only_complete_adjacent_blocks_parse() {
         let blocks = [
-            args(&[MANAGEMENT_ARGUMENT, "s", "r", "c"]),
+            args(&[MANAGEMENT_ARGUMENT, "terminal-1", "run-1", "c"]),
             args(&[ANSI_PALETTE_ARGUMENT, PALETTE]),
             args(&[DEFAULT_COLORS_ARGUMENT, "012345,aBcDeF"]),
         ];
@@ -307,8 +307,8 @@ mod tests {
                 let expected = Serve {
                     socket: PathBuf::from("/tmp/orbit.sock"),
                     management: order.contains(&0).then(|| Launch {
-                        session_id: "s".into(),
-                        run_id: "r".into(),
+                        session_id: "terminal-1".into(),
+                        run_id: "run-1".into(),
                         component_generation: "c".into(),
                     }),
                     palette: order
@@ -335,7 +335,7 @@ mod tests {
                         mutants.push((
                             cut,
                             Some(if block == 0 {
-                                "--management-v10 requires Session, run, and component identities"
+                                "--management-v11 requires Session, run, and component identities"
                                     .into()
                             } else {
                                 format!("{option} requires a value")

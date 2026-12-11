@@ -39,11 +39,7 @@ use std::{
 };
 
 pub(super) fn session_number(value: &str) -> Option<usize> {
-    let number = value.strip_prefix("terminal-")?;
-    if number.starts_with('0') || !number.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    number.parse().ok()
+    management::terminal_number(value)?.try_into().ok()
 }
 
 fn managed_session_number(value: &str) -> Result<usize, String> {
@@ -2301,7 +2297,7 @@ pub(super) fn start_orbit(
             management.display()
         ).into());
     }
-    let run_id = request_id();
+    let run_id = format!("run-{}", request_id());
     let record_path = artifact_path(socket, ".record");
     let mut orbit_command = orbit_command(
         inputs,
@@ -2659,7 +2655,7 @@ fn orbit_command(
     managed_environment::remove_agent_session(&mut orbit_command)
         .arg("serve")
         .arg(socket)
-        .arg("--management-v10")
+        .arg("--management-v11")
         .arg(session_id)
         .arg(run_id)
         .arg(component_generation)
@@ -3299,7 +3295,7 @@ pub(crate) mod tests {
 
     /// A real validated socket peer whose first Stop fails and whose old EOF is delayed.
     pub(crate) fn lease_race_host(root: &Path, number: usize, case: &'static str) -> LeaseRaceHost {
-        let run = format!("lease-race-{number}");
+        let run = format!("run-lease-race-{number}");
         let (presentation, host) = bind_live_run(root, number, &run, std::process::id());
         let (control, mut peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(SESSION_CLEANUP_TIMEOUT))
@@ -3445,7 +3441,7 @@ pub(crate) mod tests {
             );
             let error = result.err().expect("fixture unexpectedly granted a lease");
             if case == "busy-twice" {
-                assert_eq!(error, "terminal run lease-race-9 is already managed");
+                assert_eq!(error, "terminal run run-lease-race-9 is already managed");
                 assert_eq!(host.finish(), ["busy", "refused-closed", "busy"]);
             } else {
                 assert!(
@@ -3622,7 +3618,7 @@ pub(crate) mod tests {
     fn lost_owner_cleanup_requires_death_and_original_owned_objects() {
         let root = TempDir::new();
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        let (_presentation, host) = bind_live_run(&root, 1, "lost-owner", child.id());
+        let (_presentation, host) = bind_live_run(&root, 1, "run-lost-owner", child.id());
         let bytes = fs::read(&host.record).unwrap();
         let (lease, peer) = UnixStream::pair().unwrap();
         lease.set_nonblocking(true).unwrap();
@@ -3740,7 +3736,7 @@ pub(crate) mod tests {
         };
         let identity = LiveIdentity {
             session_id: "terminal-1".into(),
-            run_id: "liveness".into(),
+            run_id: "run-liveness".into(),
             component_generation: "g1-00000000000000000000000000000001".into(),
             record_generation: management::RECORD_GENERATION,
             management_generation: management::VERSION,
@@ -3784,7 +3780,7 @@ pub(crate) mod tests {
         };
         let identity = |management_generation| LiveIdentity {
             session_id: "terminal-1".into(),
-            run_id: "run".into(),
+            run_id: "run-1".into(),
             component_generation: "g1-00000000000000000000000000000001".into(),
             record_generation: management::RECORD_GENERATION,
             management_generation,
@@ -3976,7 +3972,7 @@ pub(crate) mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let child = own_child.then(|| Command::new("sleep").arg("30").spawn().unwrap());
         let pid = child.as_ref().map_or_else(std::process::id, Child::id);
-        let (presentation, host) = bind_live_run(&root, 2, "discovery-race", pid);
+        let (presentation, host) = bind_live_run(&root, 2, "run-discovery-race", pid);
         UntrackedHost {
             root,
             child,
@@ -4153,27 +4149,31 @@ pub(crate) mod tests {
         assert!(!super::recorded_process_is_dead(&host.identity).unwrap());
     }
 
-    /// A host from before management v10 leaves a v9-framed record, which
-    /// recovery refuses without adopting or removing it (EON-C15).
+    /// A v10 record or tombstone is refused before recovery touches its endpoints.
     #[test]
-    fn discovery_fails_closed_on_a_management_v9_record() {
-        let host = untracked_host(true);
-        let mut older = fs::read(&host.record).unwrap();
-        older[4..6].copy_from_slice(&9u16.to_le_bytes());
-        fs::write(&host.record, &older).unwrap();
-        let error = super::discover_untracked_runs(
-            &host.root,
-            super::LaunchMode::Workspace,
-            "g1-00000000000000000000000000000001",
-            &[],
-            Instant::now() + Duration::from_secs(5),
-            |_| panic!("a v9 record reached its endpoint check"),
-        )
-        .err()
-        .expect("discovery adopted a v9 record");
-        assert!(error.starts_with("invalid terminal record"), "{error}");
-        assert_eq!(fs::read(&host.record).unwrap(), older);
-        assert!(host.management.exists());
+    fn discovery_fails_closed_on_a_management_v10_record() {
+        let host = untracked_host(false);
+        for record in [
+            ManagementRecord::Live(host.identity.clone()),
+            tombstone_of(&host.identity),
+        ] {
+            let mut older = management::encode_record(&record).unwrap();
+            older[4..6].copy_from_slice(&10u16.to_le_bytes());
+            fs::write(&host.record, &older).unwrap();
+            let error = super::discover_untracked_runs(
+                &host.root,
+                super::LaunchMode::Workspace,
+                "g1-00000000000000000000000000000001",
+                &[],
+                Instant::now() + Duration::from_secs(5),
+                |_| panic!("a v10 record reached its endpoint check"),
+            )
+            .err()
+            .expect("discovery accepted a v10 record");
+            assert!(error.starts_with("invalid terminal record"), "{error}");
+            assert_eq!(fs::read(&host.record).unwrap(), older);
+            assert!(host.endpoint.exists() && host.management.exists());
+        }
     }
 
     #[test]
@@ -4208,7 +4208,7 @@ pub(crate) mod tests {
             let mut host = untracked_host(true);
             let mut identity = host.identity.clone();
             if !same_run {
-                identity.run_id = "other-run".into();
+                identity.run_id = "run-other".into();
             }
             let replacement = if tombstone {
                 tombstone_of(&identity)
@@ -4983,7 +4983,7 @@ pub(crate) mod tests {
             &root,
             &socket,
             "terminal-1",
-            "rollback-run",
+            "run-rollback",
             "g1-00000000000000000000000000000001",
             &root,
             &["sh".into(), "-c".into(), "exec sleep 300".into()],
@@ -5024,7 +5024,7 @@ pub(crate) mod tests {
             &mut orbit,
             &claim,
             (
-                "rollback-run",
+                "run-rollback",
                 "g1-00000000000000000000000000000001",
                 &socket,
             ),
@@ -5211,7 +5211,12 @@ pub(crate) mod tests {
         type Edit = fn(&mut LiveIdentity, u64);
         let rows: [(&str, bool, Edit, bool); 4] = [
             ("live record", false, |_, _| {}, true),
-            ("other run", false, |id, _| id.run_id = "x".into(), false),
+            (
+                "other run",
+                false,
+                |id, _| id.run_id = "run-x".into(),
+                false,
+            ),
             // The PID now names another process: a different start time.
             ("reused pid", true, |id, _| id.process_start = 1, true),
             ("running", true, |id, at| id.process_start = at, false),
@@ -5378,7 +5383,7 @@ pub(crate) mod tests {
                 .is_some_and(|p| p.ended)
         };
         wait_until("not a zombie", SESSION_CLEANUP_TIMEOUT, ended);
-        let mut start = published_start(&root, zombie, false, |id| id.run_id = "other".into());
+        let mut start = published_start(&root, zombie, false, |id| id.run_id = "run-other".into());
         start.exited = true;
         let mut failed = super::FailedStarts(vec![start]);
         failed.reap(&log);
@@ -6506,7 +6511,7 @@ pub(crate) mod tests {
             [
                 "serve",
                 "/runtime/orbit.sock",
-                "--management-v10",
+                "--management-v11",
                 "terminal-1",
                 "run-1",
                 "g1-00000000000000000000000000000001",
@@ -6605,7 +6610,7 @@ pub(crate) mod tests {
             [
                 "serve",
                 "/runtime/orbit.sock",
-                "--management-v10",
+                "--management-v11",
                 "terminal-2",
                 "run-2",
                 "component-2",

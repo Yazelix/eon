@@ -13,7 +13,7 @@
 //!
 //! Schema admission (C22, release window): `SCHEMA` advances when the carried
 //! representation or meaning changes, independently of EONW; a change to the
-//! Orbit management ProgramRecord encoding, which attention records reuse,
+//! Orbit management ProgramRecord payload encoding, which attention records reuse,
 //! counts. Update accepts every schema from `SCHEMA_FLOOR`, the schema of the
 //! preceding release, through `SCHEMA`. Every field below arrived at schema 1
 //! except `AttentionTerminal::trust` and `AttentionTerminal::trust_quiet`,
@@ -977,10 +977,19 @@ fn read_record(input: &mut Decoder<'_>) -> Result<AttentionRecord> {
     })
 }
 
-/// The one canonical Orbit frame holding `record`: a ProgramStatus whose
-/// other fields are fixed and neutral, so Orbit's own decoder validates it.
+// EONR schemas 1 and 2 persist this ORBM v10 header even as live ORBM advances.
+const ATTENTION_FRAME_VERSION: [u8; 2] = 10u16.to_le_bytes();
+
+fn encode_attention_frame(message: &ServerMessage) -> Result<Vec<u8>> {
+    let mut frame = management::encode_server_message(message)
+        .map_err(|_| Error::Invalid("attention record"))?;
+    frame[4..6].copy_from_slice(&ATTENTION_FRAME_VERSION);
+    Ok(frame)
+}
+
+/// The canonical stored ProgramStatus frame has one record and neutral metadata.
 fn record_frame(record: &ProgramRecord) -> Result<Vec<u8>> {
-    management::encode_server_message(&ServerMessage::ProgramStatus(ProgramStatus {
+    encode_attention_frame(&ServerMessage::ProgramStatus(ProgramStatus {
         count: 1,
         background: 0,
         processes: ProgramProcesses {
@@ -994,12 +1003,16 @@ fn record_frame(record: &ProgramRecord) -> Result<Vec<u8>> {
         omitted: Vec::new(),
         records: vec![record.clone()],
     }))
-    .map_err(|_| Error::Invalid("attention record"))
 }
 
 fn read_record_frame(bytes: &[u8]) -> Result<ProgramRecord> {
     count("attention record size", bytes.len(), MAX_MESSAGE_BYTES)?;
-    let Ok(ServerMessage::ProgramStatus(mut status)) = management::decode_server_message(bytes)
+    if bytes.get(4..6) != Some(ATTENTION_FRAME_VERSION.as_slice()) {
+        return Err(Error::Invalid("attention record"));
+    }
+    let mut frame = bytes.to_vec();
+    frame[4..6].copy_from_slice(&management::VERSION.to_le_bytes());
+    let Ok(ServerMessage::ProgramStatus(mut status)) = management::decode_server_message(&frame)
     else {
         return Err(Error::Invalid("attention record"));
     };

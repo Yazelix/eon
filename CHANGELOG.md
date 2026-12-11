@@ -27,6 +27,11 @@ names the old key and its replacement.
   `[bar] disk_path` fails at configuration load with an error naming
   `bar.disk_path` instead of at window launch (`eon-w958v`, EON-C9, EON-C20,
   EON-C28, EON-C32).
+- Action needed: Eon uses Orbit management v11 (ORBM and ORBR). Recovery
+  refuses v10 records and tombstones, leaving them and their endpoints
+  in place. Live Update refuses v10 hosts before handoff. Move a window
+  with v10 terminals to a new window by hand to use the new build
+  (`eon-tlam2.1`, EON-C15).
 - Releasing a terminal selection under output backpressure discards obsolete
   drag frames while delivering queued clipboard replies in order (`eon-ogsae`).
 - Screen readers no longer move focus to the window for a frame when the

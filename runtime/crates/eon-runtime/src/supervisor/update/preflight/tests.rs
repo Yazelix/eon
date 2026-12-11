@@ -543,7 +543,7 @@ fn admission_and_lost_reply_leave_a_live_window_untouched() {
 }
 
 #[test]
-fn retained_hosts_require_each_exact_orbit_version() {
+fn old_management_host_is_refused_before_handoff() {
     let window = Window::new();
     let expected = window.state.update_hosts().remove(0);
     let mut check = bare_check(0);
@@ -551,11 +551,13 @@ fn retained_hosts_require_each_exact_orbit_version() {
     let inputs = target_inputs();
     check.target_build = current_generation(&inputs).unwrap();
     for (field, host) in [
-        // A host from before management v10, then one from after it.
+        // An old host with plausible typed IDs, then a future host.
         (
             "management",
             eonu::Host {
-                management: 9,
+                management: 10,
+                terminal: "terminal-1".into(),
+                run: "run-1".into(),
                 ..expected.clone()
             },
         ),

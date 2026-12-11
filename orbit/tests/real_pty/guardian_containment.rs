@@ -238,7 +238,7 @@ pub fn run() {
             OsStr::new("-c"),
             OsStr::new("trap '' HUP; while :; do sleep 1; done"),
         ],
-        &["--management-v10", "session-1", "run-1", "component-1"],
+        &["--management-v11", "terminal-1", "run-1", "component-1"],
     );
     let fault = run_command(&line, &[("ORBIT_GUARDIAN_FAULT", Path::new("1"))], 8.0);
     let output = String::from_utf8_lossy(&fault.stdout);
@@ -258,7 +258,7 @@ pub fn run() {
         message.lines().any(|line| line == "guardian fault fixture")
             && matches!(host_lines[..], [line] if
                 line.starts_with("orbit: worker ended (exit status: 1); ")
-                    && line.ends_with("; session session-1, run run-1")),
+                    && line.ends_with("; session terminal-1, run run-1")),
         "{message:?}"
     );
     assert!(!path.exists(), "the socket pathname remains");

@@ -7,7 +7,7 @@ use std::fmt;
 const MESSAGE_MAGIC: [u8; 4] = *b"ORBM";
 const RECORD_MAGIC: [u8; 4] = *b"ORBR";
 
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 pub const RECORD_GENERATION: u16 = 1;
 pub const HEADER_BYTES: usize = 12;
 /// Every message's bound, except a `Visible` or `History` reply's and an
@@ -17,6 +17,29 @@ pub const MAX_RECORD_BYTES: usize = 4 * 1024;
 pub const MAX_ID_BYTES: usize = 128;
 pub const MAX_DETAIL_BYTES: usize = 1024;
 const MAX_PATH_BYTES: usize = 1024;
+
+/// Parses the positive decimal ordinal in a canonical `terminal-N` ID.
+pub fn terminal_number(id: &str) -> Option<u64> {
+    let number = id.strip_prefix("terminal-")?;
+    if number.starts_with('0') || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+/// Checks the bounded `run-` ID of one Orbit run.
+pub fn valid_run_id(id: &str) -> bool {
+    id.len() <= MAX_ID_BYTES
+        && id.strip_prefix("run-").is_some_and(|body| {
+            body.split('-').all(|group| {
+                !group.is_empty()
+                    && group
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            })
+        })
+}
+
 /// The most program status records a terminal holds (ORB-C15).
 pub const MAX_PROGRAM_RECORDS: u16 = 256;
 pub const MAX_BACKGROUND_IDENTITIES: usize = 16;
@@ -1014,6 +1037,14 @@ fn decode_live(input: &mut Decoder<'_>) -> Result<LiveIdentity> {
 fn validate_live(identity: &LiveIdentity) -> Result<()> {
     validate_text("session ID", &identity.session_id, MAX_ID_BYTES, false)?;
     validate_text("run ID", &identity.run_id, MAX_ID_BYTES, false)?;
+    if terminal_number(&identity.session_id).is_none() {
+        return Err(Error::InvalidValue {
+            field: "session ID",
+        });
+    }
+    if !valid_run_id(&identity.run_id) {
+        return Err(Error::InvalidValue { field: "run ID" });
+    }
     validate_text(
         "component generation",
         &identity.component_generation,

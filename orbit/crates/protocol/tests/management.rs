@@ -29,7 +29,7 @@ fn program_record(id: &str, state: ProgramState) -> ProgramRecord {
 
 fn live_identity() -> LiveIdentity {
     LiveIdentity {
-        session_id: "session-1".into(),
+        session_id: "terminal-1".into(),
         run_id: "run-1".into(),
         component_generation: "component-1".into(),
         record_generation: management::RECORD_GENERATION,
@@ -203,24 +203,78 @@ fn records() -> Vec<Record> {
 }
 
 #[test]
+fn live_identity_requires_canonical_kinds() {
+    let mut identity = live_identity();
+    identity.session_id = format!("terminal-{}", u64::MAX);
+    identity.run_id = format!("run-{}", "a".repeat(management::MAX_ID_BYTES - 4));
+    identity.component_generation = "g".repeat(management::MAX_ID_BYTES);
+    identity.presentation.path.resize(1024, b'a');
+    identity.management.path.resize(1024, b'b');
+    let acquire = |expected| ClientMessage::Acquire {
+        expected,
+        record: ObjectIdentity {
+            device: 7,
+            inode: 13,
+        },
+    };
+    for (terminal, run) in [
+        ("run-1", "terminal-1"),
+        ("1", "run-1"),
+        ("terminal-01", "run-1"),
+        ("terminal-18446744073709551616", "run-1"),
+        ("terminal-1", "terminal-1"),
+        ("terminal-1", "123-456-7"),
+        ("terminal-1", "run-a--b"),
+        ("terminal-1", "run-A"),
+    ] {
+        let mut wrong = live_identity();
+        wrong.session_id = terminal.into();
+        wrong.run_id = run.into();
+        assert!(
+            management::encode_client_message(&acquire(wrong)).is_err(),
+            "{terminal} {run}"
+        );
+    }
+    let mut request = management::encode_client_message(&acquire(identity.clone())).unwrap();
+    assert_eq!(
+        management::decode_client_message(&request).unwrap(),
+        acquire(identity.clone())
+    );
+    request[14] = b'x';
+    assert!(management::decode_client_message(&request).is_err());
+    for record in [
+        Record::Live(identity.clone()),
+        Record::Tombstone(Tombstone {
+            identity: identity.clone(),
+            ..tombstone()
+        }),
+    ] {
+        let mut bytes = management::encode_record(&record).unwrap();
+        assert_eq!(management::decode_record(&bytes).unwrap(), record);
+        bytes[14 + identity.session_id.len() + 2] = b'x';
+        assert!(management::decode_record(&bytes).is_err());
+    }
+}
+
+#[test]
 fn management_records_keep_their_golden_bytes() {
     for record in records() {
         let bytes = management::encode_record(&record).unwrap();
         let golden: &[u8] = match record {
-            Record::Live(_) => include_bytes!("../testdata/orbr-v10-live.bin"),
-            Record::Tombstone(_) => include_bytes!("../testdata/orbr-v10-tombstone.bin"),
+            Record::Live(_) => include_bytes!("../testdata/orbr-v11-live.bin"),
+            Record::Tombstone(_) => include_bytes!("../testdata/orbr-v11-tombstone.bin"),
         };
         assert!(bytes.len() <= management::MAX_RECORD_BYTES);
         assert_eq!(bytes, golden);
         assert_eq!(management::decode_record(golden).unwrap(), record);
-        // A record framed by management v9 is refused, though its record
+        // A record framed by management v10 is refused, though its record
         // generation is unchanged.
         let mut older = bytes;
-        older[4..6].copy_from_slice(&9u16.to_le_bytes());
+        older[4..6].copy_from_slice(&10u16.to_le_bytes());
         assert!(
             matches!(
                 management::decode_record(&older),
-                Err(Error::UnsupportedVersion { version: 9 })
+                Err(Error::UnsupportedVersion { version: 10 })
             ),
             "{record:?}"
         );
@@ -409,16 +463,16 @@ fn program_status_replies_keep_their_bounds() {
     ));
 }
 
-/// Management v4's new messages keep their exact bytes under generation 10,
+/// Management v4's new messages keep their exact bytes under generation 11,
 /// except lease input, which carries its quiet window after its kind (since
 /// v6); v7 added ReadHistory and History; v8 adds the process census; v9
 /// adds the lease key (kind 3: quiet window, key, modifiers), whose key set
 /// v10 widens: the header's generation, each kind's tag, and its payload.
 #[test]
-fn management_v10_messages_have_canonical_bytes() {
-    assert_eq!(management::VERSION, 10);
+fn management_v11_messages_have_canonical_bytes() {
+    assert_eq!(management::VERSION, 11);
     let framed = |kind: u8, payload: &[u8]| {
-        let mut bytes = b"ORBM\x0a\x00".to_vec();
+        let mut bytes = b"ORBM\x0b\x00".to_vec();
         bytes.extend([kind, 0]);
         bytes.extend((payload.len() as u32).to_le_bytes());
         bytes.extend(payload);
@@ -630,7 +684,7 @@ fn program_status_carries_the_foreground() {
     payload.push(b't');
     payload.extend(1u16.to_le_bytes());
     payload.extend(4u64.to_le_bytes());
-    let mut golden = b"ORBM\x0a\x00".to_vec();
+    let mut golden = b"ORBM\x0b\x00".to_vec();
     golden.extend([71, 0]);
     golden.extend((payload.len() as u32).to_le_bytes());
     golden.extend(&payload);

@@ -1158,9 +1158,9 @@ fn launch_rejects_invalid_color_values_before_starting_child() -> TestResult {
         (
             &[
                 "--ansi-palette-v1",
-                "--management-v10",
-                "session",
-                "run",
+                "--management-v11",
+                "terminal-1",
+                "run-1",
                 "component",
                 PALETTE,
             ],
@@ -2441,8 +2441,8 @@ fn managed_run_survives_launcher_loss_and_has_one_replacement_owner() -> TestRes
     orbit
         .arg(&socket)
         .args([
-            "--management-v10",
-            "session-1",
+            "--management-v11",
+            "terminal-1",
             "run-1",
             "component-1",
             "--",
@@ -2616,8 +2616,8 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
         server_command()
             .arg(&socket)
             .args([
-                "--management-v10",
-                "session-negative",
+                "--management-v11",
+                "terminal-1",
                 "run-negative",
                 "component-negative",
                 "--",

@@ -1793,7 +1793,8 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 - **Amendment (2026-11-14):** `eon-pj2ed`, approved by eon-overseer under
   Lucca's delegation: caller-free default-namespace control and explicit
-  `default` use EON-C23's current-or-sole-running selection. Proof pending in
+  default-window selection (`w-default` from EONW v52) use EON-C23's
+  current-or-sole-running selection. Proof pending in
   `eon-pj2ed`; existing evidence below retains its original scope.
 
 - **Neovim amendment (`eon-xodrj.6.2`):** EON-C10 amendments A-C were
@@ -2096,7 +2097,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     session control uses the inherited namespace's sole live lifetime whose
     active build equals the invoked build, otherwise its sole live lifetime,
     and refuses an ambiguous
-    selection. In the default namespace this is EON-C23's `default` selection;
+    selection. For the default namespace this is EON-C23's preferred window
+    selection (`w-default` from EONW v52);
     the **INTERNAL** `EON_WINDOW_RUNTIME_DIR` variable continues to select an
     independent window's namespace for Eon's own processes, while external
     callers address windows with `--window ID`. Raw wire frames (`EONW`,
@@ -3506,7 +3508,8 @@ popup or automatic tutorial launch.
   - Eon and eonbase use separate runtime namespaces. Bare full-Eon launch
     selects by the invoked active build as below; eonbase lifecycle defaults
     use their exact build-derived generation. Full-Eon window
-    commands selecting `default`, including `eon window attach` without an ID,
+    commands selecting the preferred default window (`w-default` from
+    EONW v52), including `eon window attach` without an ID,
     use EON-C23's namespace selection. Eon session control follows EON-C10's
     caller and explicit-target rules.
   - A full-Eon generation identifies one runtime lifetime in its private
@@ -3662,7 +3665,8 @@ popup or automatic tutorial launch.
 
     Only its committed record can establish its product. For one whose
     product cannot be established, such as one without a record, `eon window
-    stop default`, `previous` and `all`, `eon quit` and `eon quit --all` send
+    stop` with the preferred default window selector (`w-default` from EONW
+    v52), `previous` or `all`, as well as `eon quit` and `eon quit --all`, send
     no Stop and report it `stop-unavailable` with the `eon window stop ID`
     command, which names its ID and sends the Reserved Stop. Every other Stop
     of it, through `eon window stop`, `eon quit` or `eon quit --all`, sends
@@ -3886,7 +3890,8 @@ popup or automatic tutorial launch.
     `stop-unavailable` with the same command or reason, sends it no Stop,
     and continues with the other windows. It asks for each eligible
     window as `eon quit` does, except that every question, the caller's own
-    window's included, says `Quit window WINDOW?`; outside Eon, `default`
+    window's included, says `Quit window WINDOW?`; outside Eon, the preferred
+    default window (`w-default` from EONW v52)
     counts as the caller's. With `--json` it prints `eon window stop all
     --json`'s `{"schema_version":1,"windows":[...]}` object (EON-C23) and exits with the largest status. Neither form
     forcibly kills a process, and quitting the caller's own window can end
@@ -4044,7 +4049,7 @@ popup or automatic tutorial launch.
 - **Owner:** Eon Runtime generation identity/selection, namespaces, discovery,
   Present, explicit Stop and exact owned residue; Eon supplies immutable
   assembly/default/validator/graph/Cargo/Nix-generated inputs.
-- **Consumes:** Orbit management v10 (`ORB-C15` foreground), `ORB-C3`
+- **Consumes:** Orbit management v11 (`ORB-C15` foreground), `ORB-C3`
   admission, EON-C31 polling, and Venus `VEN-C14`.
 - **Boundary:** No manager daemon, persisted topology, machine-restart recovery,
   PTY handoff, old-generation backport, updater, Nix evaluation, package-channel
@@ -4259,13 +4264,18 @@ popup or automatic tutorial launch.
   Amended on 2026-12-09 (decided under Lucca's delegation) by `eon-7hvmq`:
   more than 256 valid live runs, not counting pending pairs, refuse recovery
   before any lease, as a partial-acquisition failure, publishing no session.
+  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
+  Rex API comparison): Recovery checks typed terminal and run IDs.
+  Estimated shared Rust LOC: Child A, +105 production / +132 test.
+  V11 recovery proof remains open.
 - **Consumer:** One local Eon or eonbase user on the same boot and login.
 - **Trigger:** An Eon-launched Orbit crosses Ready, its supervisor disappears,
   its acquired owner dies, a replacement targets the same exact generation,
   or the user requests Stop.
 - **Result:**
-  - Eon assigns canonical `terminal-N`, one fresh opaque run ID, and the runtime
-    generation ID as component generation, then validates complete live identity
+  - Eon assigns canonical `terminal-N`, one fresh opaque `run-…` ID, and
+    the runtime generation ID as component generation, then validates
+    complete live identity
     and acquires the sole management lease within one shared fifteen-second
     new-terminal start operation. Recovery remains one shared five-second
     operation. These are fixed lifecycle budgets; clients consume their
@@ -4402,21 +4412,24 @@ popup or automatic tutorial launch.
   then five-second Stop cleanup and a one-second margin; excessive queues
   can still fail. Reserved Stop request and reply bytes are unchanged; this
   is a client read allowance only.
-  Because Orbit management v10 also frames `ORBR` live records and tombstones
-  with version 10 (even though `RECORD_GENERATION` stays 1), v10 recovery
-  rejects v9 `ORBR` records closed (`UnsupportedVersion`) without adopting or
-  deleting v9 runs, and live update refuses v9 hosts before handoff
+  Because Orbit management v11 also frames `ORBR` live records and tombstones
+  with version 11 (even though `RECORD_GENERATION` stays 1), v11 recovery
+  rejects `ORBR` records from another management version closed
+  (`UnsupportedVersion`) without adopting or deleting their runs, and live
+  update refuses hosts from another management version before handoff
   (`HostProtocol`, requiring manual move).
 - **Owner:** Eon Runtime generation/recovery enforcement, bounded enumeration,
   projection, lease collection, deadline, EONW ordering, retained launch claim,
   and exact residue; Orbit `ORB-C13` owns live identity, Ready, lease, terminal state,
   `ORB-C12` cleanup, tombstone, and endpoint cleanup.
-- **Consumes:** Orbit `ORB-C12`, `ORB-C13`, management v10, and Venus `VEN-C14`.
+- **Consumes:** Orbit `ORB-C12`, `ORB-C13`, management v11, and Venus `VEN-C14`.
 - **Boundary:** Same boot and login only; no prior-topology persistence, Orbit or
   machine restart recovery, logout/reboot survival, remote authority, service
   manager, broker, or compatibility adapter. Tombstones grant no authority and
   must be reconciled before their session slot is reused.
-- **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`;
+- **Proof:** Historical evidence for the prior interfaces follows. Typed-ID
+  proof is pending below.
+  `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`;
   upgrade and rollback: installed builds
   `/nix/store/gg71kiz3k854f4xihasr1pwligypznl3-eon-0.1.0` of
   `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` and
@@ -4484,6 +4497,11 @@ popup or automatic tutorial launch.
   after eon-remote-workspaces-52i4.6 and eon-remote-ssh-x7dr.2; the Apple
   Silicon observation under EON-C7 retains only its recorded scope.
   Installed same-run recovery after a failed Venus spawn remains open.
+  Typed IDs (`eon-tlam2`): management v11 recovery uses
+  `sessions::tests::discovery_fails_closed_on_a_management_v10_record`,
+  replacing the v9 case. Check no endpoint inspection, adoption or deletion.
+  ORB-C13 links this proof. Live Update uses
+  `old_management_host_is_refused_before_handoff` for v10 refusal.
 
 ## EON-C16 — Caller-owned application identity
 
@@ -7392,7 +7410,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - The supervisor that EON-C10 selects (validating `EON_TERMINAL` when set)
     resolves TARGET in any session of its window, shown or hidden, and
     delivers TEXT or each `--key` in order into the target's terminal through
-    ORB-C5's lease input (management v10). Orbit brackets pastes when the
+    ORB-C5's lease input (management v11). Orbit brackets pastes when the
     program enabled bracketed paste, and encodes each named key (press, plus
     release when reported) against authoritative terminal state (legacy,
     application cursor keys, modifyOtherKeys and Kitty keyboard protocol).
@@ -7561,8 +7579,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - No failure changes focus or session state.
 - **Owner:**
   - Eon Runtime: policy, TEXT and `--key` validation, target resolution, the
-    Enter delay, the EONW v51 request and the CLI projection;
-  - Orbit: ORB-C5 lease input (management v10), owning terminal-state-aware
+    Enter delay, the current EONW request (v52 from the typed-ID cutover)
+    and the CLI projection;
+  - Orbit: ORB-C5 lease input (management v11), owning terminal-state-aware
     key encoding.
 - **Boundary:** None of the following:
   - arbitrary raw byte injection, keys outside the 74-key set, lock or side
@@ -7617,8 +7636,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       `terminal-access-off`, and its picker stayed pending.
     - Older generation: `eon pane send` exited 4 with
       `supervisor-unavailable`, as recorded under EON-C35.
-- **Open proof:** Named keys (`eon-pane-send-key-vlgu0`, EONW v51 / Orbit
-  management v10): automated unit, codec, parity, Orbit real-PTY
+- **Open proof:** Named keys (`eon-pane-send-key-vlgu0`, current EONW per
+  EON-C10 / Orbit
+  management v11): automated unit, codec, parity, Orbit real-PTY
   (`orbit-lease-input`), mixed-version `ORBR` recovery and live-update
   preflight refusal, and CLI integration tests covering legacy, DECCKM,
   modifyOtherKeys mode 2 and Kitty keyboard modes, pass-1/pass-2 `--key`
