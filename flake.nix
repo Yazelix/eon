@@ -72,7 +72,6 @@
       # Each target the manifest names gets its outputs from this one definition.
       perSystem =
         system:
-        { archive ? false }:
         let
           pkgs = import nixpkgs {
             inherit system;
@@ -249,6 +248,7 @@
               ./docs/USAGE.md
               ./venus/docs/INTERACTION.md
               ./eon/skills/eon/SKILL.md
+              ./nix/helix-default-grammars.json
               ./nix/shell-environment.nix
               ./nix/macos-app.nix
               ./nix/yazi-preview-folder-lock.patch
@@ -788,12 +788,28 @@
           # Eon's Helix is built without Steel (EON-C9), which nova-helix enables by
           # default. buildRustPackage reads buildNoDefaultFeatures and buildFeatures
           # only from its own call, so the override sets what its Cargo hook reads.
-          omittedGrammars = builtins.fromJSON (builtins.readFile ./nix/notices/omitted-grammars.json);
-          helixPackage = (helix.packages.${system}.yazelix_helix.override {
-            includeGrammarIf = grammar: !archive || !(builtins.elem grammar.name omittedGrammars);
+          mkHelix = includeGrammarIf: (helix.packages.${system}.yazelix_helix.override {
+            inherit includeGrammarIf;
           }).overrideAttrs {
             cargoBuildNoDefaultFeatures = true;
             cargoBuildFeatures = [ "git" ];
+          };
+          defaultGrammars = builtins.fromJSON (builtins.readFile ./nix/helix-default-grammars.json);
+          omittedGrammars = builtins.fromJSON (builtins.readFile ./nix/notices/omitted-grammars.json);
+          omittedDefaults = builtins.filter (id: builtins.elem id omittedGrammars) defaultGrammars;
+          helixPackage =
+            assert lib.assertMsg (omittedDefaults == [ ])
+              "Curated Helix grammars overlap archive omissions: ${lib.concatStringsSep ", " omittedDefaults}";
+            mkHelix (grammar: builtins.elem grammar.name defaultGrammars);
+          helixFull = mkHelix (_: true);
+          helixFullPackage = pkgs.symlinkJoin {
+            name = "helix-full-grammars";
+            paths = [ helixFull ];
+            meta = (helixFull.meta or { }) // { mainProgram = "hx"; platforms = [ system ]; };
+            postBuild = ''
+              mkdir -p "$out/share/helix/runtime"
+              ln -s ${helixFull.HELIX_DEFAULT_RUNTIME}/grammars "$out/share/helix/runtime/grammars"
+            '';
           };
 
           nushellPackage = managedPackage nushellIdentity pkgs.nushell;
@@ -1928,7 +1944,6 @@
             check 2 ${tools.cc} -arch </dev/null
           '';
           eonTest = import ./nix/test-sandbox.nix { inherit pkgs rustToolchain; };
-          archivePackages = (perSystem system { archive = true; }).packages.${system};
         in
         {
           # The installer, the manual bundle, the release files, the demo recorder
@@ -1940,6 +1955,7 @@
             bench = benchPackage;
             mac-proof = macProof;
             helix-grammar-sources = helix.packages.${system}.grammar-sources;
+            helix-full-grammars = helixFullPackage;
           } // lib.optionalAttrs pkgs.stdenv.isLinux rec {
             bench-wayland = let
               # Aquamarine 0.16 acknowledges the initial configure before presenting.
@@ -1968,9 +1984,7 @@
                 --set EON_BENCH_HYPRLAND_DRI ${proofPkgs.mesa}/lib/dri
             '';
             installer = installerPackage;
-            manual-bundle = if !archive then
-              archivePackages.manual-bundle
-            else import ./nix/linux-bundle.nix {
+            manual-bundle = import ./nix/linux-bundle.nix {
               inherit pkgs eonPackage eonProduct installer;
               relink = bundleRelink;
               manifestFile = ./components/eon-v5.json;
@@ -1978,27 +1992,19 @@
               notices = archiveNotices.notices;
               accelerandoCheck = accelerandoArchiveCheck;
             };
-            release = if !archive then
-              archivePackages.release
-            else import ./nix/release.nix {
+            release = import ./nix/release.nix {
               inherit pkgs installer;
               bundle = manual-bundle;
               noticeCheck = archiveNotices.check;
               source = archiveSource.archive;
               sourceCheck = archiveSource.check;
             };
-            archive-notices = if archive then archiveNotices.notices else
-              archivePackages.archive-notices;
-            archive-notice-inputs = if archive then archiveNotices.input else
-              archivePackages.archive-notice-inputs;
-            archive-notice-check = if archive then archiveNotices.check else
-              archivePackages.archive-notice-check;
-            archive-source = if archive then archiveSource.archive else
-              archivePackages.archive-source;
-            archive-source-check = if archive then archiveSource.check else
-              archivePackages.archive-source-check;
-            archive-accelerando-check = if archive then accelerandoArchiveCheck else
-              archivePackages.archive-accelerando-check;
+            archive-notices = archiveNotices.notices;
+            archive-notice-inputs = archiveNotices.input;
+            archive-notice-check = archiveNotices.check;
+            archive-source = archiveSource.archive;
+            archive-source-check = archiveSource.check;
+            archive-accelerando-check = accelerandoArchiveCheck;
           };
           apps.${system} = {
             default = {
@@ -2034,6 +2040,9 @@
             macos-app = macosApp;
             accelerando = accelerandoPackageCheck eonPackage;
             helix-grammars = helix.checks.${system}.codeberg_grammars;
+            helix-runtime-grammars = import ./nix/helix-runtime-grammar-check.nix {
+              inherit pkgs helix helixPackage helixFullPackage eonPackage defaultGrammars;
+            };
             eonbase-closure = eonbaseClosureCheck;
             no-helix-closure = noHelixClosureCheck;
             managed-command-path = managedCommandPathCheck;
@@ -2106,5 +2115,5 @@
           } // venusFontEnvironment // venusTestEnvironment // quickSearchTestEnvironment);
         };
     in
-    lib.foldl' lib.recursiveUpdate { } (map (system: perSystem system { }) manifest.product.targets);
+    lib.foldl' lib.recursiveUpdate { } (map perSystem manifest.product.targets);
 }

@@ -307,10 +307,12 @@ later release assets; each candidate needs its own proof (`eon-igae.15.3`):
 - **Agents:** the checks ran without agent accounts, so the Agent popup and
   the quota chips were not exercised from the archive.
 - **eonbase:** the archive has no eonbase; it is available only through Nix.
-- **Helix highlighting:** Blueprint, Drools, GNU assembler (GAS), Hare, Jinja2,
-  nginx and Prolog have no syntax highlighting in the archive. The Nix package
-  keeps their grammars. The archive's `THIRD-PARTY-NOTICES/` lists its included
-  components and license terms.
+- **Helix highlighting:** the archive and Nix default ship the same
+  [50 grammars](../nix/helix-default-grammars.json). The
+  [full grammar package](CONFIGURATION.md#syntax-highlighting) requires Nix.
+  If you have compatible parsers from the same Helix pin, place additional
+  parser files in `$(eon config dir)/helix/runtime/grammars`. The archive's
+  `THIRD-PARTY-NOTICES/` lists included components and license terms.
 - **Interrupted install:** it can leave a `.eon-stage-*` directory in the
   prefix ([Failure and recovery](#failure-and-recovery)).
 - **Restart:** restarting the machine ends live terminals, as in the Nix

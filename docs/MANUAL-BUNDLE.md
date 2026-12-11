@@ -194,10 +194,11 @@ need no Nix; rebuilding through the supplied recipes can use Nix and fetch norma
 build tools. This does not claim that a draft release has been exercised or that
 other redistribution and beta qualification gates are complete.
 
-The archive omits the Helix grammars for Blueprint, Drools, GNU assembler
-(GAS), Hare, Jinja2, nginx and Prolog because they use strong-copyleft licenses.
-Those languages have no syntax
-highlighting in the archive; the Nix package keeps its grammars.
+The archive and the default Nix package ship the same
+[50 Helix grammars](../nix/helix-default-grammars.json). The standalone
+[`helix-full-grammars`](CONFIGURATION.md#syntax-highlighting) package requires
+Nix. If you have compatible parser files from the same Helix pin, add them
+individually under `$(eon config dir)/helix/runtime/grammars`.
 
 The archive includes Anima's Accelerando program and the Accelerando Terminal
 fonts, adapted from gillverd's

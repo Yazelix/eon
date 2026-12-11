@@ -10,6 +10,16 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Action needed: The default on both Nix platforms drops from 293 to
+  [50 Helix grammars](nix/helix-default-grammars.json) (243 removed), and the
+  Linux archive drops from 286 to 50 (236 removed). After updating, languages
+  outside the list, such as Haskell, Elixir, Scala, and Verilog, lose bundled
+  Tree-sitter highlighting. To restore it, run
+  `nix run github:Yazelix/eon/edge#helix-full-grammars` or
+  [link individual parsers into managed Helix](docs/CONFIGURATION.md#syntax-highlighting).
+  The full package and overlay are verified on x86_64 Linux. On
+  `aarch64-darwin`, both have Nix evaluation parity and await native Apple
+  Silicon verification (`eon-pvtgp`).
 - If Eon Desktop cannot start while recovering a window, its existing
   terminals and Scrollback snapshots survive. Reopening the window after
   fixing the launch failure recovers the same terminals (`eon-15jvy`).

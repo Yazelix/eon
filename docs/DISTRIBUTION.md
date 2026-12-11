@@ -124,6 +124,7 @@ surface, and one marked preview pin, in the test suite and flake checks.
 | `config.toml` keys and values in `eon config schema --json` (except Anima config keys/styles and default shortcuts below); `EON_CONFIG_HOME`, `EON_RUNTIME_DIR`; `EON_TERMINAL` (its name and meaning, the calling terminal; the value stays opaque per [EON-C10](CONTRACTS.md#eon-c10--typed-workspace-control)) | Stable | x86_64 Linux; preview on macOS |
 | Nix `packages.default`, `packages.no-helix`, `apps.default` | Stable | x86_64 Linux; preview on `aarch64-darwin` |
 | `eon config schema --json` metadata, `eon import nova`, `eon anima` and Anima config keys/styles, `eonbase`, default shortcuts | Preview | Both |
+| Nix `packages.helix-full-grammars` | Preview | x86_64 Linux and `aarch64-darwin` (evaluation parity, native verification pending) |
 | `eon agent` and `agent.toml` ([EON-C40](CONTRACTS.md#eon-c40--managed-agent-admission-and-execution)) | Preview | x86_64 Linux only |
 | Fleet controls: `launch --pane`, `inbox`, the model catalog, Boat routing, quiet slots (EON-C40) | Experimental | x86_64 Linux only |
 | `eon pane wait`: its flags, `--json` output, `error.code` values and exit statuses ([EON-C39](CONTRACTS.md#eon-c39--session-events-from-the-cli)) | Experimental | x86_64 Linux; on macOS as far as `eon events` runs there (preview) |

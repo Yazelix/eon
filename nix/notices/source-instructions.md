@@ -54,13 +54,6 @@ registry checksum and exact version are in the index. Atuin's local covered crat
 retain the parent workspace source. The libgit2 source is the complete pinned
 `libgit2-sys` crate with native source and build scripts, not just its notice files.
 
-Build the Vala grammar using the supplied `grammars.nix` build phase and its exact
-source: compile `src/parser.c` and any `src/scanner.c`/`.cc` with `-Isrc -O3 -g
--fPIC -fno-exceptions -Wl,-z,relro,-z,now`, then link their objects into `vala.so`
-with the C++ compiler's `-shared` flag. Preserve the target ABI and parser entry
-point `tree_sitter_vala`. Grammar source is already generated; no replacement
-parser generator or moving grammar checkout is required.
-
 ## Replace a shared library in your own bundle copy
 
 Work on a separate extracted copy, not a running installation. Files may initially
@@ -68,7 +61,7 @@ be read-only; as their owner, make the copy writable. Use the binary inventory's
 `binaries` and component `outputs` to identify the library and every consumer.
 Replace the actual file reached by its existing SONAME symlink, preserving that
 name and symlink arrangement. An interface-compatible modified Readline,
-keyutils, libquadmath or Vala grammar can be substituted this way. Retain executable
+keyutils or libquadmath can be substituted this way. Retain executable
 and read permissions.
 
 Inspect the consumers and replacement with `readelf -d FILE`: retain the required
