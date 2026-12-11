@@ -22,6 +22,14 @@ and terminal link specs from the admitted draw. Linux follows AT-SPI
 window closes. Native Rune widgets supply their own semantics.
 [Rune activation queue](https://github.com/Yazelix/eon-rune/blob/7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2/crates/rune/src/a11y/mod.rs#L107-L128)
 and [Rune tree guard](https://github.com/Yazelix/eon-rune/blob/7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2/crates/rune/src/a11y/tree.rs#L271-L286).
+Across a Venus-painted dialog's open or close, the bridge keeps the last painted
+tree and its stamped modal state until a current receipt commits, and heading
+visibility and focus follow that shown tree rather than raw `dialog_open()`,
+following [Chromium's cached-tree lifecycle](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/accessibility/browser/how_a11y_works_2.md)
+narrowed to presentation-only dialog transitions (`eon-n2f1c`); every other
+withdrawal still clears the tree (VEN-C1). While a focused heading is not yet
+attested, the published tree focuses the terminal or the selected tab instead of
+the window.
 
 Native window settings follow equality at the effect sink: the state owner
 marks real changes and the sink sends a level only when its value changes

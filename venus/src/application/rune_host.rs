@@ -1457,7 +1457,7 @@ impl Host {
                 ))
             })
             .unwrap_or_else(|| [rune::el(), rune::el()]);
-        let headings = if active && self.app.dialog_open() {
+        let headings = if active && a11y::modal(self).1 {
             headings.map(rune::El::a11y_hidden)
         } else {
             headings
@@ -1567,20 +1567,27 @@ impl Host {
             .is_some_and(|window| *window.renderer.header_interaction() != before)
     }
 
+    fn heading_attested(&self, target: &HeadingTarget) -> bool {
+        self.rune_window()
+            .and_then(|window| window.attested_headings())
+            .is_some_and(|frame| frame.focusable(target))
+    }
+
     /// Moves Rune's accessibility focus to the heading Venus's focus is on, once an attested
     /// frame holds that control, and off any other heading meanwhile. A dialog Rune draws keeps
-    /// Rune's focus in its modal; behind one Venus paints (the Attention inbox) the heading
-    /// loses it. Closing a dialog puts the focus back on the heading.
+    /// Rune's focus in its modal; behind one Venus paints (the Attention inbox) the heading blurs
+    /// once the built tree is modal and restores once the next tree is not.
     fn sync_heading_focus(&mut self, tx: &mut Tx) {
-        let venus_dialog = self.app.dialog_open() && !self.app.rune_dialog_open();
-        let focus = self.app.focused_heading().filter(|target| {
-            !venus_dialog
-                && self
-                    .rune_window()
-                    .and_then(|window| window.attested_headings())
-                    .is_some_and(|frame| frame.focusable(target))
-        });
-        let focus = focus.map(|target| target.key());
+        let (built_modal, next_modal) = a11y::modal(self);
+        let venus_dialog = !self.app.rune_dialog_open() && next_modal;
+        if venus_dialog && !built_modal {
+            return;
+        }
+        let focus = (!venus_dialog)
+            .then(|| self.app.focused_heading())
+            .flatten()
+            .filter(|target| self.heading_attested(target))
+            .map(|target| target.key());
         if focus != self.heading_focus {
             match &focus {
                 Some(key) => tx.focus(key, false),

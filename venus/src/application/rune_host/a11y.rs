@@ -6,6 +6,9 @@ use accesskit::{Action, NodeId, TreeUpdate};
 struct Stamp {
     painted: u64,
     epoch: u64,
+    unpublished: u64,
+    dialog: bool,
+    heading_fallback: bool,
     terminal: bool,
     links: Option<u64>,
 }
@@ -36,27 +39,33 @@ impl Bridge {
     fn stamp(&self, host: &Host, retained: Option<Stamp>) -> Option<Stamp> {
         let app = &host.app;
         app.window.as_ref()?;
-        let receipt = app.presentation.presented?;
         let paint = host.frames.painted.borrow();
         let painted = paint.as_ref()?;
-        if host.raw.is_some()
-            || app.window_occluded
-            || app.rune_dialog_open()
-            || app.dialog_open() != painted.dialog.is_some()
-        {
+        if host.raw.is_some() || app.window_occluded || app.rune_dialog_open() {
             return None;
         }
-        (receipt.generation == app.presentation.generation
-            && same(&painted.workspace, &app.workspace)
-            && same(&painted.dialog, &app.dialog)
-            && painted.focus == app.projected_focus())
-        .then(|| Stamp {
-            painted: self.painted,
-            epoch: app.presentation.epoch,
-            terminal: receipt.revision.is_some() && painted.dialog.is_none(),
-            links: app.link_scene(receipt).map(|scene| scene.revision),
-        })
-        .or_else(|| retained.filter(|stamp| stamp.epoch == app.presentation.epoch))
+        app.presentation
+            .presented
+            .filter(|receipt| {
+                receipt.generation == app.presentation.generation
+                    && app.dialog_open() == painted.dialog.is_some()
+                    && same(&painted.workspace, &app.workspace)
+                    && same(&painted.dialog, &app.dialog)
+                    && painted.focus == app.projected_focus()
+            })
+            .map(|receipt| Stamp {
+                painted: self.painted,
+                epoch: app.presentation.epoch,
+                unpublished: app.presentation.unpublished,
+                dialog: painted.dialog.is_some(),
+                heading_fallback: painted.dialog.is_none()
+                    && app
+                        .focused_heading()
+                        .is_some_and(|target| !host.heading_attested(&target)),
+                terminal: receipt.revision.is_some() && painted.dialog.is_none(),
+                links: app.link_scene(receipt).map(|scene| scene.revision),
+            })
+            .or_else(|| retained.filter(|s| s.unpublished == app.presentation.unpublished))
     }
 
     pub(super) fn changed(&self, host: &Host) -> bool {
@@ -75,6 +84,15 @@ impl Bridge {
         }
         self.snapshot.action_target(id, action)
     }
+}
+
+/// Whether the built tree and the next tree show a painted dialog.
+pub(super) fn modal(host: &Host) -> (bool, bool) {
+    let bridge = host.frames.a11y.borrow();
+    let retained = bridge.as_ref().and_then(|b| Some(b.tree.as_ref()?.0));
+    let shown = bridge.as_ref().and_then(|b| b.stamp(host, retained));
+    let next = shown.map_or(host.app.dialog_open(), |s| s.dialog);
+    (retained.map_or(next, |s| s.dialog), next)
 }
 
 pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Vec<rune::El> {
@@ -113,7 +131,10 @@ pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Ve
                 painted.dialog.as_deref(),
                 terminal,
                 stamp.links.map(|_| stamp.epoch),
-                painted.focus,
+                stamp
+                    .heading_fallback
+                    .then_some(WorkspaceFocus::Terminal)
+                    .or(painted.focus),
                 "",
                 layout.size,
                 window.renderer.metrics(),

@@ -971,8 +971,33 @@ fn a_warm_workspace_is_reused_until_native_geometry_changes() {
     let repaint: fn(&mut Host) = |host| host.app.presentation.content_changed();
     for (change, retains_tabs) in [
         (repaint, true),
-        (|host| host.app.set_attention_inbox(true), false),
+        (|host| host.app.set_attention_inbox(true), true),
         (|host| host.app.presentation.unpublish(), false),
+        (
+            |host| {
+                assert!(
+                    host.frames
+                        .report(FrameOutcome::Skipped, Some(FrameSkip::Covered))
+                );
+                host.receive_frame(&mut Tx::default());
+            },
+            false,
+        ),
+        (|host| host.withdraw_surface(false), false),
+        (
+            |host| {
+                host.app
+                    .handle_transport(TransportEvent::RetryableLoss("drop".into()));
+            },
+            false,
+        ),
+        (
+            |host| {
+                host.app
+                    .set_orbit_attachment(Some(b"p2.sock".to_vec()), false)
+            },
+            false,
+        ),
         (
             |host| assert!(host.raw_geometry(Some((481, 600)), None)),
             false,
@@ -995,6 +1020,336 @@ fn a_warm_workspace_is_reused_until_native_geometry_changes() {
         rt.invalidate();
         rt.frame(0.0);
     }
+}
+
+struct FixedLocalTime;
+impl Drop for FixedLocalTime {
+    fn drop(&mut self) {
+        TEST_LOCAL_TIME.with(|time| time.replace(None));
+    }
+}
+
+fn fixed_local_time() -> FixedLocalTime {
+    let at = jiff::Timestamp::from_second(1_800_014_400)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::fixed(jiff::tz::offset(0)));
+    TEST_LOCAL_TIME.with(|time| time.replace(Some(at)));
+    FixedLocalTime
+}
+
+struct A11yConsumer {
+    link: rune::AccessibilityLink,
+    tree: accesskit_consumer::Tree,
+    alerts: crate::accessibility::tests::StatusAlerts,
+}
+
+impl A11yConsumer {
+    fn activate(rt: &mut rune::Runtime<Host>) -> Self {
+        let mut link = activate_a11y(rt);
+        rt.frame(0.0);
+        let tree = accesskit_consumer::Tree::new(
+            link.service(rt, "Venus").expect("initial a11y update"),
+            true,
+        );
+        Self {
+            link,
+            tree,
+            alerts: Default::default(),
+        }
+    }
+
+    fn sync(&mut self, rt: &mut rune::Runtime<Host>) {
+        if let Some(update) = self.link.service(rt, "Venus") {
+            self.tree
+                .update_and_process_changes(update, &mut self.alerts);
+        }
+    }
+
+    fn redraw(&mut self, rt: &mut rune::Runtime<Host>) {
+        rt.invalidate();
+        rt.frame(0.0);
+        self.sync(rt);
+    }
+
+    fn steps(&mut self, rig: &mut HeadingRig, count: usize, mut check: impl FnMut(&Self)) {
+        for _ in 0..count {
+            rig.poll();
+            self.sync(&mut rig.rt);
+            check(self);
+            rig.render(false);
+            self.sync(&mut rig.rt);
+            check(self);
+            report_drawn(&mut rig.rt);
+            self.sync(&mut rig.rt);
+            check(self);
+        }
+    }
+
+    fn any(&self, mut pred: impl FnMut(&accesskit_consumer::NodeRef) -> bool) -> bool {
+        let mut stack = vec![self.tree.state().root()];
+        while let Some(node) = stack.pop() {
+            if pred(&node) {
+                return true;
+            }
+            stack.extend(node.children());
+        }
+        false
+    }
+
+    fn has_tabs(&self) -> bool {
+        self.any(|node| node.label().as_deref() == Some("Eon session tabs"))
+    }
+
+    fn has_modal(&self) -> bool {
+        self.any(|node| node.data().is_modal())
+    }
+
+    fn has_key(&self, key: &str) -> bool {
+        self.any(|node| node.data().author_id() == Some(key))
+    }
+
+    fn focus_not_root(&self) -> accesskit_consumer::NodeRef<'_> {
+        let state = self.tree.state();
+        let focus = state.focus().expect("consumer has focus");
+        assert_ne!(focus.id(), state.root_id(), "focus fell to window root");
+        focus
+    }
+
+    fn focus_key(&self) -> Option<String> {
+        self.focus_not_root().data().author_id().map(str::to_owned)
+    }
+}
+
+fn rebuild_workspace(app: &mut Application, bump: bool) {
+    app.workspace_update |= LAYOUT_WORKSPACE;
+    if bump {
+        app.presentation.content_changed();
+    }
+    app.refresh_client_view();
+}
+
+fn report_drawn(rt: &mut rune::Runtime<Host>) {
+    assert!(rt.state.frames.report(FrameOutcome::Drawn, None));
+    rt.update_if(Host::receive_frame);
+}
+
+#[test]
+fn a_painted_inbox_keeps_its_accessibility_tree_until_the_next_frame_commits() {
+    use crate::PaneHeaderAction;
+    let _clock = fixed_local_time();
+    let mut host = busy_host(|| {});
+    host.app
+        .window
+        .as_mut()
+        .unwrap()
+        .renderer
+        .enable_hosted_headings();
+    host.rune_window()
+        .unwrap()
+        .dialog_font
+        .replace(Some(dialog::test_font().1));
+    host.apply_geometry(NATIVE);
+    host.app.initial_scale_pending = false;
+    host.app.bar_items.clear();
+    let close = HeadingTarget::PaneAction("p1".into(), PaneHeaderAction::Close).key();
+    host.app.set_attention_inbox(true);
+    let receipt = prepare(&mut host);
+    let headings = window_headings(&host).unwrap();
+    host.rune_window().unwrap().bind_headings(&headings);
+    present(&mut host, receipt);
+    let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 1.0));
+    let mut reader = A11yConsumer::activate(&mut rt);
+    assert!(reader.has_modal() && !reader.has_tabs() && !reader.has_key(&close));
+    reader.focus_not_root();
+
+    let check_retained_modal = |rt: &mut rune::Runtime<Host>, reader: &mut A11yConsumer| {
+        reader.redraw(rt);
+        reader.focus_not_root();
+        assert!(reader.has_modal() && !reader.has_tabs() && !reader.has_key(&close));
+    };
+    let commit = |rt: &mut rune::Runtime<Host>, reader: &mut A11yConsumer| {
+        let receipt = prepare(&mut rt.state);
+        present(&mut rt.state, receipt);
+        reader.sync(rt);
+        reader.focus_not_root();
+        reader.redraw(rt);
+    };
+
+    escape(&mut rt.state.app);
+    assert!(!rt.state.app.attention_inbox.open);
+    check_retained_modal(&mut rt, &mut reader);
+
+    rebuild_workspace(&mut rt.state.app, true);
+    check_retained_modal(&mut rt, &mut reader);
+
+    let rejected = prepare(&mut rt.state);
+    rt.state.app.presentation.content_changed();
+    present(&mut rt.state, rejected);
+    assert!(rt.state.app.presentation.presented.is_none());
+    check_retained_modal(&mut rt, &mut reader);
+
+    let stale_ws = prepare(&mut rt.state);
+    rebuild_workspace(&mut rt.state.app, false);
+    present(&mut rt.state, stale_ws);
+    assert!(rt.state.app.presentation.presented.is_some());
+    check_retained_modal(&mut rt, &mut reader);
+
+    commit(&mut rt, &mut reader);
+    assert!(reader.has_tabs() && !reader.has_modal() && reader.has_key(&close));
+    assert_eq!(reader.focus_not_root().role(), accesskit::Role::Tab);
+    let tab_key = reader.focus_key().unwrap();
+
+    rt.state.app.set_attention_inbox(true);
+    reader.redraw(&mut rt);
+    assert!(reader.has_tabs() && reader.has_key(&close));
+    assert_eq!(reader.focus_key().as_deref(), Some(tab_key.as_str()));
+    commit(&mut rt, &mut reader);
+    assert!(reader.has_modal() && !reader.has_key(&close));
+    reader.focus_not_root();
+
+    // Exception (eon-gymjh): jump-close intentionally leaves projected_focus None until answered.
+    let (ws, _queued) = WorkspaceTransport::capture();
+    rt.state.app.workspace_transport = Some(ws);
+    rt.state.app.activate_inbox_row("t1".into(), "p1".into());
+    check_retained_modal(&mut rt, &mut reader);
+    commit(&mut rt, &mut reader);
+    assert!(reader.has_tabs());
+    assert_eq!(
+        reader.tree.state().focus_id(),
+        Some(reader.tree.state().root_id())
+    );
+}
+
+#[test]
+fn heading_focus_follows_the_shown_tree_across_the_inbox() {
+    use crate::PaneHeaderAction;
+    let _clock = fixed_local_time();
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.rt.state.app.bar_items.clear();
+    rig.rt.state.window_event(WindowEvent::Focused(true));
+    let close = HeadingTarget::PaneAction("p1".into(), PaneHeaderAction::Close).key();
+    rig.rt
+        .state
+        .app
+        .set_workspace_focus(WorkspaceFocus::PaneAction(PaneHeaderAction::Close));
+    rig.frames(4);
+    let mut reader = A11yConsumer::activate(&mut rig.rt);
+    assert!(rig.attested() && rig.rt.state.app.next_age.is_none());
+    assert!(rig.rt.state.app.next_dialog_age.is_none());
+    assert!(reader.has_tabs() && reader.has_key(&close));
+    assert_eq!(reader.focus_key().as_deref(), Some(close.as_str()));
+
+    let check_retained_heading = |rt: &mut rune::Runtime<Host>, reader: &mut A11yConsumer| {
+        reader.sync(rt);
+        assert!(reader.has_tabs() && !reader.has_modal() && reader.has_key(&close));
+        assert_eq!(reader.focus_key().as_deref(), Some(close.as_str()));
+    };
+    let check_retained_modal =
+        |rt: &mut rune::Runtime<Host>, reader: &mut A11yConsumer, focus: &str| {
+            reader.sync(rt);
+            assert!(reader.has_modal() && !reader.has_tabs() && !reader.has_key(&close));
+            assert_eq!(reader.focus_key().as_deref(), Some(focus));
+        };
+
+    // Moving focus off a heading must not blur before the receipt commits (Opus blocker).
+    rig.rt
+        .state
+        .app
+        .set_workspace_focus(WorkspaceFocus::Terminal);
+    rig.poll();
+    check_retained_heading(&mut rig.rt, &mut reader);
+    rig.render(false);
+    check_retained_heading(&mut rig.rt, &mut reader);
+    report_drawn(&mut rig.rt);
+    reader.sync(&mut rig.rt);
+    reader.focus_not_root();
+    reader.redraw(&mut rig.rt);
+    assert_eq!(reader.focus_not_root().role(), accesskit::Role::Tab);
+    rig.rt
+        .state
+        .app
+        .set_workspace_focus(WorkspaceFocus::PaneAction(PaneHeaderAction::Close));
+    reader.steps(&mut rig, 2, |r| {
+        r.focus_not_root();
+        assert!(r.has_tabs());
+    });
+    assert_eq!(reader.focus_key().as_deref(), Some(close.as_str()));
+
+    rig.rt.state.app.set_attention_inbox(true);
+    rig.poll();
+    rig.render(false);
+    check_retained_heading(&mut rig.rt, &mut reader);
+
+    rebuild_workspace(&mut rig.rt.state.app, false);
+    report_drawn(&mut rig.rt);
+    check_retained_heading(&mut rig.rt, &mut reader);
+    reader.redraw(&mut rig.rt);
+    assert!(rig.rt.state.app.presentation.presented.is_some());
+    check_retained_heading(&mut rig.rt, &mut reader);
+
+    rig.poll();
+    rig.render(false);
+    check_retained_heading(&mut rig.rt, &mut reader);
+    report_drawn(&mut rig.rt);
+    // 2c(a): guard assertion before any rt.frame commit.
+    check_retained_heading(&mut rig.rt, &mut reader);
+
+    // 2c(b): post-receipt rebuild before mid-frame commit without poll (Opus S1 + Codex B1).
+    rebuild_workspace(&mut rig.rt.state.app, false);
+    reader.redraw(&mut rig.rt);
+    check_retained_heading(&mut rig.rt, &mut reader);
+
+    let check_transition = |r: &A11yConsumer| {
+        r.focus_not_root();
+        assert!(r.has_modal() || r.has_tabs());
+    };
+    reader.steps(&mut rig, 4, check_transition);
+    assert!(reader.has_modal() && !reader.has_key(&close));
+    assert!(rig.rt.state.app.next_dialog_age.is_none());
+    let inbox_focus = reader.focus_key().unwrap();
+    assert_ne!(inbox_focus, close);
+
+    // Close-direction post-receipt rebuild before commit stays on modal focus, then restores Close.
+    escape(&mut rig.rt.state.app);
+    rig.poll();
+    rig.render(false);
+    check_retained_modal(&mut rig.rt, &mut reader, &inbox_focus);
+    report_drawn(&mut rig.rt);
+    check_retained_modal(&mut rig.rt, &mut reader, &inbox_focus);
+    rebuild_workspace(&mut rig.rt.state.app, false);
+    rig.poll();
+    reader.redraw(&mut rig.rt);
+    check_retained_modal(&mut rig.rt, &mut reader, &inbox_focus);
+    reader.steps(&mut rig, 2, check_transition);
+    assert_eq!(reader.focus_key().as_deref(), Some(close.as_str()));
+
+    // Reopen, then Escape + pane label refresh rebinds headings without topology change (Codex B1).
+    rig.rt.state.app.set_attention_inbox(true);
+    reader.steps(&mut rig, 2, check_transition);
+    let inbox_focus = reader.focus_key().unwrap();
+    escape(&mut rig.rt.state.app);
+    let mut renamed = rig.rt.state.app.workspace_model.snapshot().unwrap().clone();
+    renamed.tabs[0].columns[0].panes[0].label = "p1!".into();
+    rig.rt.state.app.handle_workspace(snapshot_event(renamed));
+    rig.poll();
+    rig.render(false);
+    check_retained_modal(&mut rig.rt, &mut reader, &inbox_focus);
+
+    // First recovery receipt: headings rebound and unattested, yet published tree keeps valid focus.
+    report_drawn(&mut rig.rt);
+    check_retained_modal(&mut rig.rt, &mut reader, &inbox_focus);
+    assert!(!rig.attested());
+    reader.redraw(&mut rig.rt);
+    assert!(reader.has_tabs() && !reader.has_modal());
+    assert_eq!(reader.focus_not_root().role(), accesskit::Role::Tab);
+
+    // Subsequent frames attest the rebound headings and return focus to Close with no root jump.
+    reader.steps(&mut rig, 3, |r| {
+        r.focus_not_root();
+        assert!(r.has_tabs() && !r.has_modal());
+    });
+    assert!(rig.attested());
+    assert_eq!(reader.focus_key().as_deref(), Some(close.as_str()));
 }
 
 #[test]
@@ -6184,7 +6539,7 @@ fn accessibility_acts_only_on_the_open_dialog() {
 
 #[test]
 fn slow_notice_wiring_holds_through_answer_and_clears_after_hold() {
-    use crate::{accessibility::tests::StatusAlerts, model::SLOW_NOTICE};
+    use crate::model::SLOW_NOTICE;
     use WorkspaceEvent::{PopupHidden, Slow};
     // Timing counts from when the UI thread applies the event; if coalescing drops a snapshot
     // that would start the hold, the next applied completed-exchange snapshot starts it.
@@ -6193,22 +6548,15 @@ fn slow_notice_wiring_holds_through_answer_and_clears_after_hold() {
     host.app.initial_scale_pending = false;
     let mut snap = host.app.workspace_model.snapshot().unwrap().clone();
     let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 1.0));
-    let mut link = activate_a11y(&mut rt);
-    rt.frame(0.0);
-    let mut tree = accesskit_consumer::Tree::new(link.service(&mut rt, "Venus").unwrap(), true);
-    let mut a = StatusAlerts::default();
+    let mut reader = A11yConsumer::activate(&mut rt);
     let mut step = |rt: &mut rune::Runtime<Host>, draw: bool, w: [usize; 3]| {
         if draw {
             let r = prepare(&mut rt.state);
             present(&mut rt.state, r);
         }
-        rt.invalidate();
-        rt.frame(0.0);
-        if let Some(u) = link.service(rt, "Venus") {
-            tree.update_and_process_changes(u, &mut a);
-        }
+        reader.redraw(rt);
         assert!(rt.state.app.workspace_model.notice() == (w[0] > w[2]).then_some(SLOW_NOTICE));
-        assert_eq!(a.0, w);
+        assert_eq!(reader.alerts.0, w);
     };
     let ev = |rt: &mut rune::Runtime<Host>, e, at| rt.state.app.handle_workspace_at(e, at);
     ev(&mut rt, Slow, t);

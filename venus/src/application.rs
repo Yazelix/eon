@@ -204,6 +204,8 @@ struct PresentationState {
     generation: u64,
     /// Counts invalidations; output revisions keep it, so a link target survives them.
     epoch: u64,
+    /// Counts withdrawals of the presented frame; a painted dialog's transition is not one.
+    unpublished: u64,
     presented: Option<PresentationIdentity>,
     /// One post-close admission, or a shortcut waiting for the close to settle.
     popup_close: Option<PopupClose>,
@@ -229,12 +231,18 @@ impl PresentationState {
     }
 
     fn invalidate(&mut self) {
+        self.transition();
+        self.unpublish();
+    }
+
+    /// Opens or closes a painted dialog: the tree painted before it stays until a frame lands.
+    fn transition(&mut self) {
         self.content_changed();
         self.epoch = self
             .epoch
             .checked_add(1)
             .expect("presentation epoch exhausted");
-        self.unpublish();
+        self.presented = None;
     }
 
     fn withdraw(&mut self) {
@@ -256,6 +264,7 @@ impl PresentationState {
 
     fn unpublish(&mut self) {
         self.presented = None;
+        self.unpublished += 1;
     }
 
     fn has_presented_geometry(&self) -> bool {
@@ -2919,7 +2928,7 @@ impl Application {
             || (held_dialog || self.dialog_open() && !self.rune_dialog_open())
                 && self.window.as_ref().is_some()
         {
-            self.presentation.invalidate();
+            self.presentation.transition();
         }
         let is_terminal_focused = self.terminal_has_focus();
         if !is_terminal_focused {
