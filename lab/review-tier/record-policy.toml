@@ -57,6 +57,12 @@ attrs = [
   ".#checks.x86_64-linux.orbit-selection",
   ".#checks.x86_64-linux.orbit-selection-tick",
   ".#checks.x86_64-linux.orbit-terminal-replies",
+  ".#helix-full-grammars",
+  ".#manual-bundle",
+  ".#checks.x86_64-linux.helix-runtime-grammars",
+  ".#checks.x86_64-linux.helix-grammars",
+  ".#checks.x86_64-linux.compat-v0-2-0",
+  ".#checks.x86_64-linux.bundle-launch",
 ]
 
 # The Spartan classes a record's `class` may name (docs/AGENT-RULES.md, Close
@@ -106,7 +112,7 @@ size-report = "none"
 models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
 
 [harness.codex-cli]
-models = ["gpt-6.1-sol", "gpt-6.2-sol"]
+models = ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.3-astra"]
 
 [harness.agy]
-models = ["gemini-4-hydrogen", "gemini-4-neon"]
+models = ["gemini-4-hydrogen", "gemini-4-neon", "claude-opus-5-5"]

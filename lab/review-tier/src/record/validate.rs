@@ -312,6 +312,43 @@ mod tests {
     }
 
     #[test]
+    fn record_policy_accepts_models_for_their_harnesses() {
+        let facts = facts();
+        let mut record = input();
+        record.builder[0].harness = "agy".into();
+        record.builder[0].model = "gpt-6.2-sol".into();
+        assert_problem(&record, &facts, "not a listed agy model");
+        record.builder[0].model = "claude-opus-5-5".into();
+        record.review[0].harness = "codex-cli".into();
+        record.review[0].model = "gpt-6.3-astra".into();
+        assert_eq!(problems_of(&record, &facts), Vec::<String>::new());
+    }
+
+    #[test]
+    fn record_policy_accepts_listed_nix_build_targets() {
+        let facts = facts();
+        let mut record = input();
+        record.proof[1].check = "nix-build".into();
+        for target in [
+            ".#helix-full-grammars",
+            ".#manual-bundle",
+            ".#checks.x86_64-linux.helix-runtime-grammars",
+            ".#checks.x86_64-linux.helix-grammars",
+            ".#checks.x86_64-linux.compat-v0-2-0",
+            ".#checks.x86_64-linux.bundle-launch",
+        ] {
+            record.proof[1].target = Some(target.into());
+            assert_eq!(problems_of(&record, &facts), Vec::<String>::new());
+        }
+        record.proof[1].target = Some(".#unlisted-proof-target".into());
+        assert_problem(
+            &record,
+            &facts,
+            "\".#unlisted-proof-target\" is not a listed flake attribute",
+        );
+    }
+
+    #[test]
     fn darwin_proof_checks_accept_only_their_target_kinds() {
         let facts = facts();
         let mut record = input();
