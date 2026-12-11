@@ -198,7 +198,7 @@ pub(super) fn running_notice(others: &[WindowEntry], omitted: u16) -> Option<Str
         "windows are"
     };
     Some(format!(
-        "{count} other Eon {windows} still running: {labels}\nSee them or quit one: Window menu (Eon icon, top left)\nCLI: eon window ls · eon window stop ID"
+        "{count} other Eon {windows} still running:\n{labels}\nSee them or quit one: Window menu (Eon icon, top left)\nCLI: eon window ls · eon window stop ID"
     ))
 }
 
@@ -454,7 +454,7 @@ pub(super) mod tests {
         assert_eq!(running_notice(&[], 0), None);
         assert_eq!(
             running_notice(std::slice::from_ref(&entry), 0).unwrap(),
-            format!("1 other Eon window is still running: refs\n{hint}")
+            format!("1 other Eon window is still running:\nrefs\n{hint}")
         );
         let incompatible = WindowEntry {
             name: None,
@@ -468,7 +468,7 @@ pub(super) mod tests {
         assert_eq!(
             running_notice(&[entry.clone(), incompatible, unreachable], 0).unwrap(),
             format!(
-                "3 other Eon windows are still running: refs, another Eon build, not answering\n{hint}"
+                "3 other Eon windows are still running:\nrefs, another Eon build, not answering\n{hint}"
             )
         );
         let long = WindowEntry {
@@ -478,7 +478,7 @@ pub(super) mod tests {
         assert_eq!(
             running_notice(&[long, entry.clone(), entry.clone(), entry.clone()], 2).unwrap(),
             format!(
-                "6 other Eon windows are still running: {}…, refs, refs and 3 more\n{hint}",
+                "6 other Eon windows are still running:\n{}…, refs, refs and 3 more\n{hint}",
                 "é".repeat(24)
             )
         );
@@ -488,11 +488,11 @@ pub(super) mod tests {
         };
         assert_eq!(
             running_notice(&[fallback], 0).unwrap(),
-            format!("1 other Eon window is still running: 0a1b2c3d\n{hint}")
+            format!("1 other Eon window is still running:\n0a1b2c3d\n{hint}")
         );
         assert_eq!(
             running_notice(&[], 2).unwrap(),
-            format!("2 other Eon windows are still running: and 2 more\n{hint}")
+            format!("2 other Eon windows are still running:\nand 2 more\n{hint}")
         );
     }
 

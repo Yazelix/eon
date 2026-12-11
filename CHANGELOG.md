@@ -13,6 +13,8 @@ names the old key and its replacement.
 - If Eon Desktop cannot start while recovering a window, its existing
   terminals and Scrollback snapshots survive. Reopening the window after
   fixing the launch failure recovers the same terminals (`eon-15jvy`).
+- The directory picker keeps the running-windows count on its own line, so it
+  stays visible in a 60-column pane (`eon-1mdij`).
 - Releasing a terminal selection under output backpressure discards obsolete
   drag frames while delivering queued clipboard replies in order (`eon-ogsae`).
 - Screen readers no longer move focus to the window for a frame when the

@@ -16632,9 +16632,9 @@ while [ ! -e "$EON_TEST_STOP" ]; do sleep 0.01; done
         windows.push(stdout(&output).trim().to_owned());
         let logs = wait_for_pairs(&logs, count + 1);
         let text = if count == 1 {
-            format!("1 other Eon window is still running: {name}\n{hint}\n{TUTOR_HINT}\n")
+            format!("1 other Eon window is still running:\n{name}\n{hint}\n{TUTOR_HINT}\n")
         } else {
-            format!("2 other Eon windows are still running: {name}, {name}\n{hint}\n")
+            format!("2 other Eon windows are still running:\n{name}, {name}\n{hint}\n")
         };
         assert!(logs.iter().any(|log| log.ends_with(&text)), "{logs:?}");
     }
