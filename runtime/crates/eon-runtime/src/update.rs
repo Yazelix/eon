@@ -17,6 +17,7 @@ use crate::{
         read_exact_before, socket_identity, socket_identity_from, write_reply,
     },
     diagnostics::DiagnosticLog,
+    generation::{LEGACY_PARENT, Namespace, SHORT_PARENT, valid_generation},
     platform,
     supervisor::{effective_uid, validate_private_directory},
 };
@@ -510,7 +511,27 @@ impl fmt::Display for Refusal {
 /// `lifetime`'s endpoint and its identity, checked before connecting: a
 /// private directory of ours and our own mode-0600 socket at a path the
 /// platform can reach. The client connects through this exact path.
-pub(crate) fn endpoint(lifetime: &Path) -> Result<(PathBuf, SocketIdentity), Refusal> {
+pub(crate) fn endpoint(base: &Path, lifetime: &Path) -> Result<(PathBuf, SocketIdentity), Refusal> {
+    if let Some(parent) = lifetime.parent()
+        && let Some(root) = parent.parent()
+    {
+        let namespace = Namespace { base, root };
+        let independent = namespace.window().is_some();
+        let malformed = || Refusal::Unsafe("invalid Update lifetime path".into());
+        if lifetime.starts_with(base.join("w")) && !independent {
+            return Err(malformed());
+        }
+        if independent || parent.ends_with(LEGACY_PARENT) || parent.ends_with(SHORT_PARENT) {
+            let id = lifetime
+                .file_name()
+                .and_then(|id| id.to_str())
+                .filter(|id| valid_generation(id))
+                .ok_or_else(malformed)?;
+            if namespace.lifetime(id).map_err(Refusal::Unsafe)? != lifetime {
+                return Err(malformed());
+            }
+        }
+    }
     validate_private_directory(lifetime).map_err(Refusal::Unsafe)?;
     let path = lifetime.join(SOCKET);
     let metadata = match fs::symlink_metadata(&path) {
@@ -538,12 +559,16 @@ pub(crate) fn endpoint(lifetime: &Path) -> Result<(PathBuf, SocketIdentity), Ref
 
 /// Asks `lifetime`'s window who it is, over `update.sock`, before
 /// `deadline`. Reads no EONW and never opens `eon.sock`.
-pub(crate) fn inspect(lifetime: &Path, deadline: Instant) -> Result<Inspected, Refusal> {
+pub(crate) fn inspect(
+    base: &Path,
+    lifetime: &Path,
+    deadline: Instant,
+) -> Result<Inspected, Refusal> {
     let request = request_id();
     let bytes = Inspect { request }
         .encode()
         .expect("INSPECT fits its bound");
-    let (frame, pid) = exchange(lifetime, &bytes, deadline)?;
+    let (frame, pid) = exchange(base, lifetime, &bytes, deadline)?;
     let reply = decode_reply(
         &frame,
         Kind::Inspected,
@@ -572,6 +597,7 @@ pub(crate) fn inspect(lifetime: &Path, deadline: Instant) -> Result<Inspected, R
 /// Preflights a target against an already selected window. The caller owns
 /// the request ID so a lost reply can be resolved through inspection.
 pub(crate) fn preflight(
+    base: &Path,
     lifetime: &Path,
     request: &Preflight,
     deadline: Instant,
@@ -580,7 +606,7 @@ pub(crate) fn preflight(
         return Err(Refusal::NotThisWindow("the request names another lifetime"));
     }
     let bytes = request.encode().map_err(|error| malformed(&error))?;
-    let (frame, _) = exchange(lifetime, &bytes, deadline)?;
+    let (frame, _) = exchange(base, lifetime, &bytes, deadline)?;
     let reply = decode_reply(
         &frame,
         Kind::Preflighted,
@@ -599,11 +625,12 @@ pub(crate) fn preflight(
 }
 
 fn exchange(
+    base: &Path,
     lifetime: &Path,
     bytes: &[u8],
     deadline: Instant,
 ) -> Result<(Vec<u8>, libc::pid_t), Refusal> {
-    let (path, identity) = endpoint(lifetime)?;
+    let (path, identity) = endpoint(base, lifetime)?;
     let unavailable = |error: io::Error| Refusal::Unavailable(error.to_string());
     let left = || {
         deadline

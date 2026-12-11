@@ -12,7 +12,7 @@
 use super::{
     Carried, ControlListener, DiagnosticLog, InitialPane, Inputs, LaunchMode, Registry,
     RunningSession, SupervisorState, WORKSPACE_APPLICATION_ID, WORKSPACE_DECORATIONS,
-    WindowSettings, current_generation, generation_directory,
+    WindowSettings, current_generation,
 };
 use crate::{
     attention::Attention,
@@ -21,18 +21,18 @@ use crate::{
         update::{self, Scope, Supervisor, Update, model},
     },
     editor::Sockets,
+    generation::Namespace,
     pair,
     running::Running,
     scrollback::Snapshots,
     session_registry::Worker,
     sessions::FailedStarts,
-    windows::runtime_window,
     workspace::WorkspaceSet,
 };
 use std::{
     ffi::OsString,
     os::unix::ffi::{OsStrExt, OsStringExt},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -56,16 +56,11 @@ pub(super) struct Target<'a> {
     pub(super) root: &'a Path,
     /// The window's lifetime.
     pub(super) generation: &'a str,
+    pub(super) runtime: &'a Path,
     /// The base runtime directory, which the running-window scan reads.
     pub(super) base: &'a Path,
     pub(super) registry: Option<Registry>,
     pub(super) log: Option<&'a Arc<DiagnosticLog>>,
-}
-
-impl Target<'_> {
-    fn runtime(&self) -> PathBuf {
-        generation_directory(self.root, self.generation)
-    }
 }
 
 /// A checkpoint decoded for its target, before any row or registry is read.
@@ -120,7 +115,7 @@ fn validated(
     let (workspaces, attention) = model::validate(
         &decoded.core,
         &decoded.update,
-        target.runtime(),
+        target.runtime.to_owned(),
         target.registry.clone(),
         target.settings.popup_catalog(target.inputs),
         now,
@@ -187,7 +182,7 @@ pub(super) fn import(
     now: Instant,
     boot: Duration,
 ) -> std::result::Result<SupervisorState, (Error, Vec<RunningSession>)> {
-    let runtime = target.runtime();
+    let runtime = target.runtime;
     let Some(log) = target.log else {
         return Err((
             Error::Unrestorable("the restored supervisor needs a diagnostic log"),
@@ -199,7 +194,7 @@ pub(super) fn import(
             return Err(ANOTHER_WINDOW);
         }
         let decoded = decoded(target, bytes, scope, boot)?;
-        let order = model::match_rows(&decoded.core, &decoded.update, &runtime, &sessions)?;
+        let order = model::match_rows(&decoded.core, &decoded.update, runtime, &sessions)?;
         let (workspaces, attention) = validated(target, &decoded, now, false)?;
         // The only fallible effects, in order; a failure drops what started.
         let registry_worker = target.registry.clone().map(Worker::start).transpose();
@@ -208,7 +203,7 @@ pub(super) fn import(
             .and_then(|worker| {
                 Running::start(
                     target.base.to_path_buf(),
-                    target.root,
+                    runtime,
                     target.generation,
                     Arc::clone(log),
                 )
@@ -240,11 +235,11 @@ pub(super) fn import(
     model::apply_extras(&mut sessions, &order, &update);
     let log = Arc::clone(log);
     let scrollback = Snapshots::adopt(
-        &runtime,
+        runtime,
         sessions.iter().map(|session| session.id.as_str()),
         &log,
     );
-    let editor_sockets = Sockets::recover(&runtime, &sessions, &log);
+    let editor_sockets = Sockets::recover(runtime, &sessions, &log);
     let start_pump = listener.start_pump(Arc::clone(&log));
     let Supervisor {
         started_at_ms,
@@ -262,7 +257,12 @@ pub(super) fn import(
             registry_worker,
             registry_pending: None,
             started_at: started_at_ms,
-            window: runtime_window(target.root),
+            window: Namespace {
+                base: target.base,
+                root: target.root,
+            }
+            .window()
+            .map(str::to_owned),
             running: Some(running),
             component_generation: target.generation.to_owned(),
             created_build: header.created_build,
@@ -300,7 +300,7 @@ const _: () = {
 
 impl SupervisorState {
     /// INSPECTED for `request`: who this window is, for a client of any EONW.
-    /// `runtime` is the lifetime directory, `<namespace>/generations/<id>`.
+    /// `runtime` is the admitted lifetime directory two levels below the namespace.
     /// Reads only; an unreadable identity record is an error.
     pub(super) fn inspected(
         &self,

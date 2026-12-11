@@ -7,15 +7,15 @@ use super::{
         write_stdout,
     },
     generation::{
-        Ask, WorkspaceTarget, attach_generation, confirm, current_generation, generations_command,
-        resolve_workspace, stop_generation, valid_generation,
+        Ask, Namespace, WorkspaceTarget, attach_generation, confirm, current_generation,
+        generations_command, resolve_workspace, stop_generation, valid_generation,
     },
     managed_environment,
     running::running_notice,
     sessions::{TAB_VARIABLE, TERMINAL_VARIABLE, delivery_uncertain, terminal_session},
     supervisor::{
         self, LaunchMode, LaunchOptions, WORKSPACE_APPLICATION_ID, WORKSPACE_DECORATIONS,
-        configuration_directory, launch_current, prepare_configuration, runtime_directory,
+        base_runtime_directory, configuration_directory, launch_current, prepare_configuration,
     },
     windows,
     workspace::{
@@ -1850,19 +1850,23 @@ fn application_id_argument(argument: &OsStr) -> Result<&str, Error> {
 /// `eonbase attach [GENERATION]`, `generations [--json]` and
 /// `stop GENERATION [--json]` (EON-C12); `eon` has none of them.
 fn lifecycle_command(inputs: &Inputs, arguments: &[OsString]) -> Result<Option<i32>, Error> {
-    let root = runtime_directory("eonbase");
+    let root = base_runtime_directory("eonbase");
+    let namespace = Namespace::standalone(&root);
     Ok(Some(match arguments {
-        [command] if command == "attach" => attach_generation(inputs, &root, None, None)?,
-        [command, generation] if command == "attach" => {
-            attach_generation(inputs, &root, Some(generation_argument(generation)?), None)?
-        }
-        [command] if command == "generations" => generations_command(inputs, false, "eonbase")?,
+        [command] if command == "attach" => attach_generation(inputs, namespace, None, None)?,
+        [command, generation] if command == "attach" => attach_generation(
+            inputs,
+            namespace,
+            Some(generation_argument(generation)?),
+            None,
+        )?,
+        [command] if command == "generations" => generations_command(inputs, false, namespace)?,
         [command, flag] if command == "generations" && flag == "--json" => {
-            generations_command(inputs, true, "eonbase")?
+            generations_command(inputs, true, namespace)?
         }
         [command, generation] if command == "stop" => stop_generation(
             inputs,
-            &root,
+            namespace,
             generation_argument(generation)?,
             false,
             &Ask::Stop,
@@ -1873,7 +1877,7 @@ fn lifecycle_command(inputs: &Inputs, arguments: &[OsString]) -> Result<Option<i
         {
             stop_generation(
                 inputs,
-                &root,
+                namespace,
                 generation_argument(generation)?,
                 true,
                 &Ask::Stop,

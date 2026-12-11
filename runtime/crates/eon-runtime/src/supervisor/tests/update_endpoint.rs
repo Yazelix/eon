@@ -322,8 +322,12 @@ fn a_real_window_answers_inspect_and_keeps_serving_eonw() {
     use eon_workspace_protocol::update::{self as eonu, Code, Direction, Refused};
     let root = TempDir::private();
     let window = Window::start(&root, |_| {}, None);
-    let inspected = update::inspect(&window.runtime, Instant::now() + Duration::from_secs(10))
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    let inspected = update::inspect(
+        &window.runtime,
+        &window.runtime,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .unwrap_or_else(|refusal| panic!("{refusal}"));
     assert_eq!(inspected.lifetime, window.generation);
     assert_eq!(inspected.pid, window.pid());
     assert_eq!(inspected.eonw, eon_workspace_protocol::v51::VERSION);
@@ -372,7 +376,11 @@ fn a_real_window_answers_inspect_and_keeps_serving_eonw() {
     let record = window.runtime.join("identity");
     let kept = fs::read(&record).unwrap();
     fs::write(&record, b"not an identity record").unwrap();
-    let refused = update::inspect(&window.runtime, Instant::now() + Duration::from_secs(10));
+    let refused = update::inspect(
+        &window.runtime,
+        &window.runtime,
+        Instant::now() + Duration::from_secs(10),
+    );
     fs::write(&record, kept).unwrap();
     assert!(
         matches!(
@@ -395,7 +403,11 @@ fn a_failing_update_accept_never_stops_the_window() {
     let root = TempDir::private();
     let window = Window::start(&root, |_| {}, Some("accept"));
     for _ in 0..3 {
-        let result = update::inspect(&window.runtime, Instant::now() + Duration::from_millis(300));
+        let result = update::inspect(
+            &window.runtime,
+            &window.runtime,
+            Instant::now() + Duration::from_millis(300),
+        );
         assert!(
             matches!(result, Err(update::Refusal::Unavailable(_))),
             "{result:?}"

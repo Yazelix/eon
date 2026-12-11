@@ -1196,6 +1196,12 @@ fn removed_commands_are_invalid() {
 /// (EON-C11, EON-C10).
 #[test]
 fn delegated_window_attach_reaches_only_the_marked_generation() {
+    for parent in ["generations", "g"] {
+        delegated_window_attach_in(parent);
+    }
+}
+
+fn delegated_window_attach_in(parent: &str) {
     let root = temporary_directory();
     let runtime = root.join("r");
     let config = root.join("config");
@@ -1229,6 +1235,7 @@ fn delegated_window_attach_reaches_only_the_marked_generation() {
     let mut servers = vec![previous_supervisor(&runtime, &other)];
     fs::create_dir_all(&windows).unwrap();
     fs::set_permissions(&windows, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir_all(window.join(parent)).unwrap();
     servers.push(previous_supervisor(&window, &first));
     servers.push(previous_supervisor(&window, &current));
     let listed = || {
@@ -4096,10 +4103,18 @@ fn wait_for_process_removal(process_id: u32, failure: &str) {
     .unwrap();
 }
 
+fn generation_parent(root: &Path) -> PathBuf {
+    let short = root.join("g");
+    if short.exists() {
+        short
+    } else {
+        root.join("generations")
+    }
+}
+
 fn generation_runtime(root: &Path) -> PathBuf {
-    let parent = root.join("generations");
     poll_until("one live generation directory", WAIT, |_| {
-        lone_generation(&parent)
+        lone_generation(&generation_parent(root))
     })
     .unwrap()
 }
@@ -4123,7 +4138,7 @@ fn lone_generation(parent: &Path) -> Result<PathBuf, String> {
 fn generation_runtime_for_build(root: &Path, build: &str) -> PathBuf {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Ok(entries) = fs::read_dir(root.join("generations")) {
+        if let Ok(entries) = fs::read_dir(generation_parent(root)) {
             for entry in entries {
                 let path = entry.unwrap().path();
                 if fs::read(path.join("identity")).is_ok_and(|bytes| {
@@ -14047,15 +14062,33 @@ fn active_lifetime_launch_keeps_old_eonw_windows_selectable() {
 
 #[test]
 fn retained_lifetime_attach_recovers_exact_hosts_with_distinct_build_roles() {
+    for (independent, parent) in [(false, "generations"), (true, "generations"), (true, "g")] {
+        recover_retained_lifetime(independent, parent);
+    }
+}
+
+fn recover_retained_lifetime(independent: bool, parent: &str) {
     let window = PairWindow::new();
+    let window = if independent {
+        window.independent("abcd1000")
+    } else {
+        window
+    };
+    let root = window.window_runtime();
+    fs::create_dir_all(root.join(parent)).unwrap();
     let lifetime = "g1-11111111111111111111111111111111";
+    let selector = if independent {
+        "abcd1000"
+    } else {
+        &lifetime[3..]
+    };
     let creation = "g1-22222222222222222222222222222222";
     let versions = window.eon(&["versions"]);
     let build = stdout(&versions).split_whitespace().nth(2).unwrap();
     let launcher = window.root.join("session-bin/eon");
     symlink(&window.binary, &launcher).unwrap();
-    drop(generation_listener(&window.runtime, lifetime));
-    record_window_identity(&window.runtime, lifetime, creation, build, Some(&launcher));
+    drop(generation_listener(root, lifetime));
+    record_window_identity(root, lifetime, creation, build, Some(&launcher));
     let mut command = window.command(&[]);
     command.arg("--dir").arg(&window.launch);
     let mut first = window.start(command);
@@ -14089,9 +14122,9 @@ fn retained_lifetime_attach_recovers_exact_hosts_with_distinct_build_roles() {
         &decoy,
         format!("#!/bin/sh\ntouch '{}'\n", executed.display()),
     );
-    record_window_identity(&window.runtime, lifetime, creation, creation, Some(&decoy));
+    record_window_identity(root, lifetime, creation, creation, Some(&decoy));
     let before = window.inspect("before-conflicting-record");
-    let refused = window.eon(&["--window", &lifetime[3..], "pane", "create", "--json"]);
+    let refused = window.eon(&["--window", selector, "pane", "create", "--json"]);
     assert!(!refused.status.success(), "{refused:?}");
     assert!(
         !executed.exists(),
@@ -14101,11 +14134,25 @@ fn retained_lifetime_attach_recovers_exact_hosts_with_distinct_build_roles() {
         snapshot_sessions(&window.inspect("after-conflicting-record")),
         snapshot_sessions(&before)
     );
-    record_window_identity(&window.runtime, lifetime, creation, build, Some(&launcher));
+    record_window_identity(root, lifetime, creation, build, Some(&launcher));
     window.crash(&mut first);
     let _ = fs::remove_file(window.control());
+    if independent {
+        let alternate = root.join(if parent == "g" { "generations" } else { "g" });
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&alternate)
+            .unwrap();
+        let refused = window.eon(&["window", "attach", selector]);
+        assert!(!refused.status.success(), "{refused:?}");
+        assert_eq!(
+            live_identity(&root.join(parent).join(lifetime).join("orbit.sock")),
+            host
+        );
+        fs::remove_dir(alternate).unwrap();
+    }
     let recovered = window
-        .command_with_arguments(&["window", "attach", &lifetime[3..]])
+        .command_with_arguments(&["window", "attach", selector])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -14117,9 +14164,9 @@ fn retained_lifetime_attach_recovers_exact_hosts_with_distinct_build_roles() {
     assert_eq!(recovered.generation, lifetime);
     assert_eq!(recovered.created_build, creation);
     assert_eq!(recovered.active_build, build);
-    let stopped = window.eon(&["window", "stop", &lifetime[3..], "--json"]);
+    let stopped = window.eon(&["window", "stop", selector, "--json"]);
     assert!(stopped.status.success(), "{stopped:?}");
-    wait_for_generation_removal(&window.runtime.join("generations").join(lifetime));
+    wait_for_generation_removal(&root.join(parent).join(lifetime));
 }
 
 #[test]
@@ -17245,6 +17292,97 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
 }
 
 #[test]
+fn window_new_refuses_an_overlong_runtime_before_reservation() {
+    let root = short_window("ew");
+    let suffix = "/w/00000000/g/g1-00000000000000000000000000000000/terminal-9999.sock.management";
+    let max = eon_process::socket::SOCKET_PATH_BYTES;
+    let runtime = root.join("r".repeat(max - suffix.len() - root.as_os_str().len()));
+    assert_eq!(runtime.as_os_str().len() + suffix.len(), max + 1);
+    let bin = root.canonicalize().unwrap().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let (wrapper, wrapped) = (bin.join("eon"), bin.join(".eon-wrapped"));
+    fs::copy(env!("CARGO_BIN_EXE_eon"), &wrapped).unwrap();
+    let child = root.join("child-started");
+    executable(&wrapper, format!("#!/bin/sh\n: > '{}'\n", child.display()));
+    let facts = bin.with_file_name("share").join("eon/launch-environment");
+    fs::create_dir_all(facts.parent().unwrap()).unwrap();
+    fs::write(
+        &facts,
+        format!(
+            "EON-LAUNCH-1\0{}\0{}\0",
+            wrapper.display(),
+            wrapped.display()
+        ),
+    )
+    .unwrap();
+    let output = eon_command(&wrapped)
+        .env("EON_LAUNCH_FACTS", facts)
+        .env("EON_RUNTIME_DIR", &runtime)
+        .args(["window", "new"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("too long"));
+    assert_eq!(fs::read_dir(runtime.join("w")).unwrap().count(), 0);
+    assert!(!runtime.join("launch.log").exists());
+    assert!(!child.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn independent_launch_checks_ancestors_before_writing() {
+    let root = short_window("ew");
+    let runtime = root.join("r");
+    let outside = root.join("outside");
+    for dir in [&runtime, &outside] {
+        fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    symlink(&outside, runtime.join("w")).unwrap();
+    let output = window_command(&root)
+        .env("EON_WINDOW_RUNTIME_DIR", runtime.join("w/0123abcd"))
+        .arg("run")
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!outside.join("0123abcd").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn invalid_window_names_leave_listing_incomplete() {
+    let root = short_window("ew");
+    let runtime = root.join("r");
+    let windows = runtime.join("w");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&windows)
+        .unwrap();
+    let count = if cfg!(target_os = "macos") { 1 } else { 2 };
+    for name in [OsStr::new("invalid"), OsStr::from_bytes(b"\xff")]
+        .into_iter()
+        .take(count)
+    {
+        fs::create_dir(windows.join(name)).unwrap();
+        let listed = window_command(&root)
+            .args(["window", "ls"])
+            .output()
+            .unwrap();
+        assert_eq!(listed.status.code(), Some(1), "{listed:?}");
+        assert!(listed.stdout.is_empty(), "{listed:?}");
+        assert!(!listed.stderr.is_empty(), "{listed:?}");
+        let listed = window_command(&root)
+            .args(["window", "ls", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(listed.status.code(), Some(1), "{listed:?}");
+        assert_eq!(collection(&listed, "windows"), serde_json::json!([]));
+        fs::remove_dir(windows.join(name)).unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
     let root = short_window("ew");
     let runtime = root.join("r");
@@ -17269,6 +17407,8 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
     let first_control = generation_runtime(&runtime.join("w").join(&first)).join("eon.sock");
     let second_control = generation_runtime(&runtime.join("w").join(&second)).join("eon.sock");
     assert_ne!(first_control, second_control);
+    assert!(first_control.starts_with(runtime.join("w").join(&first).join("g")));
+    assert!(second_control.starts_with(runtime.join("w").join(&second).join("g")));
     wait_for_ready(&first_control);
     wait_for_ready(&second_control);
     let endpoint = second_control.parent().unwrap().join("orbit.sock");
@@ -17277,11 +17417,16 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
         .split(|byte| *byte == 0)
         .find_map(|entry| entry.strip_prefix(b"EON_TERMINAL="))
         .unwrap();
-    for inherited in [false, true] {
+    let window_root = runtime.join("w").join(&second);
+    let drifted_base = root.join("drift");
+    for (inherited, drifted) in [(false, false), (true, false), (true, true)] {
         let mut selected = command();
         selected.env("EON_TERMINAL", OsStr::from_bytes(caller));
         if inherited {
-            selected.env("EON_WINDOW_RUNTIME_DIR", runtime.join("w").join(&second));
+            selected.env("EON_WINDOW_RUNTIME_DIR", &window_root);
+        }
+        if drifted {
+            selected.env("EON_RUNTIME_DIR", &drifted_base);
         }
         let args = if inherited {
             vec!["session", "--json"]
@@ -17300,6 +17445,18 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
             endpoint.to_str().unwrap()
         );
     }
+    let repeat = command()
+        .env("EON_WINDOW_RUNTIME_DIR", &window_root)
+        .env("EON_RUNTIME_DIR", &drifted_base)
+        .env("EON_ORBIT", root.join("absent-orbit"))
+        .arg("run")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&repeat.stderr).contains("already has a live Eon supervisor"),
+        "{repeat:?}"
+    );
+    assert!(!window_root.join("generations").exists());
     let constrained = command()
         .env("EON_TERMINAL", OsStr::from_bytes(caller))
         .args(["pane", "create", "--window", &first, "--no-focus", "--json"])
@@ -17368,11 +17525,37 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
         workspace_action(&second_control, "still-live", Action::Inspect),
         Response::Snapshot(_)
     ));
-    symlink(&config, runtime.join("w").join("aaaaaaaa")).unwrap();
+    let bad = ["0000", "1000", "2000"]
+        .map(|tail| runtime.join("w").join(format!("{}{tail}", &second[..4])))
+        .into_iter()
+        .find(|path| !path.exists())
+        .unwrap();
+    symlink(&config, &bad).unwrap();
     let unsafe_listing = invoke(&binary, &runtime, &config, &["window", "ls", "--json"]);
-    assert!(!unsafe_listing.status.success());
-    assert!(stdout(&unsafe_listing).contains("owned private directory"));
-    fs::remove_file(runtime.join("w").join("aaaaaaaa")).unwrap();
+    assert_eq!(unsafe_listing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&unsafe_listing.stderr).contains("owned private directory"));
+    let partial = collection(&unsafe_listing, "windows");
+    assert!(
+        partial
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|window| window["id"] == second)
+    );
+    let selected = invoke(
+        &binary,
+        &runtime,
+        &config,
+        &["window", "stop", &second[..4], "--json"],
+    );
+    assert!(
+        stdout(&selected).contains("ambiguous-window-id"),
+        "{selected:?}"
+    );
+    let human = invoke(&binary, &runtime, &config, &["window", "ls"]);
+    assert_eq!(human.status.code(), Some(1));
+    assert!(stdout(&human).contains(&second[..4]), "{human:?}");
+    fs::remove_file(bad).unwrap();
 
     let third = open();
     let declined = invoke(&binary, &runtime, &config, &["window", "stop", &second]);
@@ -18716,7 +18899,7 @@ fn untouchable_endpoint(runtime: &Path, id: &str) -> Arc<AtomicU64> {
 }
 
 fn generation_listener(runtime: &Path, id: &str) -> UnixListener {
-    let parent = runtime.join("generations");
+    let parent = generation_parent(runtime);
     let generation = parent.join(id);
     fs::create_dir_all(&generation).unwrap();
     for directory in [runtime, parent.as_path(), generation.as_path()] {
@@ -18829,6 +19012,7 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
         let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
         assert_eq!(listed["windows"][0]["venus"], target.to_str().unwrap());
         let rj = ["window", "reload", prefix, "--json"];
+        let damaged = owner.join("generations/damaged");
         if old_marker {
             let bad = owner.join(format!("generations/g1-{:032x}", 1));
             fs::DirBuilder::new().mode(0o700).create(&bad).unwrap();
@@ -18836,7 +19020,8 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
             fs::set_permissions(bad.join("identity"), fs::Permissions::from_mode(0o600)).unwrap();
             assert_eq!(run(&rj).status.code(), Some(4));
             fs::remove_dir_all(&bad).unwrap();
-            fs::write(owner.join("generations/damaged"), "x").unwrap();
+            fs::write(damaged.with_extension("file"), "x").unwrap();
+            fs::DirBuilder::new().mode(0o700).create(&damaged).unwrap();
         }
         let output = run(if json { &rj } else { &rj[..3] });
         assert_eq!(
@@ -18893,7 +19078,12 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
         server.join().unwrap();
         if old_marker {
             fs::remove_dir_all(owner.join("generations").join(&generation)).unwrap();
-            assert_eq!(run(&rj).status.code(), Some(4));
+            let rejected = run(&rj);
+            assert_eq!(rejected.status.code(), Some(4), "{rejected:?}");
+            assert!(
+                stdout(&rejected).contains("invalid generation directory"),
+                "{rejected:?}"
+            );
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -19037,10 +19227,7 @@ fn record_window_identity(
         bytes.extend_from_slice(&(path.len() as u16).to_le_bytes());
         bytes.extend_from_slice(path);
     }
-    let path = runtime
-        .join("generations")
-        .join(generation)
-        .join("identity");
+    let path = generation_parent(runtime).join(generation).join("identity");
     fs::write(&path, bytes).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
@@ -20415,11 +20602,18 @@ fn session_commands_run_the_build_of_a_window_of_another_eonw() {
 
 #[test]
 fn namespace_only_routing_validates_the_generation_before_running_its_build() {
+    for parent in ["generations", "g"] {
+        route_in_namespace(parent);
+    }
+}
+
+fn route_in_namespace(parent: &str) {
     let root = temporary_directory();
     let runtime = root.join("r");
     let namespace = runtime.join("w/abcd1000");
     let done = root.join("done");
     let id = format!("g1-{:032x}", 21);
+    fs::create_dir_all(namespace.join(parent)).unwrap();
     let server = other_eonw_supervisor(&namespace, &id, &done, VERSION - 1);
     for path in [&runtime, &runtime.join("w")] {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -20427,7 +20621,7 @@ fn namespace_only_routing_validates_the_generation_before_running_its_build() {
     let log = root.join("log");
     let recorded = root.join("recorded-eon");
     recording_eon(&recorded, &log);
-    let generation = namespace.join("generations").join(&id);
+    let generation = namespace.join(parent).join(&id);
     record_window_identity(&namespace, &id, OTHER_BUILD, OTHER_BUILD, Some(&recorded));
     let run = |args: &[&str]| {
         quit_command(&root)
@@ -20453,9 +20647,31 @@ fn namespace_only_routing_validates_the_generation_before_running_its_build() {
     let r = run(&["window", "reload", "abcd1000", "--json"]);
     assert_eq!((r.status.code(), log.exists()), (Some(4), false), "{r:?}");
     fs::set_permissions(&generation, fs::Permissions::from_mode(0o700)).unwrap();
+    let alternate = namespace.join(if parent == "g" { "generations" } else { "g" });
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&alternate)
+        .unwrap();
+    let abandoned = alternate.join(&id);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&abandoned)
+        .unwrap();
+    for _ in 0..2 {
+        let refused = run(&["session", "--json"]);
+        assert_eq!(refused.status.code(), Some(4), "{refused:?}");
+        assert!(!log.exists());
+        let refused = run(&["window", "stop", "abcd1000", "--json"]);
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(stdout(&refused).contains("both"), "{refused:?}");
+        if abandoned.exists() {
+            fs::remove_dir(&abandoned).unwrap();
+        }
+    }
+    fs::remove_dir(alternate).unwrap();
     let other = format!("g1-{:032x}", 22);
     let other_server = other_eonw_supervisor(&namespace, &other, &done, VERSION - 2);
-    let other_generation = namespace.join("generations").join(&other);
+    let other_generation = namespace.join(parent).join(&other);
     record_window_identity(
         &namespace,
         &other,

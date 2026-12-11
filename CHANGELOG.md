@@ -20,6 +20,10 @@ names the old key and its replacement.
   The full package and overlay are verified on x86_64 Linux. On
   `aarch64-darwin`, both have Nix evaluation parity and await native Apple
   Silicon verification (`eon-pvtgp`).
+- Independent windows open with large numeric user IDs on Apple Silicon macOS
+  and with Linux UIDs of 10000 or higher under `/run/user/<uid>/eon`. Existing
+  independent windows stay reachable after upgrading. Older builds cannot find
+  independent windows created by this build (`eon-mac-launch-kz4p.73`, EON-C23).
 - If Eon Desktop cannot start while recovering a window, its existing
   terminals and Scrollback snapshots survive. Reopening the window after
   fixing the launch failure recovers the same terminals (`eon-15jvy`).

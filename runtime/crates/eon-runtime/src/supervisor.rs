@@ -11,7 +11,7 @@ use super::{
     editor::{self, Sockets},
     events::Projection,
     generation::{
-        Identity, cleanup_metadata, current_generation, generation_directory, record_launcher,
+        Identity, Namespace, cleanup_metadata, current_generation, record_launcher,
         verify_runtime_identity,
     },
     managed_environment::{self, PopupCommand, TerminalAccess, nonempty_environment_path},
@@ -217,8 +217,22 @@ pub(super) fn launch_current(
     application_id: &str,
     options: &LaunchOptions,
 ) -> Result<i32, String> {
+    let base = base_runtime_directory(if mode == LaunchMode::Workspace {
+        "eon"
+    } else {
+        "eonbase"
+    });
+    let root = if mode == LaunchMode::Workspace {
+        window_runtime_directory(&base)
+    } else {
+        base.clone()
+    };
+    let namespace = Namespace {
+        base: &base,
+        root: &root,
+    };
     let target = if mode == LaunchMode::Workspace {
-        super::generation::delegated_generation(inputs).map_err(|error| error.message)?
+        super::generation::delegated_generation(inputs, namespace).map_err(|error| error.message)?
     } else {
         None
     };
@@ -226,22 +240,25 @@ pub(super) fn launch_current(
         workspace::validate_initial_directory(directory)?;
     }
     let build = current_generation(inputs)?;
-    let root = runtime_directory(if mode == LaunchMode::Terminal {
-        "eonbase"
-    } else {
-        "eon"
-    });
+    if !namespace.ancestors_exist()? {
+        return Err(format!(
+            "cannot launch in {}: window ancestors are missing",
+            root.display()
+        ));
+    }
     prepare_runtime(&root)?;
     let mut preflight = None;
     let pre_log = (|| -> Result<ControlFlow<i32, _>, String> {
         let mut missing_deadline = None;
-        let (generation, lifecycle_lock, namespace_lock) = loop {
+        let (generation, runtime, lifecycle_lock, namespace_lock) = loop {
             let namespace_lock = (mode == LaunchMode::Workspace)
-                .then(|| super::generation::NamespaceLock::acquire(&root))
+                .then(|| super::generation::NamespaceLock::acquire(namespace))
                 .transpose()?;
             let generation = match (target.as_deref(), &namespace_lock) {
                 (Some(id), _) => {
-                    if super::generation::active_build(&root, id)?.as_ref() != Some(&build) {
+                    if super::generation::active_build(&namespace.lifetime(id)?)?.as_ref()
+                        != Some(&build)
+                    {
                         return Err(format!("lifetime {id} is not controlled by build {build}"));
                     }
                     if let Some(lock) = &namespace_lock {
@@ -264,7 +281,7 @@ pub(super) fn launch_current(
                 (None, None) => build.clone(),
             };
             let lifecycle_lock_path = supervisor_lock_path(&root, &generation);
-            let runtime = generation_directory(&root, &generation);
+            let runtime = namespace.lifetime(&generation)?;
             let socket = runtime.join("eon.sock");
             match probe_supervisor(inputs, &socket, &generation) {
                 Ok((active_mode, supervisor)) => {
@@ -336,7 +353,7 @@ pub(super) fn launch_current(
             };
             match probe_supervisor(inputs, &socket, &generation) {
                 Err(error) if error.kind == EndpointFailureKind::Dead => {
-                    break (generation, lifecycle_lock, namespace_lock);
+                    break (generation, runtime, lifecycle_lock, namespace_lock);
                 }
                 Ok(_) => {
                     drop(lifecycle_lock);
@@ -349,12 +366,13 @@ pub(super) fn launch_current(
             .map_err(|error| format!("cannot isolate launch descriptors: {error}"))?;
         Ok(ControlFlow::Continue((
             generation,
+            runtime,
             lifecycle_lock,
             namespace_lock,
             display,
         )))
     })();
-    let (generation, lifecycle_lock, namespace_lock, display) = match pre_log {
+    let (generation, runtime, lifecycle_lock, namespace_lock, display) = match pre_log {
         Ok(ControlFlow::Continue(ready)) => ready,
         Ok(ControlFlow::Break(code)) => return Ok(code),
         Err(error) => {
@@ -364,7 +382,6 @@ pub(super) fn launch_current(
             return Err(error);
         }
     };
-    let runtime = generation_directory(&root, &generation);
     let socket = runtime.join("eon.sock");
     let log = DiagnosticLog::open(&generation, mode.name());
     let result = (|| {
@@ -375,13 +392,17 @@ pub(super) fn launch_current(
             options,
             Some(&log),
         )?;
-        prepare_generation_runtime(&root, &generation)?;
+        if namespace.lifetime(&generation)? != runtime {
+            return Err("generation path changed before launch".into());
+        }
+        prepare_runtime(&runtime)?;
         prepare_configuration(&settings.config)?;
         supervise(
             inputs,
             settings,
             lifecycle_lock,
             namespace_lock,
+            &base,
             &runtime,
             display,
             child,
@@ -811,7 +832,8 @@ fn venus_process_command(
     if mode == LaunchMode::Workspace
         && let Ok(launch) = &inputs.launch
     {
-        launch.native_window_environment(&mut command, config, &runtime_directory("eon"));
+        let base = base_runtime_directory("eon");
+        launch.native_window_environment(&mut command, config, &window_runtime_directory(&base));
     } else {
         remove_inherited(&mut command, NEW_WINDOW_PREFIX);
         if mode == LaunchMode::Workspace
@@ -1168,13 +1190,8 @@ pub(super) fn prepare_configuration(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot create {}: {error}", path.display()))
 }
 
-pub(super) fn runtime_directory(product: &str) -> PathBuf {
-    if product == "eon"
-        && let Some(root) = nonempty_environment_path("EON_WINDOW_RUNTIME_DIR")
-    {
-        return root;
-    }
-    base_runtime_directory(product)
+pub(super) fn window_runtime_directory(base: &Path) -> PathBuf {
+    nonempty_environment_path(super::windows::WINDOW_RUNTIME).unwrap_or_else(|| base.to_owned())
 }
 
 pub(super) fn base_runtime_directory(product: &str) -> PathBuf {
@@ -1183,14 +1200,6 @@ pub(super) fn base_runtime_directory(product: &str) -> PathBuf {
             xdg_path(nonempty_environment_path("XDG_RUNTIME_DIR")).map(|path| path.join(product))
         })
         .unwrap_or_else(|| platform::fallback_runtime_directory(product, effective_uid()))
-}
-
-fn prepare_generation_runtime(root: &Path, generation: &str) -> Result<PathBuf, String> {
-    prepare_runtime(root)?;
-    prepare_runtime(&root.join("generations"))?;
-    let runtime = generation_directory(root, generation);
-    prepare_runtime(&runtime)?;
-    Ok(runtime)
 }
 
 fn xdg_path(path: Option<PathBuf>) -> Option<PathBuf> {
@@ -1250,7 +1259,8 @@ fn supervise(
     inputs: &Inputs,
     settings: WindowSettings,
     lifecycle_lock: LifecycleLock,
-    namespace_lock: Option<super::generation::NamespaceLock>,
+    namespace_lock: Option<super::generation::NamespaceLock<'_>>,
+    base: &Path,
     runtime: &Path,
     mut display: Option<OwnedFd>,
     child: &[OsString],
@@ -1296,16 +1306,9 @@ fn supervise(
         .parent()
         .and_then(Path::parent)
         .expect("generation runtime has a root");
-    let window = super::windows::runtime_window(root);
+    let window = Namespace { base, root }.window().map(str::to_owned);
     let running = (mode == LaunchMode::Workspace)
-        .then(|| {
-            Running::start(
-                base_runtime_directory("eon"),
-                root,
-                generation,
-                Arc::clone(log),
-            )
-        })
+        .then(|| Running::start(base.to_owned(), runtime, generation, Arc::clone(log)))
         .transpose()?;
     let workspace_ids = if mode == LaunchMode::Workspace {
         let range = if lifecycle_lock.created {
@@ -1756,6 +1759,7 @@ fn supervise(
         inputs,
         config,
         &_lifecycle_lock,
+        base,
         runtime,
         generation,
         mode,
@@ -1773,6 +1777,7 @@ fn service(
     inputs: &Inputs,
     config: &Path,
     lifecycle: &LifecycleLock,
+    base: &Path,
     runtime: &Path,
     generation: &str,
     mode: LaunchMode,
@@ -1842,7 +1847,7 @@ fn service(
                         listener,
                         &mut state,
                         inputs,
-                        root,
+                        Namespace { base, root },
                         runtime,
                         log,
                         Some(&owner),
@@ -6011,6 +6016,7 @@ mod tests {
                 settings,
                 lock,
                 None,
+                &root,
                 &runtime,
                 None,
                 &[],
@@ -6130,7 +6136,9 @@ mod tests {
             IDLE_ENTRY.with(|x| *x.borrow_mut() = Some((e, rl)));
             EXHAUSTED_TURN.with(|x| *x.borrow_mut() = Some(tx));
             let (i, log) = (crate::fixtures::inputs(), st.log.clone());
-            super::service(&i, &cfg, &lock, &rt, g, m, &log, st, lis, None, None, None)
+            super::service(
+                &i, &cfg, &lock, &cfg, &rt, g, m, &log, st, lis, None, None, None,
+            )
         });
         let inspect = || Action::Workspace(WorkspaceAction::InspectRuntime);
         let is_rt = |r: &Result<super::ControlResponse, _>| matches!(r, Ok(Lifecycle(Runtime(_))));
@@ -7118,6 +7126,7 @@ mod tests {
                 settings,
                 lock,
                 None,
+                &root,
                 &root.join("a").join(&generation),
                 None,
                 &[],
@@ -7240,9 +7249,9 @@ mod tests {
         let root = TempDir::new();
         let generation = current_generation(&crate::fixtures::inputs()).unwrap();
         let runtime = root.join("runtime");
-        let socket = super::prepare_generation_runtime(&runtime, &generation)
-            .unwrap()
-            .join("eon.sock");
+        let directory = crate::generation::generation_directory(&runtime, &generation);
+        super::prepare_runtime(&directory).unwrap();
+        let socket = directory.join("eon.sock");
         let (listener, queued) = eon_process::testing::busy_listener(&socket);
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
         let lock = super::supervisor_lock_path(&runtime, &generation);
@@ -13375,7 +13384,7 @@ rows = 30
         let (log, inputs) = (std::sync::Arc::clone(&state.log), crate::fixtures::inputs());
         let m = LaunchMode::Workspace;
         super::service(
-            &inputs, &root, &lock, &rt, g, m, &log, state, ctrl, None, None, None,
+            &inputs, &root, &lock, &root, &rt, g, m, &log, state, ctrl, None, None, None,
         )
         .unwrap();
         assert_eq!(reader.join().unwrap(), expected);
@@ -13541,6 +13550,7 @@ rows = 30
             &inputs,
             &root,
             &lock,
+            &root,
             &root,
             ADMISSION_GENERATION,
             LaunchMode::Workspace,

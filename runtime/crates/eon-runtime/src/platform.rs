@@ -68,7 +68,7 @@ pub(crate) fn fallback_runtime_directory(product: &str, uid: u32) -> PathBuf {
     eprintln!(
         "{product}: warning: XDG_RUNTIME_DIR is unset; using a private temporary runtime root"
     );
-    std::env::temp_dir().join(format!("{product}-{uid}"))
+    fallback_runtime_directory_at(&std::env::temp_dir(), product, uid)
 }
 
 /// `product`'s runtime root without `XDG_RUNTIME_DIR`, which macOS lacks. Its
@@ -76,7 +76,11 @@ pub(crate) fn fallback_runtime_directory(product: &str, uid: u32) -> PathBuf {
 /// a private directory in `/tmp`, as tmux does.
 #[cfg(target_os = "macos")]
 pub(crate) fn fallback_runtime_directory(product: &str, uid: u32) -> PathBuf {
-    PathBuf::from(format!("/tmp/{product}-{uid}"))
+    fallback_runtime_directory_at(Path::new("/tmp"), product, uid)
+}
+
+pub(crate) fn fallback_runtime_directory_at(temporary: &Path, product: &str, uid: u32) -> PathBuf {
+    temporary.join(format!("{product}-{uid}"))
 }
 
 /// Reads what `stream` holds now, without waiting and without changing the

@@ -1,4 +1,5 @@
 use super::*;
+use crate::generation::generation_directory;
 use crate::{
     attention::Attention,
     control::{ControlListener, socket_identity},
@@ -85,8 +86,7 @@ impl Window {
     fn new() -> Self {
         let root = temporary_directory();
         let runtime = generation_directory(&root, LIFE);
-        fs::create_dir_all(&runtime).unwrap();
-        fs::set_permissions(&runtime, Permissions::from_mode(0o700)).unwrap();
+        crate::supervisor::prepare_runtime(&runtime).unwrap();
         let session = sessions::tests::leased_orbit(&runtime, "exec sleep 120");
         let mut inputs = crate::fixtures::inputs();
         let settings = WindowSettings::read(
@@ -206,7 +206,7 @@ exec "$EON_TEST_EXE" --exact supervisor::update::preflight::tests::target_proces
             &self.listener,
             &mut self.state,
             &self.inputs,
-            &self.root,
+            Namespace::standalone(&self.root),
             &self.runtime,
             &log,
             owner.as_ref(),
@@ -524,10 +524,12 @@ fn admission_and_lost_reply_leave_a_live_window_untouched() {
     assert!(sessions::read_visible(&mut window.state.sessions[0], &log).is_ok());
 
     let lifetime = window.runtime.clone();
+    let base = window.root.clone();
     let mut request = window.request(7);
     request.caller = Some(actual_caller);
     let client = thread::spawn(move || {
         update::preflight(
+            &base,
             &lifetime,
             &request,
             Instant::now() + Duration::from_secs(12),
@@ -702,6 +704,8 @@ fn commit_refuses_while_a_control_reply_is_pending_and_retries_after_drain() {
     w.control.1.drain();
     assert_eq!(reader.join().unwrap(), expected);
     // NamespaceLock stops handoff::begin before exec, proving all pre-handoff gates passed.
-    let _ns = NamespaceLock::try_acquire(&w.root).unwrap().unwrap();
+    let _ns = NamespaceLock::try_acquire(Namespace::standalone(&w.root))
+        .unwrap()
+        .unwrap();
     assert_eq!(commit(&mut w, 2).code, Code::Busy);
 }

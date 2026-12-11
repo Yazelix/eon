@@ -1,6 +1,7 @@
 //! A/B subprocess exercise of the private EONU adoption route.
 
 use super::*;
+use crate::generation::generation_directory;
 use crate::launch_environment::WAYLAND_SOCKET;
 use crate::{
     attention::Attention,
@@ -28,6 +29,7 @@ use std::{
 const LIFE: &str = "g1-00000000000000000000000000000001";
 const ENTRY: &str = "supervisor::update::handoff::tests::update_process";
 const GATE: &str = "EON_TEST_HANDOFF";
+const LAYOUT: &str = "EON_TEST_HANDOFF_LAYOUT";
 const START: Duration = Duration::from_secs(30);
 const SENTINEL: &str = "EON_TEST_FRESH_SENTINEL";
 
@@ -237,7 +239,13 @@ fn fresh_source(root: &Path, mut inputs: Inputs) {
 fn replacement(root: &Path, inputs: &Inputs) {
     assert_eq!(env::var("TERMINFO_DIRS").unwrap(), "b:base");
     assert_eq!(env::var_os("EON_TEST_A_ONLY"), None);
-    assert_eq!(env::var_os(WINDOW_RUNTIME), None);
+    let parent = env::var(LAYOUT).ok();
+    let base = base_runtime_directory("eon");
+    let (namespace, runtime) = fixture_lifetime(&base, parent.as_deref());
+    assert_eq!(
+        env::var_os(WINDOW_RUNTIME),
+        parent.map(|_| namespace.into_os_string())
+    );
     assert_eq!(
         fs::canonicalize(env::current_exe().unwrap()).unwrap(),
         bin(root, "b").join(".eon-wrapped")
@@ -245,7 +253,7 @@ fn replacement(root: &Path, inputs: &Inputs) {
     let lifetime = env::var_os("EON_TEST_HANDOFF_LIFETIME").unwrap();
     let fd = env::var_os("EON_TEST_HANDOFF_FD").unwrap();
     let number = fd.to_str().unwrap().parse().unwrap();
-    let bytes = read_file(number, &generation_directory(root, LIFE)).unwrap();
+    let bytes = read_file(number, &runtime).unwrap();
     let envelope = Envelope::read(&bytes, number).unwrap();
     let mut descriptors = vec![
         envelope.lifecycle,
@@ -313,11 +321,16 @@ fn source(root: &Path, inputs: &Inputs) {
     platform::isolate_fresh_descriptors().unwrap();
     assert_eq!(env::var("TERMINFO_DIRS").unwrap(), "a:base");
     assert_eq!(env::var("EON_TEST_A_ONLY").unwrap(), "source-only");
-    let runtime = generation_directory(root, LIFE);
+    let base = base_runtime_directory("eon");
+    let (window, runtime) = fixture_lifetime(&base, env::var(LAYOUT).ok().as_deref());
     prepare_runtime(&runtime).unwrap();
     let build = current_generation(inputs).unwrap();
-    let namespace = NamespaceLock::acquire(root).unwrap();
-    let lifecycle = lock_supervisor_lifecycle(&supervisor_lock_path(root, LIFE)).unwrap();
+    let namespace = NamespaceLock::acquire(Namespace {
+        base: &base,
+        root: &window,
+    })
+    .unwrap();
+    let lifecycle = lock_supervisor_lifecycle(&supervisor_lock_path(&window, LIFE)).unwrap();
     let identity = Identity::initial(LIFE, &build, crate::generation::installed_launcher(inputs));
     identity.publish(&runtime).unwrap();
     identity.project_launcher(&runtime).unwrap();
@@ -342,7 +355,7 @@ fn source(root: &Path, inputs: &Inputs) {
         let command = format!("echo \"$$\" > \"$EON_TEST_HANDOFF_ROOT/pty-{number}\"; {action}");
         sessions::start_orbit(
             inputs,
-            root,
+            &window,
             &crate::workspace::terminal_endpoint(&runtime, number),
             &format!("terminal-{number}"),
             LIFE,
@@ -388,7 +401,7 @@ fn source(root: &Path, inputs: &Inputs) {
     state.active_build = build;
     state.scrollback = Snapshots::new(&runtime);
     state.running = Some(
-        crate::running::Running::start(root.to_path_buf(), root, LIFE, Arc::clone(&log)).unwrap(),
+        crate::running::Running::start(base.clone(), &runtime, LIFE, Arc::clone(&log)).unwrap(),
     );
     if update::fault("held-zoxide")
         || update::fault("hung-zoxide")
@@ -459,6 +472,7 @@ fn source(root: &Path, inputs: &Inputs) {
         inputs,
         root,
         &lifecycle,
+        &base,
         &runtime,
         LIFE,
         LaunchMode::Workspace,
@@ -530,13 +544,22 @@ fn verify_descriptors_in_child(root: &Path, image: &str) -> io::Result<()> {
 
 struct Fixture {
     root: PathBuf,
+    base: PathBuf,
+    window: PathBuf,
+    runtime: PathBuf,
     child: Child,
     sentinel: Option<File>,
 }
 
+fn fixture_lifetime(root: &Path, parent: Option<&str>) -> (PathBuf, PathBuf) {
+    let window = parent.map_or_else(|| root.to_owned(), |_| root.join("w/abcdef01"));
+    let runtime = window.join(parent.unwrap_or("generations")).join(LIFE);
+    (window, runtime)
+}
+
 impl Fixture {
     fn start(fault: Option<&str>, pause: bool, attached: bool) -> Self {
-        Self::start_with_display(fault, pause, attached, None)
+        Self::start_with_display(fault, pause, attached, None, None)
     }
 
     fn start_with_display(
@@ -544,6 +567,7 @@ impl Fixture {
         pause: bool,
         attached: bool,
         display: Option<OwnedFd>,
+        parent: Option<&str>,
     ) -> Self {
         let temporary = temporary_directory();
         let suffix = temporary
@@ -553,12 +577,21 @@ impl Fixture {
             .unwrap()
             .strip_prefix("eon-test-")
             .unwrap();
-        let short = temporary.with_file_name(format!("uh-{suffix}"));
+        let (pid, index) = suffix.split_once('-').unwrap();
+        let pid: u32 = pid.parse().unwrap();
+        let index: u32 = index.parse().unwrap();
+        let short = temporary.with_file_name(format!("u{pid:x}.{index:x}"));
         fs::rename(temporary, &short).unwrap();
-        let root = fs::canonicalize(short).unwrap();
+        let root = fs::canonicalize(&short).unwrap();
+        let base = if parent.is_some() {
+            short
+        } else {
+            root.clone()
+        };
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let (window, runtime) = fixture_lifetime(&base, parent);
         assert!(platform::socket_path_fits(
-            &generation_directory(&root, LIFE).join("terminal-2.sock.management")
+            &runtime.join("terminal-2.sock.management")
         ));
         let original = env::current_exe().unwrap();
         let image = bin(&root, "b").join(".eon-wrapped");
@@ -595,12 +628,13 @@ done
             .env("EON_TEST_HANDOFF_ROOT", &root)
             .env("EON_UPDATE_TEST_COMMIT", "1")
             .env("HOME", &root)
-            .env("EON_RUNTIME_DIR", &root)
+            .env("EON_RUNTIME_DIR", &base)
             .env("EON_CONFIG_HOME", &root)
             .env("XDG_STATE_HOME", root.join("state"))
             .env("TERMINFO_DIRS", "base")
             .env_remove("EON_TEST_A_ONLY")
             .env_remove(WINDOW_RUNTIME)
+            .env_remove(LAYOUT)
             .env_remove("EON_UPDATE_TEST_FAULT")
             .env_remove(SENTINEL)
             .env_remove(WAYLAND_SOCKET)
@@ -608,6 +642,9 @@ done
             .stdin(Stdio::null())
             .stdout(output.try_clone().unwrap())
             .stderr(output);
+        if let Some(parent) = parent {
+            command.env(WINDOW_RUNTIME, &window).env(LAYOUT, parent);
+        }
         if let Some(fault) = fault {
             command.env("EON_UPDATE_TEST_FAULT", fault);
             let helper = match fault {
@@ -665,6 +702,9 @@ echo '{{}}'
         }
         let mut fixture = Self {
             root,
+            base,
+            window,
+            runtime,
             child: command.spawn().unwrap(),
             sentinel,
         };
@@ -678,7 +718,7 @@ echo '{{}}'
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        generation_directory(&self.root, LIFE).join(name)
+        self.runtime.join(name)
     }
 
     fn transcript(&self) -> String {
@@ -793,8 +833,7 @@ echo '{{}}'
     }
 
     fn record(&self, terminal: usize) -> PathBuf {
-        let endpoint =
-            crate::workspace::terminal_endpoint(&generation_directory(&self.root, LIFE), terminal);
+        let endpoint = crate::workspace::terminal_endpoint(&self.runtime, terminal);
         endpoint.with_extension("sock.record")
     }
 
@@ -928,7 +967,7 @@ fn fresh_launch_passes_the_display_only_to_initial_venus() {
         (None, "isolated"),
     ] {
         let mut fixture =
-            Fixture::start_with_display(Some("fresh-launch-display"), false, true, display);
+            Fixture::start_with_display(Some("fresh-launch-display"), false, true, display, None);
         assert_eq!(fixture.fresh_child(), expected);
         if expected == "display" {
             compositor.set_read_timeout(Some(START)).unwrap();
@@ -948,7 +987,17 @@ fn fresh_launch_passes_the_display_only_to_initial_venus() {
 
 #[test]
 fn update_keeps_exact_resources_and_reaps_the_exiting_host() {
-    let mut fixture = Fixture::start(None, true, false);
+    for parent in [None, Some("generations"), Some("g")] {
+        update_exact_resources(parent);
+    }
+}
+
+fn update_exact_resources(parent: Option<&str>) {
+    let mut fixture = Fixture::start_with_display(None, true, false, None, parent);
+    let namespace = Namespace {
+        base: &fixture.base,
+        root: &fixture.window,
+    };
     let a = fixture.inspect();
     let live = fixture.live_host(1);
     let ending = fixture.live_host(2);
@@ -958,6 +1007,21 @@ fn update_keeps_exact_resources_and_reaps_the_exiting_host() {
     let start = platform::process(pid).unwrap().unwrap().start;
     let sockets =
         ["eon.sock", update::SOCKET].map(|name| socket_identity(&fixture.path(name)).unwrap());
+    if let Some(parent) = parent {
+        let alternate = fixture
+            .window
+            .join(if parent == "g" { "generations" } else { "g" });
+        prepare_runtime(&alternate).unwrap();
+        let request = fixture.request(11);
+        for message in [request.encode().unwrap(), request.encode_commit().unwrap()] {
+            let reply = fixture.refused(&fixture.read(fixture.send(&message)));
+            assert_eq!(reply.code, Code::TargetRefused);
+            assert!(reply.detail.contains("both"));
+        }
+        assert_eq!(fixture.live_host(1), live);
+        assert!(!fixture.root.join("entered-b").exists());
+        fs::remove_dir(alternate).unwrap();
+    }
     let mut same = fixture.request(10);
     same.target_build.clone_from(&same.expected_active_build);
     same.target_wrapper = bin(&fixture.root, "a")
@@ -984,13 +1048,13 @@ fn update_keeps_exact_resources_and_reaps_the_exiting_host() {
     });
     assert!(
         crate::supervisor::try_lock_supervisor_lifecycle(&supervisor_lock_path(
-            &fixture.root,
+            &fixture.window,
             LIFE
         ))
         .unwrap()
         .is_none()
     );
-    assert!(NamespaceLock::try_acquire(&fixture.root).unwrap().is_none());
+    assert!(NamespaceLock::try_acquire(namespace).unwrap().is_none());
     let mut gate = None;
     until("terminal opened its test gate", || {
         gate = OpenOptions::new()
@@ -1026,7 +1090,7 @@ fn update_keeps_exact_resources_and_reaps_the_exiting_host() {
         ["eon.sock", update::SOCKET].map(|name| socket_identity(&fixture.path(name)).unwrap())
     );
     assert!(fixture.root.join("verified-child").exists());
-    assert!(NamespaceLock::try_acquire(&fixture.root).unwrap().is_some());
+    assert!(NamespaceLock::try_acquire(namespace).unwrap().is_some());
     until("exact host reap", || {
         platform::process(ending.process_id).unwrap().is_none()
     });
@@ -1166,7 +1230,11 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
             let still_a = fixture.inspect();
             assert_eq!(still_a.active_build, a.active_build);
             if fault == "exec-return" {
-                assert!(NamespaceLock::try_acquire(&fixture.root).unwrap().is_some());
+                assert!(
+                    NamespaceLock::try_acquire(Namespace::standalone(&fixture.root))
+                        .unwrap()
+                        .is_some()
+                );
                 assert!(fixture.root.join("verified-rollback-child").exists());
                 let refusal = Refused::decode(&response, eonu::Direction::Reply).unwrap();
                 let last = still_a.last.unwrap();

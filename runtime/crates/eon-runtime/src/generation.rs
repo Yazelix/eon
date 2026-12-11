@@ -8,10 +8,9 @@ use super::control::{
 use super::running::Fingerprint;
 use super::supervisor::{
     LaunchMode, base_runtime_directory, effective_uid, present_at, probe_supervisor,
-    runtime_directory, supervisor_lock_path, try_lock_supervisor_lifecycle,
-    validate_private_directory,
+    supervisor_lock_path, try_lock_supervisor_lifecycle, validate_private_directory,
 };
-use super::windows::{DEFAULT_WINDOW, WINDOW_RUNTIME, runtime_window};
+use super::windows::{DEFAULT_WINDOW, WINDOW_RUNTIME, valid_window_id};
 use super::workspace::{busy_json, json_inventory, json_line, json_text, object, terminal_text};
 use eon_workspace_protocol::stop;
 use eon_workspace_protocol::v51::{
@@ -31,6 +30,7 @@ use std::{
 };
 
 mod discovery;
+pub(super) use discovery::workspace_runtime_exists;
 pub(crate) use discovery::{
     ResolutionPolicy, ResolvedWorkspace, WorkspaceTarget, caller_generation,
     resolve_or_route_window_generation, resolve_workspace, routed_generation,
@@ -62,6 +62,89 @@ pub(super) fn valid_generation(value: &str) -> bool {
     eon_workspace_protocol::v51::valid_generation(value)
 }
 
+pub(super) const SHORT_PARENT: &str = "g";
+pub(super) const LEGACY_PARENT: &str = "generations";
+
+#[derive(Clone, Copy)]
+pub(super) struct Namespace<'a> {
+    pub(super) base: &'a Path,
+    pub(super) root: &'a Path,
+}
+
+impl<'a> Namespace<'a> {
+    pub(super) fn standalone(root: &'a Path) -> Self {
+        Self { base: root, root }
+    }
+
+    pub(super) fn window(self) -> Option<&'a str> {
+        let id = self.root.file_name()?.to_str()?;
+        (self.root != self.base && self.root.parent()?.ends_with("w") && valid_window_id(id))
+            .then_some(id)
+    }
+
+    pub(super) fn ancestors_exist(self) -> Result<bool, String> {
+        if self.window().is_none() {
+            return Ok(true);
+        }
+        let windows = self.root.parent().expect("independent window has a parent");
+        let base = windows
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        Ok(private_directory_exists(base, "runtime directory")?
+            && private_directory_exists(windows, "window directory")?)
+    }
+
+    pub(super) fn parent(self) -> Result<PathBuf, String> {
+        let legacy = self.root.join(LEGACY_PARENT);
+        let short = self.root.join(SHORT_PARENT);
+        if self.window().is_none() {
+            private_directory_exists(self.root, "runtime directory")?;
+            if private_directory_exists(&short, "generation directory")? {
+                return Err(format!(
+                    "unexpected independent lifetime directory {} in a standalone runtime",
+                    short.display()
+                ));
+            }
+            private_directory_exists(&legacy, "generation directory")?;
+            return Ok(legacy);
+        }
+        if !self.ancestors_exist()? || !private_directory_exists(self.root, "window directory")? {
+            return Ok(short);
+        }
+        let short_entry = fs::symlink_metadata(&short);
+        let legacy_entry = fs::symlink_metadata(&legacy);
+        if short_entry.is_ok() && legacy_entry.is_ok() {
+            return Err(format!(
+                "both {} and {} exist; after closing any lifetimes in the unwanted layout and confirming it is empty and no launch is in progress, remove only that empty parent",
+                short.display(),
+                legacy.display()
+            ));
+        }
+        private_directory_metadata(&short, "generation directory", short_entry)?;
+        let old = private_directory_metadata(&legacy, "generation directory", legacy_entry)?;
+        Ok(if old { legacy } else { short })
+    }
+
+    pub(super) fn admits_lifetime(self, runtime: &Path) -> bool {
+        self.parent()
+            .is_ok_and(|parent| Some(parent.as_path()) == runtime.parent())
+            && private_directory_exists(runtime, "generation runtime directory").unwrap_or(false)
+    }
+
+    pub(super) fn lifetime(self, id: &str) -> Result<PathBuf, String> {
+        let parent = if self.window().is_some() {
+            let inventory = generation_inventory(self)?;
+            inventory.check_bound()?;
+            inventory.parent
+        } else {
+            self.parent()?
+        };
+        Ok(parent.join(id))
+    }
+}
+
+#[cfg(test)]
 pub(super) fn generation_directory(root: &Path, generation: &str) -> PathBuf {
     root.join("generations").join(generation)
 }
@@ -82,14 +165,14 @@ struct Delegation {
 }
 
 /// The delegated attach of `generation` in namespace `root`.
-fn delegation(root: &Path, generation: &str) -> Delegation {
-    let argument = if is_default_namespace(root) {
+fn delegation(namespace: Namespace<'_>, generation: &str) -> Delegation {
+    let argument = if namespace.root == namespace.base {
         generation[3..].to_owned()
     } else {
-        runtime_window(root).unwrap_or_else(|| DEFAULT_WINDOW.into())
+        namespace.window().unwrap_or(DEFAULT_WINDOW).into()
     };
     Delegation {
-        window: (!is_default_namespace(root)).then(|| root.to_owned()),
+        window: (namespace.root != namespace.base).then(|| namespace.root.to_owned()),
         generation: generation.to_owned(),
         arguments: vec!["window".into(), "attach".into(), argument],
     }
@@ -112,16 +195,20 @@ impl Delegation {
 
 /// The delegated lifetime, whose active build must be this executable's build.
 /// The marker narrows the named window and never selects another (EON-C11).
-pub(super) fn delegated_generation(inputs: &Inputs) -> Result<Option<String>, Error> {
+pub(super) fn delegated_generation(
+    inputs: &Inputs,
+    namespace: Namespace<'_>,
+) -> Result<Option<String>, Error> {
     let Some(value) = env::var_os(DELEGATION_MARKER) else {
         return Ok(None);
     };
     let generation = value.to_str().filter(|value| valid_generation(value));
     let current = current_generation(inputs)?;
-    if !generation.is_some_and(|generation| {
-        active_build(&runtime_directory("eon"), generation)
-            .is_ok_and(|build| build.as_ref() == Some(&current))
-    }) {
+    let active = generation
+        .map(|id| namespace.lifetime(id))
+        .transpose()?
+        .and_then(|runtime| active_build(&runtime).ok().flatten());
+    if active.as_ref() != Some(&current) {
         return Err(Error::usage(format!(
             "{DELEGATION_MARKER} does not name a lifetime controlled by this Eon's build; nothing was sent"
         )));
@@ -242,79 +329,119 @@ fn recorded_launcher(runtime: &Path) -> Option<PathBuf> {
         .active_launcher
 }
 
-fn is_default_namespace(root: &Path) -> bool {
-    root == base_runtime_directory("eon")
-}
-
 pub(super) const MAX_GENERATIONS: usize = 256;
 
 #[cfg(test)]
 mod identity_tests;
 
-fn generation_candidates(root: &Path) -> Result<Vec<(OsString, PathBuf)>, String> {
-    generation_inventory(root)?.bounded(root)
+fn generation_candidates(namespace: Namespace<'_>) -> Result<Vec<(OsString, PathBuf)>, String> {
+    generation_inventory(namespace)?.bounded()
 }
 
 pub(super) struct GenerationInventory {
+    pub(super) parent: PathBuf,
     pub(super) entries: Vec<(OsString, PathBuf)>,
     pub(super) count: usize,
 }
 
 impl GenerationInventory {
-    pub(super) fn bounded(self, root: &Path) -> Result<Vec<(OsString, PathBuf)>, String> {
+    fn check_bound(&self) -> Result<(), String> {
         if self.count > MAX_GENERATIONS {
             return Err(format!(
                 "generation directory {} contains {} entries and exceeds the {MAX_GENERATIONS}-entry inspection limit; to intentionally stop a known lifetime use `eon window stop <full-id>` (all 32 hex digits of its lifetime directory), then run `eon window ls`",
-                root.join("generations").display(),
+                self.parent.display(),
                 self.count
             ));
         }
+        Ok(())
+    }
+
+    pub(super) fn bounded(self) -> Result<Vec<(OsString, PathBuf)>, String> {
+        self.check_bound()?;
         Ok(self.entries)
     }
 }
 
-pub(super) fn generation_inventory(root: &Path) -> Result<GenerationInventory, String> {
-    generation_inventory_until(root, None)
+pub(super) fn generation_inventory(
+    namespace: Namespace<'_>,
+) -> Result<GenerationInventory, String> {
+    generation_inventory_until(namespace, None)
 }
 
 pub(super) fn generation_inventory_until(
-    root: &Path,
+    namespace: Namespace<'_>,
     deadline: Option<Instant>,
 ) -> Result<GenerationInventory, String> {
-    if !private_directory_exists(root, "runtime directory")? {
-        return Ok(GenerationInventory {
-            entries: Vec::new(),
-            count: 0,
-        });
-    }
-    let parent = root.join("generations");
-    let mut candidates = Vec::new();
-    let mut count = 0;
-    if private_directory_exists(&parent, "generation directory")? {
-        for entry in fs::read_dir(&parent).map_err(|error| {
+    inventory_observing_rejection(namespace, deadline, |_| {})
+}
+
+fn inventory_observing_rejection(
+    namespace: Namespace<'_>,
+    deadline: Option<Instant>,
+    rejected: impl FnMut(PathBuf),
+) -> Result<GenerationInventory, String> {
+    let parent = namespace.parent()?;
+    let entries = if namespace.ancestors_exist()?
+        && private_directory_exists(&parent, "generation directory")?
+    {
+        Some(fs::read_dir(&parent).map_err(|error| {
             format!(
                 "cannot list generation directory {}: {error}",
                 parent.display()
             )
-        })? {
-            let entry = entry.map_err(|error| {
-                format!(
-                    "cannot read generation entry in {}: {error}",
-                    parent.display()
-                )
-            })?;
-            if deadline.is_some_and(|limit| Instant::now() >= limit) {
-                return Err("generation discovery exceeded the inspection deadline".into());
+        })?)
+    } else {
+        None
+    };
+    count_generations(
+        parent,
+        entries.into_iter().flatten(),
+        namespace.window().is_some(),
+        deadline,
+        rejected,
+    )
+}
+
+fn count_generations(
+    parent: PathBuf,
+    entries: impl Iterator<Item = std::io::Result<fs::DirEntry>>,
+    independent: bool,
+    deadline: Option<Instant>,
+    mut rejected: impl FnMut(PathBuf),
+) -> Result<GenerationInventory, String> {
+    let mut candidates = Vec::new();
+    let mut count = 0;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!(
+                "cannot read generation entry in {}: {error}",
+                parent.display()
+            )
+        })?;
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err("generation discovery exceeded the inspection deadline".into());
+        }
+        let path = entry.path();
+        if independent {
+            let metadata = fs::symlink_metadata(&path);
+            if metadata
+                .as_ref()
+                .is_ok_and(|entry| entry.is_file() && entry.uid() == effective_uid())
+                || !private_directory_metadata(&path, "generation directory", metadata)
+                    .inspect_err(|_| rejected(path.clone()))?
+            {
+                continue;
             }
-            count += 1;
-            // Count names without retaining or probing an unbounded inventory.
-            if candidates.len() <= MAX_GENERATIONS {
-                candidates.push((entry.file_name(), entry.path()));
-            }
+        }
+        count += 1;
+        // Count names without retaining or probing an unbounded inventory.
+        if candidates.len() <= MAX_GENERATIONS {
+            candidates.push((entry.file_name(), path));
         }
     }
     candidates.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
     Ok(GenerationInventory {
+        parent,
         entries: candidates,
         count,
     })
@@ -334,7 +461,7 @@ pub(super) struct GenerationRecord {
     terminals: Option<KnownTerminals>,
     kind: &'static str,
     pub(super) state: &'static str,
-    runtime: PathBuf,
+    pub(super) runtime: PathBuf,
     pub(super) name: Option<String>,
     started_at: Option<u64>,
     eon_version: Option<String>,
@@ -389,10 +516,10 @@ impl GenerationRecord {
         self.state != "dead" && self.mode != Some(LaunchMode::Terminal)
     }
 
-    pub(super) fn unclassified_stop(&self, root: &Path, subject: &str) -> Failure {
+    pub(super) fn unclassified_stop(&self, namespace: Namespace<'_>, subject: &str) -> Failure {
         let message = format!("Cannot establish the product of {subject}");
         let detail = if self.stop.available {
-            let id = runtime_window(root).unwrap_or_else(|| self.id[3..].to_owned());
+            let id = namespace.window().unwrap_or_else(|| &self.id[3..]);
             format!("{message}. Run `eon window stop {id}`.")
         } else {
             format!(
@@ -465,34 +592,31 @@ impl InventoryInspection {
 /// lifecycle lock is free.
 fn discover_generations(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     current: &str,
     remove_dead: bool,
 ) -> Result<Vec<GenerationRecord>, String> {
-    discover_generations_until(inputs, root, current, remove_dead, Default::default())
+    discover_generations_until(inputs, namespace, current, remove_dead, Default::default())
 }
 
 fn discover_generations_until(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     current: &str,
     remove_dead: bool,
     inspection: InventoryInspection,
 ) -> Result<Vec<GenerationRecord>, String> {
     let component_report = inputs.component_report()?;
-    if !private_directory_exists(root, "runtime directory")? {
-        return Ok(vec![unstarted_current_generation(root, current)]);
-    }
-
-    let inventory = generation_inventory_until(root, inspection.deadline)?;
+    let root = namespace.root;
+    let inventory = generation_inventory_until(namespace, inspection.deadline)?;
+    let current_path = inventory.parent.join(current);
     let candidates =
         if remove_dead && inspection.deadline.is_none() && inventory.count > MAX_GENERATIONS {
-            NamespaceLock::acquire(root)?.inventory()?
+            NamespaceLock::acquire(namespace)?.inventory()?
         } else {
-            inventory.bounded(root)?
+            inventory.bounded()?
         };
 
-    let current_path = generation_directory(root, current);
     let mut records = vec![inspect_generation(
         current,
         "current",
@@ -524,7 +648,8 @@ fn discover_generations_until(
 pub(super) struct SupervisorInventory {
     pub entries: Vec<WindowEntry>,
     /// Include dormant generations: recovery can reuse their existing directory.
-    pub observed: Vec<(PathBuf, String)>,
+    pub observed: Vec<(PathBuf, String, PathBuf)>,
+    pub rejected_paths: Vec<PathBuf>,
 }
 
 pub(super) const RUNNING_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -539,8 +664,14 @@ pub(super) fn live_supervisors(
     // Sample the parents before listing so a late start can invalidate the scan.
     let (roots, mut fingerprint) = Fingerprint::read_roots(base, Some(log))?;
     let mut observed = Vec::new();
+    let mut rejected_paths = Vec::new();
     for root in roots {
-        let generations = match generation_candidates(&root) {
+        let namespace = Namespace { base, root: &root };
+        let generations = match inventory_observing_rejection(namespace, None, |path| {
+            rejected_paths.push(path);
+        })
+        .and_then(GenerationInventory::bounded)
+        {
             Ok(generations) => generations,
             Err(error) => {
                 log.note_once(&format!(
@@ -550,12 +681,13 @@ pub(super) fn live_supervisors(
                 continue;
             }
         };
-        for (id, _) in generations {
+        for (id, path) in generations {
             let Some(id) = id.to_str().filter(|id| valid_generation(id)) else {
+                rejected_paths.push(path);
                 continue;
             };
             if root != self_root || id != generation {
-                observed.push((root.clone(), id.to_owned()));
+                observed.push((root.clone(), id.to_owned(), path));
             }
         }
     }
@@ -563,9 +695,13 @@ pub(super) fn live_supervisors(
     // tick's fingerprint, so a scan that raced its end is repeated (EON-C23).
     #[cfg(test)]
     super::running::tests::after_listing();
-    fingerprint.read_peers(&observed)?;
+    fingerprint.read_peers(base, &observed, &rejected_paths, None)?;
     let mut candidates = Vec::new();
-    for (root, id) in &observed {
+    for (root, id, runtime) in &observed {
+        let namespace = Namespace { base, root };
+        if !namespace.admits_lifetime(runtime) {
+            continue;
+        }
         let lock = supervisor_lock_path(root, id);
         let held = match super::running::supervisor_held(&lock) {
             Ok(held) => held,
@@ -590,7 +726,7 @@ pub(super) fn live_supervisors(
                     live_terminals: None,
                     state: WindowState::Unreachable,
                 },
-                generation_directory(root, id),
+                runtime.clone(),
                 lock,
             ));
         }
@@ -647,35 +783,33 @@ pub(super) fn live_supervisors(
         })?;
         entries.extend(inspected);
     }
-    Ok((SupervisorInventory { entries, observed }, fingerprint))
+    Ok((
+        SupervisorInventory {
+            entries,
+            observed,
+            rejected_paths,
+        },
+        fingerprint,
+    ))
 }
 
 fn inspect_selected_generation(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     current: &str,
     target: &str,
 ) -> Result<Option<GenerationRecord>, String> {
-    inspect_selected_generation_until(inputs, root, current, target, None)
+    inspect_selected_generation_until(inputs, namespace, current, target, None)
 }
 
 fn inspect_selected_generation_until(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     current: &str,
     target: &str,
     deadline: Option<Instant>,
 ) -> Result<Option<GenerationRecord>, String> {
-    let missing_current =
-        || (target == current).then(|| unstarted_current_generation(root, current));
-    if !private_directory_exists(root, "runtime directory")? {
-        return Ok(missing_current());
-    }
-    let parent = root.join("generations");
-    if !private_directory_exists(&parent, "generation directory")? {
-        return Ok(missing_current());
-    }
-    let runtime = generation_directory(root, target);
+    let runtime = namespace.lifetime(target)?;
     if target != current
         && matches!(
             fs::symlink_metadata(&runtime),
@@ -693,7 +827,7 @@ fn inspect_selected_generation_until(
             "previous"
         },
         runtime,
-        &supervisor_lock_path(root, target),
+        &supervisor_lock_path(namespace.root, target),
         component_report,
         true,
         true,
@@ -872,15 +1006,6 @@ fn dead_generation(
     )
 }
 
-fn unstarted_current_generation(root: &Path, current: &str) -> GenerationRecord {
-    dead_generation(
-        current,
-        "current",
-        generation_directory(root, current),
-        "current generation has not started",
-    )
-}
-
 fn failed_generation(
     id: &str,
     kind: &'static str,
@@ -923,8 +1048,24 @@ fn failed_generation(
 }
 
 pub(super) fn private_directory_exists(path: &Path, description: &str) -> Result<bool, String> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => validate_private_directory(path).map(|()| true),
+    private_directory_metadata(path, description, fs::symlink_metadata(path))
+}
+
+fn private_directory_metadata(
+    path: &Path,
+    description: &str,
+    metadata: std::io::Result<fs::Metadata>,
+) -> Result<bool, String> {
+    match metadata {
+        Ok(metadata)
+            if crate::private_file::owned(&metadata, crate::private_file::Kind::Directory) =>
+        {
+            Ok(true)
+        }
+        Ok(_) => Err(format!(
+            "directory {} must be an owned private directory",
+            path.display()
+        )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(format!(
             "cannot inspect {description} {}: {error}",
@@ -936,14 +1077,9 @@ pub(super) fn private_directory_exists(path: &Path, description: &str) -> Result
 pub(super) fn generations_command(
     inputs: &Inputs,
     json: bool,
-    product: &str,
+    namespace: Namespace<'_>,
 ) -> Result<i32, String> {
-    let records = discover_generations(
-        inputs,
-        &runtime_directory(product),
-        &current_generation(inputs)?,
-        true,
-    )?;
+    let records = discover_generations(inputs, namespace, &current_generation(inputs)?, true)?;
     write_stdout(if json {
         generations_json(&records)
     } else {
@@ -1108,7 +1244,7 @@ fn local_minute(unix_ms: u64) -> String {
 /// `window`, as `eon window attach` shows it, else the generation (eonbase).
 pub(super) fn attach_generation(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     target: Option<&str>,
     window: Option<&str>,
 ) -> Result<i32, Error> {
@@ -1118,7 +1254,7 @@ pub(super) fn attach_generation(
         || format!("generation {target}"),
         |window| format!("Eon window {window}"),
     );
-    let record = inspect_selected_generation(inputs, root, &current, target)?
+    let record = inspect_selected_generation(inputs, namespace, &current, target)?
         .ok_or_else(|| Error::missing(format!("{subject} was not found")))?;
     if record.state == "dead"
         && let Some(identity) = Identity::read(&record.runtime)?
@@ -1132,7 +1268,7 @@ pub(super) fn attach_generation(
                     "{subject}: attach cannot delegate again"
                 )));
             }
-            let error = delegation(root, target).command(&launcher).exec();
+            let error = delegation(namespace, target).command(&launcher).exec();
             return Err(format!("cannot run {}: {error}", launcher.display()).into());
         }
         // Recovery becomes a normal supervisor child; the attaching CLI still returns.
@@ -1141,7 +1277,7 @@ pub(super) fn attach_generation(
             .arg("run")
             .env(DELEGATION_MARKER, target)
             .env_remove(ROUTE_MARKER)
-            .env(WINDOW_RUNTIME, root)
+            .env(WINDOW_RUNTIME, namespace.root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1182,7 +1318,7 @@ pub(super) fn attach_generation(
         && env::var_os(DELEGATION_MARKER).is_none_or(|delegated| delegated != target)
     {
         super::diagnostics::bench_trace("exec", "window-delegation");
-        let error = delegation(root, target).command(eon).exec();
+        let error = delegation(namespace, target).command(eon).exec();
         return Err(format!("cannot run {}: {error}", eon.display()).into());
     }
     let (mode, supervisor) = probe_supervisor(inputs, &record.runtime.join("eon.sock"), target)
@@ -1194,11 +1330,11 @@ pub(super) fn attach_generation(
 /// not ended, from its own inspection alone.
 pub(super) fn generation_running(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     target: &str,
 ) -> Result<bool, String> {
     Ok(
-        inspect_selected_generation(inputs, root, &current_generation(inputs)?, target)?
+        inspect_selected_generation(inputs, namespace, &current_generation(inputs)?, target)?
             .is_some_and(|record| record.running_window()),
     )
 }
@@ -1207,20 +1343,21 @@ pub(super) fn generation_running(
 /// current first, removing what dead ones left when `remove_dead`.
 pub(super) fn running_generations(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     remove_dead: bool,
 ) -> Result<Vec<GenerationRecord>, String> {
-    running_generations_until(inputs, root, remove_dead, Default::default())
+    running_generations_until(inputs, namespace, remove_dead, Default::default())
 }
 
 pub(super) fn running_generations_until(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     remove_dead: bool,
     inspection: InventoryInspection,
 ) -> Result<Vec<GenerationRecord>, String> {
     let current = current_generation(inputs)?;
-    let mut records = discover_generations_until(inputs, root, &current, remove_dead, inspection)?;
+    let mut records =
+        discover_generations_until(inputs, namespace, &current, remove_dead, inspection)?;
     records.retain(GenerationRecord::running_window);
     // A window's lifetime is current only when this build is its known
     // active build; its directory name says nothing (EON-C11).
@@ -1237,10 +1374,14 @@ pub(super) fn running_generations_until(
 
 /// The generation `eon window attach` presents: current unless it has ended,
 /// else the window's one other running generation.
-pub(super) fn window_generation(inputs: &Inputs, id: &str, root: &Path) -> Result<String, Error> {
-    let records = running_generations(inputs, root, true)?;
+pub(super) fn window_generation(
+    inputs: &Inputs,
+    id: &str,
+    namespace: Namespace<'_>,
+) -> Result<String, Error> {
+    let records = running_generations(inputs, namespace, true)?;
     if let Some(selected) = preferred_window_generation(
-        root,
+        namespace,
         &current_generation(inputs)?,
         &records
             .iter()
@@ -1252,7 +1393,7 @@ pub(super) fn window_generation(inputs: &Inputs, id: &str, root: &Path) -> Resul
     match records.as_slice() {
         [] => {
             let mut retained = Vec::new();
-            for (_, runtime) in generation_candidates(root)? {
+            for (_, runtime) in generation_candidates(namespace)? {
                 validate_private_directory(&runtime)?;
                 if let Some(identity) = Identity::read(&runtime)? {
                     retained.push(identity.generation);
@@ -1287,10 +1428,9 @@ pub(super) fn window_generation(inputs: &Inputs, id: &str, root: &Path) -> Resul
 
 /// The active build that a lifetime's committed record names; none before
 /// the record exists.
-pub(super) fn active_build(root: &Path, generation: &str) -> Result<Option<String>, String> {
-    let runtime = generation_directory(root, generation);
-    validate_private_directory(&runtime)?;
-    Ok(Identity::read(&runtime)?.map(|identity| identity.active_build))
+pub(super) fn active_build(runtime: &Path) -> Result<Option<String>, String> {
+    validate_private_directory(runtime)?;
+    Ok(Identity::read(runtime)?.map(|identity| identity.active_build))
 }
 
 fn preferred_generation<'a>(current: &str, candidates: &[(&'a str, &str)]) -> Option<&'a str> {
@@ -1306,16 +1446,17 @@ fn preferred_generation<'a>(current: &str, candidates: &[(&'a str, &str)]) -> Op
 }
 
 pub(super) fn preferred_window_generation<'a>(
-    root: &Path,
+    namespace: Namespace<'_>,
     current: &str,
     live: &'a [String],
 ) -> Result<Option<&'a str>, String> {
+    let parent = namespace.parent()?;
     let builds = live
         .iter()
         .map(|id| {
             if valid_generation(id) {
                 // A lifetime without its record yet has no active build.
-                active_build(root, id).map(Option::unwrap_or_default)
+                active_build(&parent.join(id)).map(Option::unwrap_or_default)
             } else {
                 Ok(id.clone())
             }
@@ -1398,7 +1539,7 @@ fn quit_question(
 
 pub(super) fn stop_generation(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     target: &str,
     json: impl Into<Format>,
     ask: &Ask,
@@ -1407,9 +1548,10 @@ pub(super) fn stop_generation(
     let json = json.into();
     let current = current_generation(inputs)?;
     let subject = ask.subject(target);
-    let control = generation_directory(root, target).join("eon.sock");
+    let runtime = namespace.lifetime(target)?;
+    let control = runtime.join("eon.sock");
     let observed_supervisor = socket_identity(&control);
-    let Some(record) = inspect_selected_generation(inputs, root, &current, target)?
+    let Some(record) = inspect_selected_generation(inputs, namespace, &current, target)?
         .filter(|record| matches!(ask, Ask::Stop) || record.mode != Some(LaunchMode::Terminal))
     else {
         return report_failure(
@@ -1418,7 +1560,7 @@ pub(super) fn stop_generation(
         );
     };
     if implicit && record.state != "dead" && record.mode.is_none() {
-        return report_failure(&record.unclassified_stop(root, &subject), json);
+        return report_failure(&record.unclassified_stop(namespace, &subject), json);
     }
     if !record.stop.available {
         return report_failure(
@@ -1481,6 +1623,12 @@ pub(super) fn stop_generation(
         return Ok(status);
     }
 
+    if namespace.lifetime(target)? != runtime {
+        return report_failure(
+            &failure("stop-failed", "generation path changed before Stop"),
+            json,
+        );
+    }
     let stream = match connect_control(&control) {
         Ok(stream) => stream,
         Err(error) => return report_failure(&failure("stop-failed", error.detail), json),
@@ -1610,12 +1758,12 @@ fn confirmation_status(answer: &[u8], terminal: bool) -> Confirmation {
 /// Stop of every running generation of namespace `root`, current last.
 pub(super) fn stop_generations(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     json: bool,
     ask: &Ask,
     implicit: bool,
 ) -> Result<i32, String> {
-    let mut records = running_generations(inputs, root, true)?;
+    let mut records = running_generations(inputs, namespace, true)?;
     // The CLI may itself be running inside current; stop that generation last.
     records.sort_by_key(|record| record.kind == "current");
     let json = Format::item(json);
@@ -1629,7 +1777,7 @@ pub(super) fn stop_generations(
             write_stdout(separator)?;
             separator = ",";
         }
-        let result = match stop_generation(inputs, root, &record.id, json, ask, implicit) {
+        let result = match stop_generation(inputs, namespace, &record.id, json, ask, implicit) {
             Ok(code) => code,
             Err(error) => report_failure(
                 &failure(
@@ -1730,7 +1878,7 @@ mod tests {
     }
 
     use super::{
-        BusyTerminals, Confirmation, ENDPOINTS, cleanup_metadata, confirmation_status,
+        BusyTerminals, Confirmation, ENDPOINTS, Namespace, cleanup_metadata, confirmation_status,
         current_generation, discover_generations, generation_directory, generation_id,
         valid_generation,
     };
@@ -1766,7 +1914,7 @@ mod tests {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(generation_directory(&good_root, good_id))
+            .create(good_root.join("g").join(good_id))
             .unwrap();
         let held = lock_supervisor_lifecycle(&supervisor_lock_path(&good_root, good_id)).unwrap();
         let over_limit = base.join("w/00000002");
@@ -1780,13 +1928,33 @@ mod tests {
                 ))
                 .unwrap();
         }
+        let rejected = base.join("w/00000003/g").join(good_id);
+        crate::supervisor::prepare_runtime(&rejected).unwrap();
+        let mode = |mode| {
+            fs::set_permissions(
+                &rejected,
+                std::os::unix::fs::PermissionsExt::from_mode(mode),
+            )
+            .unwrap()
+        };
         for _ in 0..2 {
+            mode(0o755);
             let (inventory, fingerprint) =
                 super::live_supervisors(&base, &base, "self", &log).unwrap();
-            assert_eq!(
-                fingerprint,
-                super::super::running::Fingerprint::read(&base, &inventory.observed).unwrap()
-            );
+            let reread = || {
+                super::super::running::Fingerprint::read(
+                    &base,
+                    &inventory.observed,
+                    &inventory.rejected_paths,
+                    None,
+                )
+                .unwrap()
+            };
+            let expected = std::slice::from_ref(&rejected);
+            assert_eq!(inventory.rejected_paths.as_slice(), expected);
+            assert_eq!(fingerprint, reread());
+            mode(0o700);
+            assert_ne!(fingerprint, reread());
             assert_eq!(inventory.entries.len(), 1);
             assert_eq!(inventory.entries[0].generation, good_id);
         }
@@ -1829,7 +1997,9 @@ mod tests {
                 "11111111111111111111111111111111",
             ),
         ] {
-            let error = super::caller_generation(&base, current, "terminal-1.x").unwrap_err();
+            let error =
+                super::caller_generation(Namespace::standalone(&base), current, "terminal-1.x")
+                    .unwrap_err();
             assert!(
                 error.starts_with(&format!("Eon window {window}: ")),
                 "{error}"
@@ -1952,14 +2122,25 @@ mod tests {
                 .unwrap()
                 .0;
             let inputs = crate::fixtures::inputs();
-            let records = super::running_generations(&inputs, &base, false).unwrap();
+            let records =
+                super::running_generations(&inputs, Namespace::standalone(&base), false).unwrap();
             if identity.is_none() {
                 // A possibly live peer at listing can identify as eonbase at Stop.
-                let listed = super::running_generations(&inputs, &base, false).unwrap();
+                let listed =
+                    super::running_generations(&inputs, Namespace::standalone(&base), false)
+                        .unwrap();
                 assert_eq!(listed[0].mode, None);
                 let ask = super::Ask::StopWindow(id);
                 assert_eq!(
-                    super::stop_generation(&inputs, &base, id, true, &ask, true).unwrap(),
+                    super::stop_generation(
+                        &inputs,
+                        Namespace::standalone(&base),
+                        id,
+                        true,
+                        &ask,
+                        true
+                    )
+                    .unwrap(),
                     3
                 );
             }
@@ -2270,11 +2451,17 @@ mod tests {
             arguments: ["window", "attach", id].map(str::to_owned).to_vec(),
         };
         assert_eq!(
-            delegation(&default, generation),
+            delegation(Namespace::standalone(&default), generation),
             expected(None, &generation[3..])
         );
         assert_eq!(
-            delegation(&window, generation),
+            delegation(
+                Namespace {
+                    base: &default,
+                    root: &window
+                },
+                generation
+            ),
             expected(Some(&window), "0000abcd")
         );
     }
@@ -2364,7 +2551,7 @@ mod tests {
             sender
                 .send(discover_generations(
                     &crate::fixtures::inputs(),
-                    &inspection_root,
+                    Namespace::standalone(&inspection_root),
                     &current_generation(&crate::fixtures::inputs()).unwrap(),
                     true,
                 ))
@@ -2394,7 +2581,7 @@ mod tests {
 
         discover_generations(
             &crate::fixtures::inputs(),
-            &root,
+            Namespace::standalone(&root),
             &current_generation(&crate::fixtures::inputs()).unwrap(),
             true,
         )
@@ -2515,7 +2702,12 @@ mod tests {
             let rec =
                 super::inspect_generation(id, "previous", dir, &lock, "fixture", true, false, None);
             if case == "mismatch" {
-                let err = super::discovery::probe_verified_generation(&base, id, None).unwrap_err();
+                let err = super::discovery::probe_verified_generation(
+                    &generation_directory(&base, id),
+                    id,
+                    None,
+                )
+                .unwrap_err();
                 assert!(err.detail.contains("disagree"));
             }
             server.into_iter().for_each(|s| s.join().unwrap());

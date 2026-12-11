@@ -246,7 +246,7 @@ while [ ! -e "$EON_TEST_STOP" ]; do sleep 0.01; done
     }
 
     /// Runs this window as independent window `id` under the base root.
-    /// `eon window new` refuses a base whose `w/<id>/generations/<g>` sockets
+    /// `eon window new` refuses a base whose `w/<id>/g/<generation>` sockets
     /// would not fit, and on macOS Editor listeners bind under `/private`, so
     /// the base is a short name in the suites' short TMPDIR rather than under
     /// this window's directory.
@@ -257,6 +257,10 @@ while [ ! -e "$EON_TEST_STOP" ]; do sleep 0.01; done
             NEXT_TEST.fetch_add(1, Ordering::Relaxed)
         ));
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(base.join("w"))
+            .unwrap();
         self.window_root = Some(base.join("w").join(id));
         self.runtime = base;
         self

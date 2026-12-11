@@ -3,14 +3,13 @@ use crate::{
     checkpoint::{self, Header, update::Scope},
     control::Error,
     diagnostics::DiagnosticLog,
-    generation::Identity,
+    generation::{Identity, Namespace},
     managed_environment::nonempty_environment_path,
     platform,
     session_registry::Registry,
     supervisor::{
-        Inputs, LaunchMode, LaunchOptions, SupervisorState, WindowSettings,
-        configuration_directory, current_generation, generation_directory,
-        immutable_store_executable, live_caller_row,
+        Inputs, LaunchMode, LaunchOptions, SupervisorState, WindowSettings, base_runtime_directory,
+        configuration_directory, current_generation, immutable_store_executable, live_caller_row,
     },
     update::{self, Reply, UpdateListener, refusal},
     windows::WINDOW_RUNTIME,
@@ -64,7 +63,7 @@ impl PreflightState {
         listener: &UpdateListener,
         state: &mut SupervisorState,
         inputs: &Inputs,
-        root: &Path,
+        namespace: Namespace<'_>,
         runtime: &Path,
         log: &Arc<DiagnosticLog>,
         owner: Option<&handoff::Owner<'_>>,
@@ -79,6 +78,13 @@ impl PreflightState {
             self.record(pending.request, &result);
             pending.reply.take().unwrap().preflight(result, true);
         }
+        let root = namespace.root;
+        let validate_layout = |lifetime: &str| {
+            if namespace.window().is_some() && namespace.lifetime(lifetime)? != runtime {
+                return Err("Update lifetime path changed".into());
+            }
+            Ok(())
+        };
         listener.serve(log, |kind, bytes, reply| {
             let commit_enabled = cfg!(test) && std::env::var_os("EON_UPDATE_TEST_COMMIT").is_some();
             #[cfg(test)]
@@ -88,6 +94,7 @@ impl PreflightState {
                 .flatten();
             if kind != Kind::Preflight && commit.is_none() {
                 reply.inspect(kind, bytes, |request| {
+                    validate_layout(&state.component_generation)?;
                     let mut inspected = state.inspected(request, runtime)?;
                     if owner.is_some_and(|owner| owner.inherited_attached) {
                         inspected.presentation = eonu::Presentation::Attached;
@@ -115,6 +122,10 @@ impl PreflightState {
                 }
             };
             let id = request.request;
+            if let Err(detail) = validate_layout(&state.component_generation) {
+                reply.preflight(Err(refusal(id, Code::TargetRefused, detail)), false);
+                return;
+            }
             let (facts, caller_origin) = match self.admit(state, inputs, &request) {
                 Ok(admitted) => admitted,
                 Err(error) => {
@@ -195,7 +206,7 @@ impl PreflightState {
                         listener,
                         parked.state,
                         inputs,
-                        root,
+                        namespace,
                         &facts,
                         request,
                         caller_origin,
@@ -684,7 +695,11 @@ fn validate_check(
     if check.lifetime != lifetime || check.namespace != root.as_os_str().as_bytes() {
         return Err(failed("the target check is for another window".into()));
     }
-    let identity = Identity::read(&generation_directory(root, lifetime))
+    let base = base_runtime_directory("eon");
+    let runtime = Namespace { base: &base, root }
+        .lifetime(lifetime)
+        .map_err(failed)?;
+    let identity = Identity::read(&runtime)
         .map_err(failed)?
         .ok_or_else(|| failed("the window has no identity record".into()))?;
     if !identity.matches(lifetime, &check.created_build, &check.active_build) {
@@ -710,7 +725,8 @@ fn validate_check(
         settings: &settings,
         root,
         generation: lifetime,
-        base: root,
+        runtime: &runtime,
+        base: &base,
         registry: Registry::new().ok(),
         log: None,
     };

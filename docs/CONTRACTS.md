@@ -5344,6 +5344,22 @@ popup or automatic tutorial launch.
   inspection never removes another generation's files. Venus receives the
   summary in every snapshot under the current EONW protocol (EON-C10). The
   CLI prints it as `running`.
+
+  New independent windows place lifetime directories under w/<8hex>/g/<generation> so terminal
+  management sockets (terminal-9999.sock.management, i.e., terminal IDs of at most four digits passing
+  eon window new's preflight) and canonical Editor listeners (ed/terminal-9999.sock) fit
+  SOCKET_PATH_BYTES across the full u32 UID range under the measured default per-user runtime roots
+  (/tmp/eon-<uid> on macOS, and /run/user/<uid>/eon or /tmp/eon-<uid> on Linux). Longer configured
+  roots (EON_RUNTIME_DIR or non-standard XDG_RUNTIME_DIR) retain eon window new's preflight refusal
+  before reserving w/<8hex> and the Editor's canonical-path refusal. Independent-window discovery,
+  selection, Routing, Delegation, Reserved Stop, recovery, and Update fail closed per window (without
+  hiding healthy windows or ending live supervisors) if a window contains both g and generations or an
+  unsafe non-0700 directory, and never send Stop into an uninspectable namespace. Discovery,
+  selection, Routing, Delegation, Reserved Stop, recovery, and Update also accept pre-existing
+  w/<8hex>/generations/<generation> windows without hiding them; this compatibility path is removed
+  only after EON-C37's migration floor passes this layout. Builds predating this layout do not
+  discover new g windows. The default namespace retains generations/.
+
   `eon window stop ID` stops one window. For an independent window, it stops
   every running generation of its namespace. `eon window stop previous` stops
   every running window whose active build differs from this build, in every namespace. `eon

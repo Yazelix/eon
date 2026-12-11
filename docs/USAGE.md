@@ -1566,6 +1566,10 @@ with `stop-unavailable` and never stopped. Run these commands outside the
 selected terminals when you need their final status; stopping their own terminal
 can end the CLI.
 
+If a window cannot be inspected, `eon window ls` still shows the healthy rows,
+reports the failed inspection on stderr and exits 1. An unambiguous healthy
+target can still be selected.
+
 Every Eon terminal names itself in `EON_TERMINAL`, an opaque value. Run inside
 an Eon terminal, `pane create`, `edit`, `pane move` and `tab move` act on
 that terminal's own tab rather than the active one: a pane adds the new pane to
@@ -1668,6 +1672,15 @@ An absent or unavailable recorded build exits 4, names the window and generation
 and suggests opening a new window with the installed build. Routing never
 starts or restarts a supervisor. Same-version commands keep their direct path;
 attach and Stop retain their separate lifecycle behavior.
+
+After a rollback, the older build cannot find independent windows created by
+the newer layout. Launch an older build from a shell outside those windows.
+Launching it inside one can inherit `EON_WINDOW_RUNTIME_DIR` and create a
+second lifetime directory parent. The newer build then names both parents and
+refuses to act on that window. If the older launch created the unwanted parent,
+close its window or stop its exact lifetime with the older build. Remove only
+that parent once it is empty and no launch is in progress. Keep both if you
+cannot establish which one is safe to remove.
 
 An explicit window target still validates `EON_TERMINAL`. To address another
 window from an Eon terminal, clear the caller deliberately:

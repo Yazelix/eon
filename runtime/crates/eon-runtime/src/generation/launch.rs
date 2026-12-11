@@ -1,8 +1,7 @@
 //! Namespace arbitration; lifecycle ownership remains with the selected lifetime.
 use super::{
-    Identity, MAX_GENERATIONS, cleanup_metadata, discovery::probe_verified_generation,
-    generation_candidates, generation_directory, generation_inventory, preferred_generation,
-    valid_generation,
+    Identity, MAX_GENERATIONS, Namespace, cleanup_metadata, discovery::probe_verified_generation,
+    generation_candidates, generation_inventory, preferred_generation, valid_generation,
 };
 use crate::{
     cli::Inputs,
@@ -13,38 +12,36 @@ use crate::{
     },
 };
 use std::{
-    collections::hash_map::RandomState,
-    fs::DirBuilder,
-    hash::BuildHasher,
-    os::unix::fs::DirBuilderExt,
-    path::{Path, PathBuf},
+    collections::hash_map::RandomState, fs::DirBuilder, hash::BuildHasher,
+    os::unix::fs::DirBuilderExt, path::PathBuf,
 };
 
-pub(crate) struct NamespaceLock {
-    root: PathBuf,
+pub(crate) struct NamespaceLock<'a> {
+    namespace: Namespace<'a>,
     file: LifecycleLock,
 }
 
-impl NamespaceLock {
-    pub(crate) fn acquire(root: &Path) -> Result<Self, String> {
-        validate_private_directory(root)?;
+impl<'a> NamespaceLock<'a> {
+    pub(crate) fn acquire(namespace: Namespace<'a>) -> Result<Self, String> {
+        namespace.parent()?;
+        validate_private_directory(namespace.root)?;
         Ok(Self {
-            root: root.into(),
-            file: lock_supervisor_lifecycle(&root.join("launch.lock"))?,
+            namespace,
+            file: lock_supervisor_lifecycle(&namespace.root.join("launch.lock"))?,
         })
     }
 
-    pub(crate) fn try_acquire(root: &Path) -> Result<Option<Self>, String> {
-        validate_private_directory(root)?;
-        Ok(try_lock_supervisor_lifecycle(&root.join("launch.lock"))?
-            .map(|file| Self::inherited(root, file)))
+    pub(crate) fn try_acquire(namespace: Namespace<'a>) -> Result<Option<Self>, String> {
+        namespace.parent()?;
+        validate_private_directory(namespace.root)?;
+        Ok(
+            try_lock_supervisor_lifecycle(&namespace.root.join("launch.lock"))?
+                .map(|file| Self::inherited(namespace, file)),
+        )
     }
 
-    pub(crate) fn inherited(root: &Path, file: LifecycleLock) -> Self {
-        Self {
-            root: root.into(),
-            file,
-        }
+    pub(crate) fn inherited(namespace: Namespace<'a>, file: LifecycleLock) -> Self {
+        Self { namespace, file }
     }
 
     pub(crate) fn lock(&self) -> &LifecycleLock {
@@ -52,9 +49,9 @@ impl NamespaceLock {
     }
 
     pub(crate) fn inventory(&self) -> Result<Vec<(std::ffi::OsString, PathBuf)>, String> {
-        let inventory = generation_inventory(&self.root)?;
+        let inventory = generation_inventory(self.namespace)?;
         if inventory.count <= MAX_GENERATIONS {
-            return inventory.bounded(&self.root);
+            return inventory.bounded();
         }
         for (id, runtime) in inventory.entries {
             let Some(id) = id.to_str().filter(|id| valid_generation(id)) else {
@@ -64,13 +61,13 @@ impl NamespaceLock {
                 continue;
             }
             if let Ok(Some(_lifecycle)) =
-                try_lock_supervisor_lifecycle(&supervisor_lock_path(&self.root, id))
+                try_lock_supervisor_lifecycle(&supervisor_lock_path(self.namespace.root, id))
             {
                 // Existing cleanup retains every host, unknown object and unsafe record.
                 let _ = cleanup_metadata(&runtime);
             }
         }
-        generation_candidates(&self.root)
+        generation_candidates(self.namespace)
     }
 
     /// Metadata matches, excluding an existing owner's own lifetime when checking publication.
@@ -116,7 +113,7 @@ impl NamespaceLock {
         if next.generation != expected.generation || next.created_build != expected.created_build {
             return Err("active publication cannot change lifetime or creation build".into());
         }
-        let runtime = generation_directory(&self.root, &expected.generation);
+        let runtime = self.namespace.lifetime(&expected.generation)?;
         if Identity::read(&runtime)?.as_ref() != Some(expected) {
             return Err("active publication does not match the committed identity".into());
         }
@@ -131,8 +128,9 @@ impl NamespaceLock {
             return Ok(matches.into_iter().next());
         }
         let mut live = Vec::new();
+        let parent = self.namespace.parent()?;
         for id in &matches {
-            match probe_verified_generation(&self.root, id, None) {
+            match probe_verified_generation(&parent.join(id), id, None) {
                 Ok(info) if info.active_build == build => live.push(id.clone()),
                 Ok(_) => {
                     return Err(format!(
@@ -168,7 +166,8 @@ impl NamespaceLock {
 
     pub(crate) fn allocate(&self, inputs: &Inputs) -> Result<String, String> {
         let build = super::current_generation(inputs)?;
-        prepare_runtime(&self.root.join("generations"))?;
+        let parent = self.namespace.parent()?;
+        prepare_runtime(&parent)?;
         loop {
             let random = RandomState::new();
             let seed = request_id();
@@ -180,10 +179,7 @@ impl NamespaceLock {
             if id == build {
                 continue;
             }
-            match DirBuilder::new()
-                .mode(0o700)
-                .create(generation_directory(&self.root, &id))
-            {
+            match DirBuilder::new().mode(0o700).create(parent.join(&id)) {
                 Ok(()) => return Ok(id),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(format!("cannot allocate lifetime {id}: {error}")),

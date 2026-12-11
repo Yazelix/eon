@@ -2541,13 +2541,8 @@ fn owned_window(runtime: &Path, id: &str) -> Option<PathBuf> {
 /// The control socket of session reply `ws`'s generation, in window `id` or
 /// else the default namespace at `runtime`.
 fn workspace_socket(runtime: &Path, id: Option<&str>, ws: &Value) -> Option<PathBuf> {
-    let g = ws["generation"].as_str()?;
-    let ok = g.strip_prefix("g1-").is_some_and(|h| is_lower_hex(h, 32));
     let root = id.map_or(Some(runtime.to_path_buf()), |id| owned_window(runtime, id));
-    let dir = ok.then_some(root)??;
-    let sock = real_dirs(&dir, &["generations", g])?.join("eon.sock");
-    let ty = fs::symlink_metadata(&sock).ok()?.file_type();
-    ty.is_socket().then_some(sock)
+    generation_socket(&root?, ws["generation"].as_str()?, id.is_some())
 }
 
 /// The Orbit socket of `terminal-N` beside the generation's control socket
@@ -2560,12 +2555,25 @@ fn orbit_socket(eon: &Path, terminal: &str) -> String {
     eon.with_file_name(name).to_string_lossy().into_owned()
 }
 
-fn generation_socket(window: &Path, generation: &str) -> Option<PathBuf> {
+fn generation_socket(window: &Path, generation: &str, independent: bool) -> Option<PathBuf> {
     let digest = generation.strip_prefix("g1-")?;
     if !is_lower_hex(digest, 32) {
         return None;
     }
-    let socket = window.join("generations").join(generation).join("eon.sock");
+    let parent = if independent {
+        let missing = |name| {
+            fs::symlink_metadata(window.join(name))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        };
+        match (missing("g"), missing("generations")) {
+            (false, true) => "g",
+            (true, false) => "generations",
+            _ => return None,
+        }
+    } else {
+        "generations"
+    };
+    let socket = real_dirs(window, &[parent, generation])?.join("eon.sock");
     fs::symlink_metadata(&socket)
         .ok()?
         .file_type()
@@ -2589,7 +2597,7 @@ fn lifecycle_presenter(process: &Process, window: &Path) -> bool {
         .and_then(Path::file_name)
         .and_then(|id| id.to_str());
     expected
-        .and_then(|generation| generation_socket(window, generation))
+        .and_then(|generation| generation_socket(window, generation, true))
         .as_deref()
         == Some(socket)
 }
@@ -4516,10 +4524,10 @@ mod tests {
         let socket = generation_dir.join("eon.sock");
         let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         assert_eq!(
-            generation_socket(&window, generation).as_deref(),
+            generation_socket(&window, generation, true).as_deref(),
             Some(socket.as_path())
         );
-        assert!(generation_socket(&window, "../wrong").is_none());
+        assert!(generation_socket(&window, "../wrong", true).is_none());
 
         let presenter = |socket: &Path| Process {
             pid: 2,
@@ -4538,6 +4546,16 @@ mod tests {
             &presenter(&window.join("eon.sock")),
             &window
         ));
+        fs::create_dir(window.join("g")).unwrap();
+        assert!(generation_socket(&window, generation, true).is_none());
+        fs::remove_dir(window.join("g")).unwrap();
+        fs::rename(window.join("generations"), window.join("g")).unwrap();
+        let short = window.join("g").join(generation).join("eon.sock");
+        assert_eq!(
+            generation_socket(&window, generation, true),
+            Some(short.clone())
+        );
+        assert!(lifecycle_presenter(&presenter(&short), &window));
         fs::remove_dir_all(root).unwrap();
     }
 

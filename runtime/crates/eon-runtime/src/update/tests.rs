@@ -170,7 +170,7 @@ fn an_update_socket_path_at_the_limit_binds() {
 #[test]
 fn absent_endpoint_refuses_with_manual_move() {
     let runtime = TempDir::private();
-    let refusal = endpoint(&runtime).unwrap_err();
+    let refusal = endpoint(&runtime, &runtime).unwrap_err();
     assert_eq!(refusal, Refusal::Absent);
     let text = refusal.to_string();
     assert!(text.contains("cannot be updated in place"), "{text}");
@@ -184,7 +184,7 @@ fn client_refuses_unsafe_directories_and_endpoint_objects() {
     // A good endpoint passes and reports the socket's identity.
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    let (found, identity) = endpoint(&runtime).unwrap();
+    let (found, identity) = endpoint(&runtime, &runtime).unwrap();
     assert_eq!(found, path);
     assert_eq!(
         identity,
@@ -192,11 +192,17 @@ fn client_refuses_unsafe_directories_and_endpoint_objects() {
     );
     // Another mode on the socket.
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(matches!(endpoint(&runtime), Err(Refusal::Unsafe(_))));
+    assert!(matches!(
+        endpoint(&runtime, &runtime),
+        Err(Refusal::Unsafe(_))
+    ));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     // A directory others can enter.
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(matches!(endpoint(&runtime), Err(Refusal::Unsafe(_))));
+    assert!(matches!(
+        endpoint(&runtime, &runtime),
+        Err(Refusal::Unsafe(_))
+    ));
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
     drop(listener);
     // A symlink to a good socket, and a regular file.
@@ -206,10 +212,16 @@ fn client_refuses_unsafe_directories_and_endpoint_objects() {
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
     fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
-    assert!(matches!(endpoint(&runtime), Err(Refusal::Unsafe(_))));
+    assert!(matches!(
+        endpoint(&runtime, &runtime),
+        Err(Refusal::Unsafe(_))
+    ));
     fs::remove_file(&path).unwrap();
     fs::write(&path, b"not a socket").unwrap();
-    assert!(matches!(endpoint(&runtime), Err(Refusal::Unsafe(_))));
+    assert!(matches!(
+        endpoint(&runtime, &runtime),
+        Err(Refusal::Unsafe(_))
+    ));
     drop(real);
 }
 
@@ -225,7 +237,7 @@ fn an_endpoint_past_the_socket_path_limit_is_not_absent() {
     let listener = std::os::unix::net::UnixListener::bind(&short).unwrap();
     fs::set_permissions(&short, fs::Permissions::from_mode(0o600)).unwrap();
     fs::rename(&short, deep.join(SOCKET)).unwrap();
-    assert_eq!(endpoint(&deep).unwrap_err(), Refusal::PathTooLong);
+    assert_eq!(endpoint(&deep, &deep).unwrap_err(), Refusal::PathTooLong);
     drop(listener);
 }
 
@@ -539,11 +551,20 @@ struct Fixture {
 
 impl Fixture {
     fn new(answer: impl FnOnce(UnixStream, &Path) + Send + 'static) -> Self {
+        Self::with_layout(None, answer)
+    }
+
+    fn with_layout(
+        layout: Option<&str>,
+        answer: impl FnOnce(UnixStream, &Path) + Send + 'static,
+    ) -> Self {
         let root = TempDir::private();
-        let lifetime = root.join("generations").join(LIFETIME);
-        fs::create_dir_all(&lifetime).unwrap();
-        fs::set_permissions(root.join("generations"), fs::Permissions::from_mode(0o700)).unwrap();
-        fs::set_permissions(&lifetime, fs::Permissions::from_mode(0o700)).unwrap();
+        let lifetime = match layout {
+            Some(parent) => root.join("w/abcdef01").join(parent),
+            None => root.join("generations"),
+        }
+        .join(LIFETIME);
+        crate::supervisor::prepare_runtime(&lifetime).unwrap();
         // A window's eon.sock the client must never touch.
         let control = UnixListener::bind(lifetime.join("eon.sock")).unwrap();
         control.set_nonblocking(true).unwrap();
@@ -577,7 +598,8 @@ impl Fixture {
     ) -> Result<Inspected, Refusal> {
         let result = {
             let _hooks = ClientHooks::arm(points, release);
-            inspect(&self.lifetime, Instant::now() + LONG)
+            let base = self._root.join("drift");
+            inspect(&base, &self.lifetime, Instant::now() + LONG)
         };
         self.server.take().unwrap().join().unwrap();
         // Zero eon.sock connections: inspecting never speaks EONW.
@@ -606,9 +628,61 @@ fn answering(edit: fn(&mut Inspected, &Path)) -> impl FnOnce(UnixStream, &Path) 
 
 #[test]
 fn the_client_inspects_a_window_of_another_eonw() {
-    let inspected = Fixture::new(answering(|_, _| {})).inspect().unwrap();
-    assert_eq!(inspected.eonw, 46);
-    assert_eq!(inspected.lifetime, LIFETIME);
+    for layout in [None, Some("generations"), Some("g")] {
+        let inspected = Fixture::with_layout(layout, answering(|_, _| {}))
+            .inspect()
+            .unwrap();
+        assert_eq!(inspected.eonw, 46);
+        assert_eq!(inspected.lifetime, LIFETIME);
+    }
+}
+
+#[test]
+fn update_client_refuses_unsafe_independent_layout_before_connecting() {
+    for (parent, alternate) in [("g", "generations"), ("generations", "g")] {
+        let base = TempDir::private();
+        let window = base.join("w/abcdef01");
+        let lifetime = window.join(parent).join(LIFETIME);
+        let sibling = window
+            .join(parent)
+            .join("g1-22222222222222222222222222222222");
+        crate::supervisor::prepare_runtime(&lifetime).unwrap();
+        crate::supervisor::prepare_runtime(&sibling).unwrap();
+        let address = lifetime.join(SOCKET);
+        let listener = UnixListener::bind(&address).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        fs::set_permissions(address, fs::Permissions::from_mode(0o600)).unwrap();
+        let refuses = || {
+            assert!(matches!(
+                inspect(&base, &lifetime, Instant::now() + LONG),
+                Err(Refusal::Unsafe(_))
+            ));
+            assert!(matches!(
+                endpoint(&base.join("drift"), &lifetime),
+                Err(Refusal::Unsafe(_))
+            ));
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        };
+        let alternate = window.join(alternate);
+        crate::supervisor::prepare_runtime(&alternate).unwrap();
+        refuses();
+        fs::remove_dir(alternate).unwrap();
+        for dir in [
+            base.join(""),
+            base.join("w"),
+            window.clone(),
+            window.join(parent),
+            lifetime.clone(),
+            sibling,
+        ] {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            refuses();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
 }
 
 #[test]

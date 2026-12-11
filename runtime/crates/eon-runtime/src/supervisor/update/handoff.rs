@@ -7,18 +7,18 @@ use crate::{
     checkpoint::{Header, update::Scope},
     control::{ControlListener, PrivateListener},
     diagnostics::DiagnosticLog,
-    generation::{Identity, NamespaceLock, current_generation, generation_directory},
+    generation::{Identity, Namespace, NamespaceLock, current_generation},
     platform,
     private_file::{Kind as Object, owned},
     sessions::{AttachName, RunningSession, validate_carried_lease},
     supervisor::{
         GenerationCleanup, LaunchMode, LaunchOptions, LifecycleLock, SESSION_CLEANUP_TIMEOUT,
         SupervisorState, WindowSettings, base_runtime_directory, configuration_directory,
-        effective_uid, request_id, runtime_directory, service, supervisor_lock_path,
-        validate_private_directory,
+        effective_uid, request_id, service, supervisor_lock_path, validate_private_directory,
+        window_runtime_directory,
     },
     update::{self, Reply, UpdateListener, refusal},
-    windows::{WINDOW_RUNTIME, runtime_window},
+    windows::WINDOW_RUNTIME,
 };
 use eon_workspace_protocol::update::{
     Carry, Code, HEADER_BYTES, Kind, Operation, Outcome, Preflight, Refused, TargetCheck, Updated,
@@ -501,7 +501,7 @@ pub(super) fn begin(
     listener: &UpdateListener,
     state: &SupervisorState,
     inputs: &Inputs,
-    root: &Path,
+    window: Namespace<'_>,
     facts: &LaunchFacts,
     request: Preflight,
     origin: Option<String>,
@@ -509,19 +509,31 @@ pub(super) fn begin(
     reply: &Reply,
 ) -> Refused {
     let id = request.request;
-    let namespace = match NamespaceLock::try_acquire(root) {
+    let root = window.root;
+    let namespace = match NamespaceLock::try_acquire(window) {
         Ok(Some(lock)) => lock,
         Ok(None) => return refusal(id, Code::Busy, "the namespace launch lock is busy".into()),
         Err(error) => return refusal(id, Code::Internal, error),
     };
     let err = (|| -> io::Result<()> {
-        let runtime = generation_directory(root, &request.lifetime);
+        let runtime = owner
+            .control
+            .path()
+            .parent()
+            .ok_or_else(|| invalid("Update control listener has no lifetime directory"))?;
+        let validate_layout = |lifetime: &str| {
+            if window.lifetime(lifetime).map_err(invalid)? != runtime {
+                return Err(invalid("Update lifetime path changed before replacement"));
+            }
+            Ok(())
+        };
+        validate_layout(&request.lifetime)?;
         if owner.inherited_attached {
             return Err(invalid(
                 "the retained presentation must be retired before another update",
             ));
         }
-        let identity = Identity::read(&runtime)
+        let identity = Identity::read(runtime)
             .map_err(invalid)?
             .ok_or_else(|| invalid("the window has no committed identity"))?;
         if !identity.matches(&check.lifetime, &check.created_build, &check.active_build) {
@@ -630,15 +642,16 @@ pub(super) fn begin(
         }
         command
             .arg(RESUME_UPDATE)
-            .arg(carry.lifetime)
+            .arg(&carry.lifetime)
             .arg(file.as_raw_fd().to_string());
-        if runtime_window(root).is_some() || root != base_runtime_directory("eon") {
+        if root != window.base {
             command.env(WINDOW_RUNTIME, root);
         }
+        validate_layout(&carry.lifetime)?;
         let result = platform::exec_inheriting(&command, &descriptors);
         #[cfg(test)]
         if update::fault("exec-return") {
-            tests::verify_rollback_inheritance(root, &descriptors)?;
+            tests::verify_rollback_inheritance(window.base, &descriptors)?;
         }
         result
     })()
@@ -671,14 +684,17 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         .and_then(|value| value.parse::<RawFd>().ok())
         .filter(|&fd| fd >= 3)
         .ok_or_else(|| invalid("invalid private resume descriptor"))?;
-    let root = runtime_directory("eon");
+    let base = base_runtime_directory("eon");
+    let root = window_runtime_directory(&base);
     if !root.is_absolute() {
         return Err(invalid("resume namespace must be absolute"));
     }
-    let runtime = generation_directory(&root, generation);
-    for directory in [&root, &root.join("generations"), &runtime] {
-        validate_private_directory(directory).map_err(invalid)?;
-    }
+    let window = Namespace {
+        base: &base,
+        root: &root,
+    };
+    let runtime = window.lifetime(generation).map_err(invalid)?;
+    validate_private_directory(&runtime).map_err(invalid)?;
     let envelope = Envelope::read(&read_file(handoff, &runtime)?, handoff)?;
     let Envelope {
         carry,
@@ -731,7 +747,6 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         None,
     )
     .map_err(invalid)?;
-    let base = base_runtime_directory("eon");
     let registry =
         crate::session_registry::Registry::new().map_err(|error| invalid(error.to_string()))?;
     let now = Instant::now();
@@ -753,6 +768,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         settings: &settings,
         root: &root,
         generation,
+        runtime: &runtime,
         base: &base,
         registry: Some(registry),
         log: None,
@@ -806,7 +822,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
 
     let lifecycle = LifecycleLock::from(File::from(lifecycle.take()?));
     let namespace =
-        NamespaceLock::inherited(&root, LifecycleLock::from(File::from(namespace.take()?)));
+        NamespaceLock::inherited(window, LifecycleLock::from(File::from(namespace.take()?)));
     let mut control = ControlListener::from_private(control.take(&control_path)?);
     let mut update = UpdateListener(update.take(&update_path)?);
     let reply = Reply::inherited(reply.take()?.into());
@@ -859,7 +875,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
             })
             .transpose()?;
         #[cfg(test)]
-        tests::verify_child_inheritance(&root, venus.as_ref())?;
+        tests::verify_child_inheritance(&base, venus.as_ref())?;
         let next = Identity {
             active_build: build.clone(),
             active_launcher: crate::generation::installed_launcher(inputs),
@@ -925,6 +941,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         inputs,
         &settings.config,
         &lifecycle,
+        &base,
         &runtime,
         generation,
         LaunchMode::Workspace,

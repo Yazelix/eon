@@ -1,7 +1,7 @@
 use super::{
     diagnostics::DiagnosticLog,
     generation::{
-        RUNNING_PROBE_TIMEOUT, SupervisorInventory, generation_directory, live_supervisors,
+        Namespace, RUNNING_PROBE_TIMEOUT, SHORT_PARENT, SupervisorInventory, live_supervisors,
         private_directory_exists,
     },
     supervisor::supervisor_lock_path,
@@ -12,6 +12,7 @@ use eon_workspace_protocol::v51::{
 };
 use std::{
     fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -76,15 +77,22 @@ pub(super) fn supervisor_held(path: &Path) -> Result<bool, String> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Fingerprint {
-    directories: Vec<(PathBuf, Option<SystemTime>)>,
+    directories: Vec<DirectoryStamp>,
     locks: Vec<(PathBuf, Option<bool>)>,
     limited: bool,
 }
 
+type DirectoryStamp = (PathBuf, Option<(u32, u32, SystemTime)>);
+
 impl Fingerprint {
-    pub(super) fn read(base: &Path, peers: &[(PathBuf, String)]) -> Result<Self, String> {
+    pub(super) fn read(
+        base: &Path,
+        peers: &[(PathBuf, String, PathBuf)],
+        rejected: &[PathBuf],
+        previous: Option<&Self>,
+    ) -> Result<Self, String> {
         let (_, mut fingerprint) = Self::read_roots(base, None)?;
-        fingerprint.read_peers(peers)?;
+        fingerprint.read_peers(base, peers, rejected, previous)?;
         Ok(fingerprint)
     }
 
@@ -95,6 +103,7 @@ impl Fingerprint {
         let (roots, limited) = window_roots(base, log)?;
         let directories = std::iter::once(base.join("w"))
             .chain(roots.iter().map(|root| root.join("generations")))
+            .chain(roots.iter().skip(1).map(|root| root.join(SHORT_PARENT)))
             .map(Self::directory_stamp)
             .collect::<Result<_, _>>()?;
         let fingerprint = Self {
@@ -105,12 +114,27 @@ impl Fingerprint {
         Ok((roots, fingerprint))
     }
 
-    pub(super) fn read_peers(&mut self, peers: &[(PathBuf, String)]) -> Result<(), String> {
-        self.directories.reserve(peers.len());
-        self.locks.reserve(peers.len());
-        for (root, generation) in peers {
-            let directory = generation_directory(root, generation);
-            self.directories.push(Self::directory_stamp(directory)?);
+    pub(super) fn read_peers(
+        &mut self,
+        base: &Path,
+        peers: &[(PathBuf, String, PathBuf)],
+        rejected: &[PathBuf],
+        previous: Option<&Self>,
+    ) -> Result<(), String> {
+        for path in peers.iter().map(|(_, _, path)| path).chain(rejected) {
+            self.directories.push(Self::directory_stamp(path.clone())?);
+        }
+        if previous.is_some_and(|previous| {
+            previous.directories != self.directories
+                || (!peers.is_empty() && previous.locks.is_empty())
+        }) {
+            return Ok(());
+        }
+        for (root, generation, directory) in peers {
+            let namespace = Namespace { base, root };
+            if namespace.window().is_some() && !namespace.admits_lifetime(directory) {
+                continue;
+            }
             let lock = supervisor_lock_path(root, generation);
             let held = supervisor_held(&lock).ok();
             self.locks.push((lock, held));
@@ -118,12 +142,16 @@ impl Fingerprint {
         Ok(())
     }
 
-    fn directory_stamp(path: PathBuf) -> Result<(PathBuf, Option<SystemTime>), String> {
-        let modified = match fs::symlink_metadata(&path) {
-            Ok(metadata) => Some(metadata.modified().map_err(|error| error.to_string())?),
+    fn directory_stamp(path: PathBuf) -> Result<DirectoryStamp, String> {
+        let stamp = match fs::symlink_metadata(&path) {
+            Ok(metadata) => Some((
+                metadata.mode(),
+                metadata.uid(),
+                metadata.modified().map_err(|error| error.to_string())?,
+            )),
             Err(_) => None,
         };
-        Ok((path, modified))
+        Ok((path, stamp))
     }
 }
 
@@ -217,7 +245,7 @@ pub(super) struct Running {
 impl Running {
     pub(super) fn start(
         base: PathBuf,
-        root: &Path,
+        runtime: &Path,
         generation: &str,
         log: Arc<DiagnosticLog>,
     ) -> Result<Self, String> {
@@ -230,12 +258,16 @@ impl Running {
         }
         let cache = Arc::new(Mutex::new(Cache {
             inventory: None,
-            fingerprint: Fingerprint::read(&base, &[]).ok(),
+            fingerprint: Fingerprint::read(&base, &[], &[], None).ok(),
         }));
         let (sender, receiver) = mpsc::sync_channel(1);
         let result = Arc::clone(&cache);
         let scan_base = base.clone();
-        let scan_root = root.to_path_buf();
+        let scan_root = runtime
+            .parent()
+            .and_then(Path::parent)
+            .expect("generation runtime has a root")
+            .to_path_buf();
         let scan_generation = generation.to_owned();
         let scan_log = Arc::clone(&log);
         thread::Builder::new()
@@ -253,7 +285,7 @@ impl Running {
             .map_err(|error| format!("cannot start running Eon window worker: {error}"))?;
         let running = Self {
             base,
-            runtime: generation_directory(root, generation),
+            runtime: runtime.to_path_buf(),
             next: Instant::now() + REFRESH,
             last_tick: Instant::now(),
             published: None,
@@ -292,6 +324,11 @@ impl Running {
                 .inventory
                 .as_ref()
                 .map_or(&[][..], |inventory| inventory.observed.as_slice()),
+            cache
+                .inventory
+                .as_ref()
+                .map_or(&[][..], |inventory| inventory.rejected_paths.as_slice()),
+            cache.fingerprint.as_ref(),
         ) {
             Ok(fingerprint) => {
                 if fingerprint.limited {
@@ -375,9 +412,10 @@ pub(super) mod tests {
     }
 
     use super::*;
-    use crate::supervisor::lock_supervisor_lifecycle;
+    use crate::generation::generation_directory;
+    use crate::supervisor::{lock_supervisor_lifecycle, prepare_runtime};
     use crate::test_support::TempDir;
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 
     /// A peer that ends while a scan checks its lock, alone or beside a live
     /// peer, is rescanned at the next gate and then left out (EON-C23).
@@ -390,23 +428,26 @@ pub(super) mod tests {
             let mut locks: Vec<_> = (0..peers)
                 .map(|index| {
                     let root = base.join(format!("w/{index:08x}"));
-                    fs::DirBuilder::new()
-                        .recursive(true)
-                        .mode(0o700)
-                        .create(generation_directory(&root, id))
-                        .unwrap();
+                    let runtime = root
+                        .join(if index == 0 { "g" } else { "generations" })
+                        .join(id);
+                    prepare_runtime(&runtime).unwrap();
                     let lock = supervisor_lock_path(&root, id);
-                    (Some(lock_supervisor_lifecycle(&lock).unwrap()), lock, root)
+                    (
+                        Some(lock_supervisor_lifecycle(&lock).unwrap()),
+                        lock,
+                        runtime,
+                    )
                 })
                 .collect();
-            let (mut held, ending, root) = locks.pop().unwrap();
+            let (mut held, ending, runtime) = locks.pop().unwrap();
             FOUND_HELD.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move |lock: &Path| {
                     if lock == ending
                         && let Some(held) = held.take()
                     {
                         held.unlock().unwrap();
-                        fs::remove_dir(generation_directory(&root, id)).unwrap();
+                        fs::remove_dir(&runtime).unwrap();
                     }
                 }))
             });
@@ -417,7 +458,8 @@ pub(super) mod tests {
             FOUND_HELD.with(|hook| hook.borrow_mut().take());
             assert_eq!(raced.entries.len(), peers);
             // `Running::tick` rescans when the cached fingerprint differs.
-            let now = Fingerprint::read(&base, &raced.observed).unwrap();
+            let now =
+                Fingerprint::read(&base, &raced.observed, &raced.rejected_paths, None).unwrap();
             assert_ne!(fingerprint, now, "{peers}: no rescan after a peer ended");
             assert_eq!(scan().0.entries.len(), peers - 1);
         }
@@ -541,10 +583,14 @@ pub(super) mod tests {
                 (
                     base.join("w").join(entry.window.as_ref().unwrap()),
                     entry.generation.clone(),
+                    generation_directory(
+                        &base.join("w").join(entry.window.as_ref().unwrap()),
+                        &entry.generation,
+                    ),
                 )
             })
             .collect();
-        let fingerprint = Fingerprint::read(&base, &observed).unwrap();
+        let fingerprint = Fingerprint::read(&base, &observed, &[], None).unwrap();
         let (sender, receiver) = mpsc::sync_channel(1);
         let now = Instant::now();
         let mut running = Running {
@@ -556,7 +602,11 @@ pub(super) mod tests {
             sender,
             scans: Arc::default(),
             cache: Arc::new(Mutex::new(Cache {
-                inventory: Some(SupervisorInventory { entries, observed }),
+                inventory: Some(SupervisorInventory {
+                    entries,
+                    observed,
+                    rejected_paths: Vec::new(),
+                }),
                 fingerprint: Some(fingerprint),
             })),
             log,
@@ -657,7 +707,7 @@ pub(super) mod tests {
         let (raced, fingerprint) = scan();
         assert!(raced.entries.is_empty());
         assert!(raced.observed.is_empty());
-        let now = Fingerprint::read(&base, &raced.observed).unwrap();
+        let now = Fingerprint::read(&base, &raced.observed, &raced.rejected_paths, None).unwrap();
         assert_ne!(fingerprint, now, "no rescan after a peer started");
         assert!(matches!(&scan().0.entries[..], [peer] if peer.generation == id));
     }
@@ -665,46 +715,55 @@ pub(super) mod tests {
     #[test]
     fn fingerprint_changes_on_window_start_end_terminal_churn_and_released_lock_only() {
         let base = TempDir::private();
-        let before = Fingerprint::read(&base, &[]).unwrap();
+        let before = Fingerprint::read(&base, &[], &[], None).unwrap();
         let root = base.join("w/1234abcd");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(root.join("generations"))
-            .unwrap();
-        let started = Fingerprint::read(&base, &[]).unwrap();
+        prepare_runtime(&root.join("generations")).unwrap();
+        let started = Fingerprint::read(&base, &[], &[], None).unwrap();
         assert_ne!(before, started);
         let generation = "g1-11111111111111111111111111111111";
         let directory = generation_directory(&root, generation);
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&directory)
-            .unwrap();
+        prepare_runtime(&directory).unwrap();
         let lock = lock_supervisor_lifecycle(&supervisor_lock_path(&root, generation)).unwrap();
-        let peers = [(root.clone(), generation.to_owned())];
-        let held = Fingerprint::read(&base, &peers).unwrap();
-        assert_eq!(held, Fingerprint::read(&base, &peers).unwrap());
+        let peers = [(root.clone(), generation.to_owned(), directory.clone())];
+        let read = || Fingerprint::read(&base, &peers, &[], None).unwrap();
+        let stamp = |second| {
+            fs::File::open(&directory)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(second))
+                .unwrap();
+        };
+        let held = read();
+        assert_eq!(held, read());
         fs::write(directory.join("terminal-1.sock"), b"one").unwrap();
-        fs::File::open(&directory)
-            .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
-            .unwrap();
-        let churn = Fingerprint::read(&base, &peers).unwrap();
+        stamp(1);
+        let churn = read();
         assert_ne!(held, churn);
         fs::write(directory.join("terminal-1.sock"), b"two").unwrap();
-        assert_eq!(churn, Fingerprint::read(&base, &peers).unwrap());
+        assert_eq!(churn, read());
         fs::remove_file(directory.join("terminal-1.sock")).unwrap();
-        fs::File::open(&directory)
-            .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(2))
-            .unwrap();
-        let ended_terminal = Fingerprint::read(&base, &peers).unwrap();
+        stamp(2);
+        let ended_terminal = read();
         assert_ne!(churn, ended_terminal);
         lock.unlock().unwrap();
-        let released = Fingerprint::read(&base, &peers).unwrap();
+        let released = read();
         assert_ne!(ended_terminal, released);
-        assert_eq!(released, Fingerprint::read(&base, &peers).unwrap());
+        assert_eq!(released, read());
+        let reject = || {
+            let scan = Fingerprint::read(&base, &peers, &[], Some(&released)).unwrap();
+            assert_ne!(released.directories, scan.directories);
+            assert!(scan.locks.is_empty());
+        };
+        let alternate = root.join("g");
+        for target in [&root, &directory] {
+            fs::set_permissions(target, PermissionsExt::from_mode(0o1700)).unwrap();
+            reject();
+            fs::set_permissions(target, PermissionsExt::from_mode(0o700)).unwrap();
+        }
+        symlink(&directory, &alternate).unwrap();
+        reject();
+        fs::remove_file(alternate).unwrap();
+        assert_eq!(released, read());
         fs::remove_dir(&directory).unwrap();
-        assert_ne!(released, Fingerprint::read(&base, &peers).unwrap());
+        assert_ne!(released, read());
     }
 }

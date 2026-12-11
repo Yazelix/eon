@@ -56,7 +56,7 @@ fn identity_record_build_validation_uses_active_identity() {
 fn namespace_launch_recovers_only_its_active_build_and_refuses_ambiguity() {
     let (root, runtime) = runtime();
     write_identity(&runtime, &fixture(None));
-    let lock = NamespaceLock::acquire(&root).unwrap();
+    let lock = NamespaceLock::acquire(Namespace::standalone(&root)).unwrap();
     assert_eq!(lock.select(A).unwrap().as_deref(), Some(G));
     assert_eq!(lock.select(C).unwrap(), None);
     // Equal roles from the existing build-derived baseline remain valid.
@@ -87,7 +87,7 @@ fn namespace_launch_allocation_is_independent_and_exclusive() {
     prepare_runtime(&root).unwrap();
     let inputs = crate::fixtures::inputs();
     let build = current_generation(&inputs).unwrap();
-    let lock = NamespaceLock::acquire(&root).unwrap();
+    let lock = NamespaceLock::acquire(Namespace::standalone(&root)).unwrap();
     let first = lock.allocate(&inputs).unwrap();
     let second = lock.allocate(&inputs).unwrap();
     assert!(valid_generation(&first));
@@ -113,17 +113,64 @@ fn namespace_overflow_sweeps_host_free_entries_before_launch_selection() {
     for index in 0..=MAX_GENERATIONS {
         prepare_runtime(&generation_directory(&root, &format!("g1-{index:032x}"))).unwrap();
     }
-    assert_eq!(generation_inventory(&root).unwrap().count, 257);
-    assert!(generation_candidates(&root).is_err());
+    let namespace = Namespace::standalone(&root);
+    let count = || generation_inventory(namespace).unwrap().count;
+    assert_eq!(count(), 257);
+    assert!(generation_candidates(namespace).is_err());
     assert_eq!(
         fs::read_dir(root.join("generations")).unwrap().count(),
         257,
         "read-only discovery must not sweep"
     );
-    let lock = NamespaceLock::acquire(&root).unwrap();
+    let lock = NamespaceLock::acquire(namespace).unwrap();
     assert_eq!(lock.select(A).unwrap(), None);
-    assert_eq!(generation_inventory(&root).unwrap().count, 0);
+    assert_eq!(count(), 0);
     drop(lock);
+}
+
+#[test]
+fn independent_overflow_checks_past_retention_before_sweeping() {
+    let base = TempDir::private();
+    let root = base.join("w/abcdef01");
+    let namespace = Namespace {
+        base: &base,
+        root: &root,
+    };
+    let parent = root.join("g");
+    let vanished = parent.join("gone");
+    prepare_runtime(&vanished).unwrap();
+    let entries = fs::read_dir(&parent).unwrap().collect::<Vec<_>>();
+    fs::remove_dir(vanished).unwrap();
+    let after_removal = count_generations(parent.clone(), entries.into_iter(), true, None, |_| {
+        panic!("a vanished entry was rejected")
+    })
+    .unwrap();
+    assert_eq!(after_removal.count, 0);
+    let lifetime = |index| format!("g1-{index:032x}");
+    for index in 0..MAX_GENERATIONS + 2 {
+        prepare_runtime(&parent.join(lifetime(index))).unwrap();
+    }
+    let unsafe_directory = parent.join(lifetime(MAX_GENERATIONS + 1));
+    fs::set_permissions(&unsafe_directory, PermissionsExt::from_mode(0o755)).unwrap();
+    let mut entries: Vec<_> = fs::read_dir(&parent).unwrap().map(Result::unwrap).collect();
+    entries.sort_by_key(fs::DirEntry::file_name);
+    assert_eq!(entries.last().unwrap().path(), unsafe_directory);
+    assert!(
+        count_generations(
+            parent.clone(),
+            entries.into_iter().map(Ok),
+            true,
+            None,
+            |_| {}
+        )
+        .is_err()
+    );
+    let lock = NamespaceLock::acquire(namespace).unwrap();
+    assert!(lock.inventory().is_err());
+    assert!(parent.join(lifetime(0)).is_dir());
+    assert!(!supervisor_lock_path(&root, &lifetime(0)).exists());
+    fs::set_permissions(unsafe_directory, PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(lock.inventory().unwrap().len(), 1);
 }
 
 #[test]
@@ -143,7 +190,7 @@ fn namespace_overflow_retains_held_lifetimes_and_host_residue() {
             );
         }
     }
-    let lock = NamespaceLock::acquire(&root).unwrap();
+    let lock = NamespaceLock::acquire(Namespace::standalone(&root)).unwrap();
     let error = lock.select(A).unwrap_err();
     for text in [
         "257",
@@ -154,7 +201,12 @@ fn namespace_overflow_retains_held_lifetimes_and_host_residue() {
         assert!(error.contains(text), "{error}");
     }
     assert!(error.contains(&root.join("generations").display().to_string()));
-    assert_eq!(generation_inventory(&root).unwrap().count, 257);
+    assert_eq!(
+        generation_inventory(Namespace::standalone(&root))
+            .unwrap()
+            .count,
+        257
+    );
     drop(held);
     drop(lock);
 }
@@ -193,12 +245,12 @@ fn active_publication_and_launch_serialize_in_both_orders_without_merging_lifeti
                 (lifetime, true)
             }
         };
-        let first = NamespaceLock::acquire(&root).unwrap();
+        let first = NamespaceLock::acquire(Namespace::standalone(&root)).unwrap();
         let (started, ready) = std::sync::mpsc::channel();
         let (first_result, second_result) = std::thread::scope(|scope| {
             let second = scope.spawn(|| {
                 started.send(()).unwrap();
-                let lock = NamespaceLock::acquire(&root).unwrap();
+                let lock = NamespaceLock::acquire(Namespace::standalone(&root)).unwrap();
                 operate(lock, !publish_first)
             });
             ready.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -223,7 +275,7 @@ fn active_publication_and_launch_serialize_in_both_orders_without_merging_lifeti
                 A.into()
             }
         );
-        let active = generation_candidates(&root)
+        let active = generation_candidates(Namespace::standalone(&root))
             .unwrap()
             .into_iter()
             .filter(|(_, runtime)| Identity::read(runtime).unwrap().unwrap().active_build == build)
@@ -236,7 +288,7 @@ fn active_publication_and_launch_serialize_in_both_orders_without_merging_lifeti
 fn active_publication_refuses_lifetime_creation_and_stale_record_changes() {
     let (root, runtime) = runtime();
     write_identity(&runtime, &fixture(None));
-    let namespace = NamespaceLock::acquire(&root).unwrap();
+    let namespace = NamespaceLock::acquire(Namespace::standalone(&root)).unwrap();
     let lifecycle =
         crate::supervisor::lock_supervisor_lifecycle(&supervisor_lock_path(&root, G)).unwrap();
     let expected = Identity::read(&runtime).unwrap().unwrap();

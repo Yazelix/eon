@@ -1743,6 +1743,8 @@ Set `EON_CONFIG_HOME` to select another configuration root and `EON_RUNTIME_DIR`
 to select another runtime root; the layout under it is INTERNAL. Relative
 `EON_CONFIG_HOME` values resolve once against the launch directory. Eon
 otherwise uses the standard XDG locations and private per-user fallbacks.
+If `eon window new` refuses because the socket path is too long, choose a
+shorter `EON_RUNTIME_DIR`.
 
 ## Editor
 

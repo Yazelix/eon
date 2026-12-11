@@ -7,6 +7,7 @@ use crate::{
     control::{ControlResponse, EndpointFailureKind::*, missing_endpoint, send_action_from_until},
     diagnostics,
     sessions::terminal_session,
+    supervisor::window_runtime_directory,
     windows::{Window, default_namespace_id, missing_default, select_routed_window},
 };
 use eon_workspace_protocol::v51::{Action, Response, Runtime, WorkspaceAction};
@@ -90,8 +91,13 @@ fn corrupt(detail: impl Into<String>) -> EndpointFailure {
     EndpointFailure::new(Corrupt, detail)
 }
 
-fn preferred_id(root: &Path, current: &str, live: &[String], fallback: &str) -> String {
-    preferred_window_generation(root, current, live)
+fn preferred_id(
+    namespace: Namespace<'_>,
+    current: &str,
+    live: &[String],
+    fallback: &str,
+) -> String {
+    preferred_window_generation(namespace, current, live)
         .ok()
         .flatten()
         .unwrap_or(fallback)
@@ -116,16 +122,15 @@ pub(crate) fn verify_runtime_identity(
 
 /// Validates the private generation, committed identity, and EONW endpoint.
 pub(super) fn probe_verified_generation(
-    root: &Path,
+    dir: &Path,
     generation: &str,
     deadline: Option<Instant>,
 ) -> Result<Runtime, EndpointFailure> {
-    let dir = generation_directory(root, generation);
     let socket = dir.join("eon.sock");
-    if !workspace_runtime_exists(root, generation).map_err(corrupt)? {
+    if !private_directory_exists(dir, "generation runtime directory").map_err(corrupt)? {
         return Err(missing_endpoint(&socket));
     }
-    let id = Identity::read(&dir).map_err(corrupt)?;
+    let id = Identity::read(dir).map_err(corrupt)?;
     let r = match deadline {
         Some(limit) => probe_generation_runtime_until(&socket, limit)?,
         None => probe_generation_runtime(&socket)?,
@@ -138,22 +143,19 @@ pub(super) fn probe_verified_generation(
     Ok(r)
 }
 
-fn workspace_runtime_exists(root: &Path, id: &str) -> Result<bool, String> {
-    let dir = generation_directory(root, id);
-    Ok(private_directory_exists(root, "runtime directory")?
-        && private_directory_exists(&root.join("generations"), "generation directory")?
-        && private_directory_exists(&dir, "generation runtime directory")?)
+pub(crate) fn workspace_runtime_exists(namespace: Namespace<'_>, id: &str) -> Result<bool, String> {
+    private_directory_exists(&namespace.lifetime(id)?, "generation runtime directory")
 }
 
 fn scan_namespace(
-    root: &Path,
+    namespace: Namespace<'_>,
     caller: Option<&str>,
     deadline: Option<Instant>,
     policy: Option<ResolutionPolicy>,
 ) -> Result<CallerScan, String> {
     use ResolutionPolicy::*;
     let mut scan = CallerScan::default();
-    for (id, path) in generation_candidates(root)? {
+    for (id, path) in generation_inventory_until(namespace, deadline)?.bounded()? {
         let Some(id) = id.to_str().filter(|id| valid_generation(id)) else {
             let detail = format!("invalid generation directory {}", path.display());
             match policy {
@@ -172,7 +174,7 @@ fn scan_namespace(
         } else {
             deadline
         };
-        let verified = match probe_verified_generation(root, id, limit) {
+        let verified = match probe_verified_generation(&path, id, limit) {
             Ok(_) => true,
             Err(e) if e.kind == Dead => continue,
             Err(e) => {
@@ -200,7 +202,7 @@ fn scan_namespace(
 
 /// A routing hop narrows its namespace to the generation already selected.
 pub(crate) fn routed_generation(
-    root: &Path,
+    namespace: Namespace<'_>,
     selected: Option<&str>,
 ) -> Result<Option<String>, Failure> {
     let Some(routed) = env::var_os(ROUTE_MARKER) else {
@@ -222,7 +224,7 @@ pub(crate) fn routed_generation(
             "cannot retarget generation {generation} to {selected}"
         )));
     }
-    if !workspace_runtime_exists(root, generation).map_err(unavailable)? {
+    if !workspace_runtime_exists(namespace, generation).map_err(unavailable)? {
         return Err(unavailable(format!(
             "generation {generation} is not running; inspect targets with `eon window ls`"
         )));
@@ -235,7 +237,7 @@ pub(crate) fn routed_generation(
 /// (EON-C11, Routing). It returns only when it does not run it: with nothing
 /// to add for a command that cannot route, else with why. With the marker set,
 /// to any value, it never runs it, so one command makes at most one hop.
-fn route(root: &Path, generation: &str, command: &[OsString]) -> Option<String> {
+fn route(namespace: Namespace<'_>, generation: &str, command: &[OsString]) -> Option<String> {
     if command.is_empty() {
         return None;
     }
@@ -247,7 +249,11 @@ fn route(root: &Path, generation: &str, command: &[OsString]) -> Option<String> 
     }
     let recovery = "open a new Eon window with the installed build";
     let why = |detail: String| Some(format!("generation {generation}: {detail}; {recovery}"));
-    let Some(eon) = recorded_launcher(&generation_directory(root, generation)) else {
+    let runtime = match namespace.lifetime(generation) {
+        Ok(runtime) => runtime,
+        Err(error) => return why(error),
+    };
+    let Some(eon) = recorded_launcher(&runtime) else {
         return why("the `eon` that started it is not recorded".into());
     };
     if !eon.is_file() {
@@ -282,46 +288,55 @@ pub(crate) fn resolve_or_route_window_generation(
     let reload = policy == ResolutionPolicy::Reload;
     let unavail = |detail: String| failure("supervisor-unavailable", detail);
     let current = current_generation(inputs).map_err(unavail)?;
-    if target.window.is_none()
-        && caller.is_none()
-        && is_default_namespace(&runtime_directory("eon"))
-    {
+    let base = base_runtime_directory("eon");
+    let inherited = window_runtime_directory(&base);
+    if target.window.is_none() && caller.is_none() && inherited == base {
         target.window = Some(DEFAULT_WINDOW.into());
     }
     // A default-namespace window names its exact generation; an independent
     // window names its namespace, where the window-only rule selects.
     let inventory = InventoryInspection::workspace(target.deadline);
     let (root, exact, shown) = match &target.window {
-        Some(id) => match select_routed_window(inputs, id, inventory)? {
-            (Window::Default(g) | Window::Other(g), shown) => {
-                (base_runtime_directory("eon"), Some(g), shown)
-            }
+        Some(id) => match select_routed_window(inputs, &base, id, inventory)? {
+            (Window::Default(g) | Window::Other(g), shown) => (base.clone(), Some(g), shown),
             (Window::Independent { root, .. }, shown) => (root, None, shown),
         },
         None => {
-            let root = runtime_directory("eon");
-            let shown = runtime_window(&root).unwrap_or_default();
-            (root, None, shown)
+            let shown = Namespace {
+                base: &base,
+                root: &inherited,
+            }
+            .window()
+            .unwrap_or_default()
+            .into();
+            (inherited, None, shown)
         }
     };
-    let exact = routed_generation(&root, exact.as_deref())?.or(exact);
-    let window = runtime_window(&root);
+    let namespace = Namespace {
+        base: &base,
+        root: &root,
+    };
+    let exact = routed_generation(namespace, exact.as_deref())?.or(exact);
+    let window = namespace.window();
     let window_only =
         exact.is_none() && (target.window.is_some() || (caller.is_none() && window.is_some()));
     let label = |id: &str| {
         if shown == DEFAULT_WINDOW && exact.as_deref() == Some(id) {
             return DEFAULT_WINDOW.to_owned();
         }
-        window
-            .clone()
-            .unwrap_or_else(|| default_namespace_id(id, &current))
+        window.map_or_else(|| default_namespace_id(id, &current), str::to_owned)
     };
-    let selected = |generation: String| ResolvedWorkspace {
-        socket: generation_directory(&root, &generation).join("eon.sock"),
-        label: label(&generation),
-        shown: shown.clone(),
-        generation,
-        window: window.clone(),
+    let selected = |generation: String| -> Result<ResolvedWorkspace, Failure> {
+        Ok(ResolvedWorkspace {
+            socket: namespace
+                .lifetime(&generation)
+                .map_err(unavail)?
+                .join("eon.sock"),
+            label: label(&generation),
+            shown: shown.clone(),
+            generation,
+            window: window.map(str::to_owned),
+        })
     };
     let unavailable = |id: &str, detail: String| {
         unavail(format!(
@@ -332,7 +347,7 @@ pub(crate) fn resolve_or_route_window_generation(
     let code = |r, w| if reload { r } else { w };
     let refused = |id: &str, error: EndpointFailure| {
         let routed = (error.kind == Incompatible)
-            .then(|| route(&root, id, &target.command))
+            .then(|| route(namespace, id, &target.command))
             .flatten();
         let who = if reload {
             format!("{shown} (generation {id})")
@@ -354,14 +369,14 @@ pub(crate) fn resolve_or_route_window_generation(
     let limit = Instant::now() + CONTROL_TIMEOUT;
     let deadline = target.deadline.map_or(limit, |d| d.min(limit));
     let generation = if let Some(id) = exact.as_ref() {
-        if !reload && !workspace_runtime_exists(&root, id).map_err(|d| unavailable(id, d))? {
+        if !reload && !workspace_runtime_exists(namespace, id).map_err(|d| unavailable(id, d))? {
             return Err(if env::var_os(ROUTE_MARKER).is_some() {
                 unavailable(
                     id,
                     format!("{ROUTE_MARKER} target generation {id} ended; no action sent"),
                 )
             } else if *id == current {
-                missing_default(inputs, inventory)
+                missing_default(inputs, &base, inventory)
             } else {
                 failure(
                     "unknown-window",
@@ -369,7 +384,8 @@ pub(crate) fn resolve_or_route_window_generation(
                 )
             });
         }
-        probe_verified_generation(&root, id, Some(deadline)).map_err(|e| refused(id, e))?;
+        let runtime = namespace.lifetime(id).map_err(|d| unavailable(id, d))?;
+        probe_verified_generation(&runtime, id, Some(deadline)).map_err(|e| refused(id, e))?;
         id.clone()
     } else {
         let scan_limit = if reload {
@@ -378,14 +394,14 @@ pub(crate) fn resolve_or_route_window_generation(
             Some(deadline)
         };
         let mut scan = scan_namespace(
-            &root,
+            namespace,
             (!window_only).then_some(caller).flatten(),
             scan_limit,
             Some(policy),
         )
         .map_err(unavail)?;
         if window_only {
-            match preferred_window_generation(&root, &current, &scan.live).map_err(unavail)? {
+            match preferred_window_generation(namespace, &current, &scan.live).map_err(unavail)? {
                 Some(id) => {
                     if (!reload || !valid_generation(id))
                         && let Some(i) = scan.failures.iter().position(|(f, _)| f == id)
@@ -395,7 +411,9 @@ pub(crate) fn resolve_or_route_window_generation(
                     }
                     if reload {
                         let limit = Some(Instant::now() + CONTROL_TIMEOUT);
-                        probe_verified_generation(&root, id, limit).map_err(|e| refused(id, e))?;
+                        let runtime = namespace.lifetime(id).map_err(|d| unavailable(id, d))?;
+                        probe_verified_generation(&runtime, id, limit)
+                            .map_err(|e| refused(id, e))?;
                     }
                     id.to_owned()
                 }
@@ -430,9 +448,9 @@ pub(crate) fn resolve_or_route_window_generation(
                     "more than one supervisor validates the caller".into(),
                 )),
                 Owner(owner) => {
-                    let mut resolved = selected(owner);
+                    let mut resolved = selected(owner)?;
                     if window.is_none() {
-                        let pref = preferred_id(&root, &current, &scan.live, "");
+                        let pref = preferred_id(namespace, &current, &scan.live, "");
                         resolved.label = default_namespace_id(&resolved.generation, &pref);
                     }
                     Ok(resolved)
@@ -450,7 +468,7 @@ pub(crate) fn resolve_or_route_window_generation(
             };
         }
     };
-    let resolved = selected(generation);
+    let resolved = selected(generation)?;
     if let Some(caller) = caller
         && !validates_caller(&resolved.socket, caller, deadline)
             .map_err(|error| unavailable(&resolved.generation, error.detail))?
@@ -467,20 +485,17 @@ pub(crate) fn resolve_or_route_window_generation(
 /// Read-only: never routes or mutates, and skips invalid directory names so
 /// damaged entries do not block bulk Stop from finding the caller's window.
 pub(crate) fn caller_generation(
-    root: &Path,
+    namespace: Namespace<'_>,
     current: &str,
     caller: &str,
 ) -> Result<String, String> {
     use CallerOutcome::*;
-    let window = runtime_window(root);
+    let window = namespace.window();
     let deadline = Some(Instant::now() + CONTROL_TIMEOUT);
-    let mut scan = scan_namespace(root, Some(caller), deadline, None)?;
-    let preferred = preferred_id(root, current, &scan.live, current);
-    let label = |id: &str| {
-        window
-            .clone()
-            .unwrap_or_else(|| default_namespace_id(id, &preferred))
-    };
+    let mut scan = scan_namespace(namespace, Some(caller), deadline, None)?;
+    let preferred = preferred_id(namespace, current, &scan.live, current);
+    let label =
+        |id: &str| window.map_or_else(|| default_namespace_id(id, &preferred), str::to_owned);
     match scan.classify_caller(caller) {
         Owner(owner) => Ok(owner),
         Failed { id, error, .. } => Err(format!("Eon window {}: {}", label(&id), error.detail)),

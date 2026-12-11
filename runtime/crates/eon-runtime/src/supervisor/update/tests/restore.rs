@@ -31,6 +31,7 @@ const ANOTHER_GENERATION: &str = "g1-00000000000000000000000000000002";
 /// What the target build knows of one lifetime from its own launch.
 struct Lifetime {
     root: PathBuf,
+    runtime: PathBuf,
     generation: String,
     base: PathBuf,
     inputs: Inputs,
@@ -62,6 +63,7 @@ impl Lifetime {
         let listener = ControlListener::bind(&runtime.join("eon.sock")).unwrap();
         Self {
             root: root.to_owned(),
+            runtime,
             generation: generation.to_owned(),
             base,
             inputs,
@@ -78,6 +80,7 @@ impl Lifetime {
             settings: &self.settings,
             root: &self.root,
             generation: &self.generation,
+            runtime: &self.runtime,
             base: &self.base,
             registry: self.registry.clone(),
             log: Some(&self.log),
@@ -85,7 +88,7 @@ impl Lifetime {
     }
 
     fn runtime(&self) -> PathBuf {
-        generation_directory(&self.root, &self.generation)
+        self.runtime.clone()
     }
 }
 

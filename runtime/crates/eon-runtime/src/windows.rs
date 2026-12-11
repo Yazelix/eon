@@ -2,19 +2,19 @@ use super::{
     cli::{Inputs, calling_terminal},
     control::{Error, Format, failure, report_failure, stdout_intact, write_stdout},
     generation::{
-        Ask, DELEGATION_MARKER, GenerationRecord, InventoryInspection, ROUTE_MARKER,
-        ResolutionPolicy, WorkspaceTarget, attach_generation, caller_generation,
-        current_generation, delegated_elsewhere, delegated_generation, generation_directory,
-        generation_running, preferred_window_generation, private_directory_exists,
-        resolve_or_route_window_generation, resolve_workspace, routed_generation,
-        running_generations, running_generations_until, stop_generation, stop_generations,
-        valid_generation, window_cells, window_generation, window_json,
+        Ask, DELEGATION_MARKER, GenerationRecord, InventoryInspection, Namespace, ROUTE_MARKER,
+        ResolutionPolicy, SHORT_PARENT, WorkspaceTarget, attach_generation, caller_generation,
+        current_generation, delegated_elsewhere, delegated_generation, generation_running,
+        preferred_window_generation, private_directory_exists, resolve_or_route_window_generation,
+        resolve_workspace, routed_generation, running_generations, running_generations_until,
+        stop_generation, stop_generations, valid_generation, window_cells, window_generation,
+        window_json, workspace_runtime_exists,
     },
     platform::socket_path_fits,
     supervisor::{
         LaunchMode, LaunchOptions, SESSION_CLEANUP_TIMEOUT, base_runtime_directory,
-        prepare_runtime, probe_supervisor, request_id, runtime_directory,
-        validate_private_directory,
+        prepare_runtime, probe_supervisor, request_id, validate_private_directory,
+        window_runtime_directory,
     },
     workspace::{
         failure_object, json_line, json_text, object, terminal_text, validate_initial_directory,
@@ -57,8 +57,8 @@ pub(super) fn valid_window_id(id: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn windows_root() -> PathBuf {
-    base_runtime_directory("eon").join("w")
+fn windows_root(base: &Path) -> PathBuf {
+    base.join("w")
 }
 
 /// An entry under `w/` by name, with its private root or why it is not a safe
@@ -66,12 +66,11 @@ fn windows_root() -> PathBuf {
 type WindowDirectory = (String, Result<PathBuf, String>);
 
 /// Each entry under `w/`, sorted by name.
-fn window_entries() -> Result<Vec<WindowDirectory>, String> {
-    let base = base_runtime_directory("eon");
-    if !private_directory_exists(&base, "runtime directory")? {
+fn window_entries(base: &Path) -> Result<Vec<WindowDirectory>, String> {
+    if !private_directory_exists(base, "runtime directory")? {
         return Ok(Vec::new());
     }
-    let parent = windows_root();
+    let parent = windows_root(base);
     if !private_directory_exists(&parent, "window directory")? {
         return Ok(Vec::new());
     }
@@ -98,15 +97,13 @@ fn window_entries() -> Result<Vec<WindowDirectory>, String> {
 }
 
 /// The private directory of independent window `id`, if it exists.
-fn window_root(id: &str) -> Result<Option<PathBuf>, String> {
-    let parent = windows_root();
+fn window_root(base: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    let parent = windows_root(base);
     let root = parent.join(id);
-    Ok(
-        (private_directory_exists(&base_runtime_directory("eon"), "Eon runtime directory")?
-            && private_directory_exists(&parent, "Eon windows directory")?
-            && private_directory_exists(&root, "Eon window")?)
-        .then_some(root),
-    )
+    Ok((private_directory_exists(base, "Eon runtime directory")?
+        && private_directory_exists(&parent, "Eon windows directory")?
+        && private_directory_exists(&root, "Eon window")?)
+    .then_some(root))
 }
 
 /// A window that an EON-C23 window ID selects.
@@ -168,17 +165,18 @@ pub(super) fn default_namespace_id(generation: &str, preferred: &str) -> String 
 /// dead generations left is removed on the way.
 fn window_listing(
     inputs: &Inputs,
+    base: &Path,
     remove_dead: bool,
     inspection: InventoryInspection,
 ) -> Result<Vec<Result<Listed, Uninspectable>>, String> {
-    let base = base_runtime_directory("eon");
+    let default = Namespace::standalone(base);
     let current = current_generation(inputs)?;
     let mut windows = Vec::new();
     let mut preferred = None;
-    match running_generations_until(inputs, &base, remove_dead, inspection) {
+    match running_generations_until(inputs, default, remove_dead, inspection) {
         Ok(records) => {
             preferred = preferred_window_generation(
-                &base,
+                default,
                 &current,
                 &records
                     .iter()
@@ -191,24 +189,29 @@ fn window_listing(
             windows.extend(records.into_iter().map(|record| {
                 (
                     default_namespace_id(&record.id, preferred.as_deref().unwrap_or("")),
-                    base.clone(),
+                    base.to_owned(),
                     Ok(record),
                 )
             }));
         }
         Err(error) => windows.push((
             DEFAULT_WINDOW.into(),
-            base.clone(),
+            base.to_owned(),
             Err(format!(
                 "cannot inspect Eon window {DEFAULT_WINDOW}: {error}"
             )),
         )),
     }
-    for (id, root) in window_entries()? {
+    for (id, root) in window_entries(base)? {
         let records = root
             .and_then(|root| {
-                running_generations_until(inputs, &root, remove_dead, inspection)
-                    .map(|records| (root, records))
+                running_generations_until(
+                    inputs,
+                    Namespace { base, root: &root },
+                    remove_dead,
+                    inspection,
+                )
+                .map(|records| (root, records))
             })
             .map_err(|error| format!("cannot inspect Eon window {id}: {error}"));
         match records {
@@ -217,7 +220,7 @@ fn window_listing(
                     .into_iter()
                     .map(|record| (id.clone(), root.clone(), Ok(record))),
             ),
-            Err(error) => windows.push((id.clone(), windows_root().join(&id), Err(error))),
+            Err(error) => windows.push((id.clone(), windows_root(base).join(&id), Err(error))),
         }
     }
     // Short IDs stay unique among the windows that cannot be inspected too,
@@ -256,9 +259,10 @@ fn window_listing(
 /// each independent window's by ID (EON-C23).
 fn running_windows(
     inputs: &Inputs,
+    base: &Path,
     inspection: InventoryInspection,
 ) -> Result<Vec<Listed>, String> {
-    window_listing(inputs, true, inspection)?
+    window_listing(inputs, base, true, inspection)?
         .into_iter()
         .map(|found| found.map_err(|window| window.error))
         .collect()
@@ -342,10 +346,10 @@ fn match_id(argument: &str, ids: &[&str], aliases: &[Option<&str>]) -> Match {
 /// durable text names it by.
 fn select_window(
     inputs: &Inputs,
+    base: &Path,
     argument: &str,
     inspection: InventoryInspection,
 ) -> Result<(Window, String), Failure> {
-    let base = base_runtime_directory("eon");
     // A default-namespace directory that names no generation keeps its raw
     // name as its ID; an argument that names or reaches one selects nothing,
     // and never another window. Only an entry named `default` could be
@@ -355,8 +359,8 @@ fn select_window(
         let generation = format!("g1-{argument}");
         let parent = base.join("generations");
         for (path, description) in [
-            (&base, "runtime directory"),
-            (&parent, "generation directory"),
+            (base, "runtime directory"),
+            (parent.as_path(), "generation directory"),
         ] {
             if !private_directory_exists(path, description).map_err(unavailable)? {
                 return Err(unknown_window(argument));
@@ -367,16 +371,13 @@ fn select_window(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(unavailable(error.to_string())),
         }
-        if !private_directory_exists(
-            &generation_directory(&base, &generation),
-            "generation runtime directory",
-        )
-        .map_err(unavailable)?
+        if !private_directory_exists(&parent.join(&generation), "generation runtime directory")
+            .map_err(unavailable)?
         {
             return Err(unknown_window(argument));
         }
         // Selection is complete; failed discovery only changes its displayed label.
-        let listed = window_listing(inputs, false, inspection)
+        let listed = window_listing(inputs, base, false, inspection)
             .ok()
             .and_then(|entries| entries.into_iter().collect::<Result<Vec<_>, _>>().ok())
             .and_then(|windows| {
@@ -396,7 +397,7 @@ fn select_window(
         return Ok((selected, shown));
     }
     let damaged = if argument == DEFAULT_WINDOW {
-        let entry = generation_directory(&base, DEFAULT_WINDOW);
+        let entry = base.join("generations").join(DEFAULT_WINDOW);
         match fs::symlink_metadata(&entry) {
             Ok(_) => true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
@@ -408,10 +409,13 @@ fn select_window(
             }
         }
     } else {
-        let inventory = super::generation::generation_inventory_until(&base, inspection.deadline)
-            .map_err(unavailable)?;
+        let inventory = super::generation::generation_inventory_until(
+            Namespace::standalone(base),
+            inspection.deadline,
+        )
+        .map_err(unavailable)?;
         inventory
-            .bounded(&base)
+            .bounded()
             .map_err(unavailable)?
             .iter()
             .any(|(name, _)| {
@@ -424,27 +428,45 @@ fn select_window(
     }
     if argument == DEFAULT_WINDOW {
         return Ok((
-            Window::Default(default_generation(inputs, inspection)?),
+            Window::Default(default_generation(inputs, base, inspection)?),
             DEFAULT_WINDOW.into(),
         ));
     }
     // Every other argument is matched against every running window, so one
     // that two windows answer to is refused, never picked.
-    let listed = running_windows(inputs, inspection)
+    let listed = window_listing(inputs, base, true, inspection)
         .map_err(|error| unavailable(format!("cannot list Eon windows: {error}")))?;
+    if let Some(window) = listed
+        .iter()
+        .filter_map(|entry| entry.as_ref().err())
+        .find(|window| window.root == base)
+    {
+        return Err(unavailable(window.error.clone()));
+    }
     let damaged = |window: &Listed| window.root == base && !valid_generation(&window.record.id);
-    let ids: Vec<&str> = listed.iter().map(|window| window.id.as_str()).collect();
+    let ids: Vec<&str> = listed
+        .iter()
+        .map(|entry| match entry {
+            Ok(window) => window.id.as_str(),
+            Err(window) if valid_window_id(&window.id) => window.id.as_str(),
+            Err(_) => "",
+        })
+        .collect();
     let aliases: Vec<Option<&str>> = listed
         .iter()
-        .map(|window| {
+        .map(|entry| {
+            let window = entry.as_ref().ok()?;
             (window.root == base && window.id == DEFAULT_WINDOW).then(|| &window.record.id[3..])
         })
         .collect();
     match match_id(argument, &ids, &aliases) {
         Match::One(index) => {
-            let window = &listed[index];
+            let window = listed[index]
+                .as_ref()
+                .map_err(|window| unavailable(window.error.clone()))?;
             if listed
                 .iter()
+                .filter_map(|entry| entry.as_ref().ok())
                 .any(|other| other.id == window.id && damaged(other))
             {
                 return Err(damaged_window(argument, &window.id));
@@ -465,10 +487,13 @@ fn select_window(
             let mut named: Vec<&str> = Vec::new();
             let mut windows = Vec::new();
             for index in matches {
-                let window = &listed[index];
-                if !named.contains(&window.id.as_str()) {
-                    named.push(&window.id);
-                    windows.push(format!("{} ({})", window.short_id, window.record.label()));
+                let id = ids[index];
+                if !named.contains(&id) {
+                    named.push(id);
+                    windows.push(match &listed[index] {
+                        Ok(window) => format!("{} ({})", window.short_id, window.record.label()),
+                        Err(_) => id.to_owned(),
+                    });
                 }
             }
             Err(ambiguous_window(argument, &windows))
@@ -476,7 +501,7 @@ fn select_window(
         // An independent window that is not running is still selected by its
         // whole ID.
         Match::None if valid_window_id(argument) => {
-            match window_root(argument).map_err(unavailable)? {
+            match window_root(base, argument).map_err(unavailable)? {
                 Some(root) => Ok((
                     Window::Independent {
                         id: argument.to_owned(),
@@ -494,19 +519,24 @@ fn select_window(
 /// Routed commands keep the exact generation chosen before the hop.
 pub(super) fn select_routed_window(
     inputs: &Inputs,
+    base: &Path,
     argument: &str,
     inspection: InventoryInspection,
 ) -> Result<(Window, String), Failure> {
     if argument == DEFAULT_WINDOW
-        && let Some(generation) = routed_generation(&base_runtime_directory("eon"), None)?
+        && let Some(generation) = routed_generation(Namespace::standalone(base), None)?
     {
         return Ok((Window::Default(generation), DEFAULT_WINDOW.into()));
     }
-    select_window(inputs, argument, inspection)
+    select_window(inputs, base, argument, inspection)
 }
 
 /// The same current-or-sole-running choice as an independent namespace.
-fn default_generation(inputs: &Inputs, inspection: InventoryInspection) -> Result<String, Failure> {
+fn default_generation(
+    inputs: &Inputs,
+    base: &Path,
+    inspection: InventoryInspection,
+) -> Result<String, Failure> {
     let unavailable = |detail| {
         failure(
             "supervisor-unavailable",
@@ -514,8 +544,7 @@ fn default_generation(inputs: &Inputs, inspection: InventoryInspection) -> Resul
         )
     };
     let current = current_generation(inputs).map_err(unavailable)?;
-    let base = base_runtime_directory("eon");
-    let windows: Vec<_> = running_windows(inputs, inspection)
+    let windows: Vec<_> = running_windows(inputs, base, inspection)
         .map_err(unavailable)?
         .into_iter()
         .filter(|window| window.root == base)
@@ -553,8 +582,12 @@ fn default_generation(inputs: &Inputs, inspection: InventoryInspection) -> Resul
 }
 
 /// Launch advice is valid only when no other window remains live.
-pub(super) fn missing_default(inputs: &Inputs, inspection: InventoryInspection) -> Failure {
-    match running_windows(inputs, inspection) {
+pub(super) fn missing_default(
+    inputs: &Inputs,
+    base: &Path,
+    inspection: InventoryInspection,
+) -> Failure {
+    match running_windows(inputs, base, inspection) {
         Ok(windows) => match windows.first() {
             None => failure("missing-supervisor", DEFAULT_NOT_RUNNING),
             Some(window) => failure(
@@ -614,17 +647,6 @@ fn cli_failure(code: &str, detail: String) -> Failure {
     }
 }
 
-pub(super) fn runtime_window(root: &Path) -> Option<String> {
-    let relative = root.strip_prefix(windows_root()).ok()?;
-    let id = relative.to_str()?;
-    valid_window_id(id).then(|| id.to_owned())
-}
-
-/// Whether independent window `root` holds generation `generation`.
-fn runs(root: &Path, generation: &str) -> bool {
-    fs::symlink_metadata(generation_directory(root, generation)).is_ok_and(|entry| entry.is_dir())
-}
-
 fn window_command(inputs: &Inputs, root: &Path) -> Result<Command, String> {
     let mut command = inputs.supervisor_command()?;
     command.env(WINDOW_RUNTIME, root);
@@ -662,6 +684,7 @@ pub(super) fn durable_window_id(window: Option<&str>, generation: &str) -> Strin
 /// `eon quit` as `arguments`, which another EONW's build runs when it owns
 /// the calling terminal (EON-C11, Routing).
 pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Result<i32, Error> {
+    let base = base_runtime_directory("eon");
     let caller = match calling_terminal() {
         Ok(caller) => caller,
         Err(error) => return Ok(report_failure(&error, json)?),
@@ -675,10 +698,17 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
             Ok(resolved) => resolved,
             Err(error) => return Ok(report_failure(&error, json)?),
         };
-        let root = runtime_directory("eon");
-        let id = runtime_window(&root).unwrap_or_else(|| resolved.generation[3..].to_owned());
+        let root = window_runtime_directory(&base);
+        let namespace = Namespace {
+            base: &base,
+            root: &root,
+        };
+        let id = namespace
+            .window()
+            .unwrap_or(&resolved.generation[3..])
+            .to_owned();
         // As `eon window ls` shows it, else in full.
-        let window = window_listing(inputs, true, InventoryInspection::workspace(None))
+        let window = window_listing(inputs, &base, true, InventoryInspection::workspace(None))
             .ok()
             .and_then(|windows| {
                 windows
@@ -690,7 +720,7 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
         let this_window = caller.is_some();
         return Ok(stop_generation(
             inputs,
-            &root,
+            namespace,
             &resolved.generation,
             json,
             &Ask::Quit {
@@ -701,14 +731,20 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
             false,
         )?);
     }
-    let windows = running_windows(inputs, Default::default())?;
+    let windows = running_windows(inputs, &base, Default::default())?;
     if let Some(window) = windows
         .iter()
         .find(|window| window.record.mode.is_none() && valid_generation(&window.record.id))
     {
         let subject = format!("window {}", window.short_id);
         return Ok(report_failure(
-            &window.record.unclassified_stop(&window.root, &subject),
+            &window.record.unclassified_stop(
+                Namespace {
+                    base: &base,
+                    root: &window.root,
+                },
+                &subject,
+            ),
             json,
         )?);
     }
@@ -724,7 +760,10 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
             Some(damaged) => report_failure(&damaged, json)?,
             None => stop_generation(
                 inputs,
-                &window.root,
+                Namespace {
+                    base: &base,
+                    root: &window.root,
+                },
                 &window.record.id,
                 json,
                 &Ask::Quit {
@@ -772,6 +811,12 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
     }
 }
 
+fn new_window_management_socket(root: &Path, generation: &str) -> PathBuf {
+    root.join(SHORT_PARENT)
+        .join(generation)
+        .join("terminal-9999.sock.management")
+}
+
 pub(super) fn new_window(inputs: &Inputs, options: &LaunchOptions) -> Result<i32, String> {
     if let Some(directory) = &options.directory {
         validate_initial_directory(directory)?;
@@ -779,14 +824,12 @@ pub(super) fn new_window(inputs: &Inputs, options: &LaunchOptions) -> Result<i32
     let generation = current_generation(inputs)?;
     let base = base_runtime_directory("eon");
     prepare_runtime(&base)?;
-    let parent = windows_root();
+    let parent = windows_root(&base);
     prepare_runtime(&parent)?;
     let (id, root) = loop {
         let id = format!("{:08x}", RandomState::new().hash_one(request_id()) as u32);
         let root = parent.join(&id);
-        if !socket_path_fits(
-            &generation_directory(&root, &generation).join("terminal-9999.sock.management"),
-        ) {
+        if !socket_path_fits(&new_window_management_socket(&root, &generation)) {
             return Err(format!(
                 "Eon runtime root {} is too long for independent terminal sockets",
                 base.display()
@@ -818,19 +861,22 @@ pub(super) fn new_window(inputs: &Inputs, options: &LaunchOptions) -> Result<i32
         .map_err(|error| format!("cannot start Eon window {id}: {error}"))?;
     let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT.saturating_mul(4);
     loop {
-        let ready = running_generations(inputs, &root, false)
-            .ok()
-            .and_then(|records| records.into_iter().find(|record| record.current()))
-            .is_some_and(|record| {
-                matches!(
-                    probe_supervisor(
-                        inputs,
-                        &generation_directory(&root, &record.id).join("eon.sock"),
-                        &record.id
-                    ),
-                    Ok((LaunchMode::Workspace, _))
-                )
-            });
+        let ready = running_generations(
+            inputs,
+            Namespace {
+                base: &base,
+                root: &root,
+            },
+            false,
+        )
+        .ok()
+        .and_then(|records| records.into_iter().find(|record| record.current()))
+        .is_some_and(|record| {
+            matches!(
+                probe_supervisor(inputs, &record.runtime.join("eon.sock"), &record.id),
+                Ok((LaunchMode::Workspace, _))
+            )
+        });
         if ready {
             write_stdout(format!("{id}\n"))?;
             return Ok(0);
@@ -860,36 +906,62 @@ pub(super) fn new_window(inputs: &Inputs, options: &LaunchOptions) -> Result<i32
 /// generation, in the selected window's namespace (EON-C11).
 pub(super) fn attach_window(inputs: &Inputs, argument: Option<&OsStr>) -> Result<i32, Error> {
     let argument = argument.map(window_id_argument).transpose()?;
-    let delegated = delegated_generation(inputs)?;
-    let inspection = InventoryInspection::workspace(None);
-    let (window, shown) =
-        match select_window(inputs, argument.unwrap_or(DEFAULT_WINDOW), inspection) {
-            Ok(selected) => selected,
-            Err(failure) => return Ok(report_failure(&failure, false)?),
-        };
     let base = base_runtime_directory("eon");
+    let inherited = window_runtime_directory(&base);
+    let delegated = delegated_generation(
+        inputs,
+        Namespace {
+            base: &base,
+            root: &inherited,
+        },
+    )?;
+    let inspection = InventoryInspection::workspace(None);
+    let (window, shown) = match select_window(
+        inputs,
+        &base,
+        argument.unwrap_or(DEFAULT_WINDOW),
+        inspection,
+    ) {
+        Ok(selected) => selected,
+        Err(failure) => return Ok(report_failure(&failure, false)?),
+    };
+    let default = Namespace::standalone(&base);
     match (window, delegated) {
         (Window::Default(selected) | Window::Other(selected), Some(generation))
             if selected == generation =>
         {
-            attach_generation(inputs, &base, Some(&generation), Some(&shown))
+            attach_generation(inputs, default, Some(&generation), Some(&shown))
         }
-        (Window::Independent { root, .. }, Some(generation)) if runs(&root, &generation) => {
-            attach_generation(inputs, &root, Some(&generation), Some(&shown))
+        (Window::Independent { root, .. }, Some(generation)) => {
+            let namespace = Namespace {
+                base: &base,
+                root: &root,
+            };
+            if !workspace_runtime_exists(namespace, &generation)? {
+                return Err(delegated_elsewhere(&shown));
+            }
+            attach_generation(inputs, namespace, Some(&generation), Some(&shown))
         }
         (_, Some(_)) => Err(delegated_elsewhere(&shown)),
         (Window::Default(generation), None) => {
-            if !generation_running(inputs, &base, &generation)? {
-                return Ok(report_failure(&missing_default(inputs, inspection), false)?);
+            if !generation_running(inputs, default, &generation)? {
+                return Ok(report_failure(
+                    &missing_default(inputs, &base, inspection),
+                    false,
+                )?);
             }
-            attach_generation(inputs, &base, Some(&generation), Some(&shown))
+            attach_generation(inputs, default, Some(&generation), Some(&shown))
         }
         (Window::Other(generation), None) => {
-            attach_generation(inputs, &base, Some(&generation), Some(&shown))
+            attach_generation(inputs, default, Some(&generation), Some(&shown))
         }
         (Window::Independent { id, root }, None) => {
-            let generation = window_generation(inputs, &id, &root)?;
-            attach_generation(inputs, &root, Some(&generation), Some(&shown))
+            let namespace = Namespace {
+                base: &base,
+                root: &root,
+            };
+            let generation = window_generation(inputs, &id, namespace)?;
+            attach_generation(inputs, namespace, Some(&generation), Some(&shown))
         }
     }
 }
@@ -973,8 +1045,9 @@ pub(super) fn reload_window(
 /// asking first in human mode (EON-C23).
 pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Result<i32, Error> {
     let argument = window_id_argument(argument)?;
+    let base = base_runtime_directory("eon");
     let inspection = InventoryInspection::workspace(None);
-    let (window, shown) = match select_window(inputs, argument, inspection) {
+    let (window, shown) = match select_window(inputs, &base, argument, inspection) {
         Ok(selected) => selected,
         Err(error) if argument == DEFAULT_WINDOW && error.code == "supervisor-unavailable" => {
             let error = failure("stop-failed", error.detail);
@@ -986,12 +1059,11 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
         }
         Err(failure) => return Ok(report_failure(&failure, json)?),
     };
-    let base = base_runtime_directory("eon");
     // `default` and another build's window each name one generation, which
     // is stopped without listing its namespace.
     let (id, root, exact) = match window {
-        Window::Default(generation) => (DEFAULT_WINDOW.to_owned(), base, Some(generation)),
-        Window::Other(generation) => (generation[3..].to_owned(), base, Some(generation)),
+        Window::Default(generation) => (DEFAULT_WINDOW.to_owned(), base.clone(), Some(generation)),
+        Window::Other(generation) => (generation[3..].to_owned(), base.clone(), Some(generation)),
         Window::Independent { id, root } => (id, root, None),
     };
     // Scripts keep full IDs; people read the IDs `eon window ls` shows.
@@ -999,24 +1071,30 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
     let ask = Ask::StopWindow(label);
     let implicit = id == DEFAULT_WINDOW && DEFAULT_WINDOW.starts_with(argument);
     let stop = || -> Result<i32, String> {
+        let namespace = Namespace {
+            base: &base,
+            root: &root,
+        };
         let Some(generation) = &exact else {
-            return stop_generations(inputs, &root, json, &ask, implicit);
+            return stop_generations(inputs, namespace, json, &ask, implicit);
         };
         // Inspected before the array opens, so a failure is reported in its
         // place. A window that has ended stops nothing.
-        let running = generation_running(inputs, &root, generation)?;
+        let running = generation_running(inputs, namespace, generation)?;
         if json {
             write_stdout("[")?;
         }
         let json = Format::item(json);
         let status = if running {
-            stop_generation(inputs, &root, generation, json, &ask, implicit).or_else(|error| {
-                let error = stdout_intact(error)?;
-                report_failure(
-                    &failure("stop-failed", format!("window {label}: {error}")),
-                    json,
-                )
-            })?
+            stop_generation(inputs, namespace, generation, json, &ask, implicit).or_else(
+                |error| {
+                    let error = stdout_intact(error)?;
+                    report_failure(
+                        &failure("stop-failed", format!("window {label}: {error}")),
+                        json,
+                    )
+                },
+            )?
         } else {
             0
         };
@@ -1060,7 +1138,7 @@ pub(super) enum Bulk {
 /// validates the calling terminal, whichever build started it. Outside Eon it
 /// is `default`. A caller whose window cannot be identified is refused: a
 /// guess could stop it before the windows after it.
-fn own_window(inputs: &Inputs) -> Result<(PathBuf, Option<String>), Failure> {
+fn own_window(inputs: &Inputs, base: &Path) -> Result<(PathBuf, Option<String>), Failure> {
     let refused = |detail: String| {
         cli_failure(
             "unknown-caller",
@@ -1070,11 +1148,12 @@ fn own_window(inputs: &Inputs) -> Result<(PathBuf, Option<String>), Failure> {
         )
     };
     match calling_terminal() {
-        Ok(None) => Ok((base_runtime_directory("eon"), None)),
+        Ok(None) => Ok((base.to_owned(), None)),
         Ok(Some(caller)) => {
-            let root = runtime_directory("eon");
+            let root = window_runtime_directory(base);
             let current = current_generation(inputs).map_err(refused)?;
-            let generation = caller_generation(&root, &current, &caller).map_err(refused)?;
+            let generation = caller_generation(Namespace { base, root: &root }, &current, &caller)
+                .map_err(refused)?;
             Ok((root, Some(generation)))
         }
         Err(error) => Err(error),
@@ -1089,25 +1168,25 @@ fn own_window(inputs: &Inputs) -> Result<(PathBuf, Option<String>), Failure> {
 /// state (EON-C1).
 pub(super) fn listed_window(
     inputs: &Inputs,
-    root: &Path,
+    namespace: Namespace<'_>,
     generation: Option<&str>,
     caller: Option<&str>,
 ) -> Result<Option<super::report::ListedWindow>, String> {
-    let windows = window_listing(inputs, false, Default::default())?
+    let windows = window_listing(inputs, namespace.base, false, Default::default())?
         .into_iter()
-        .map(|found| found.map_err(|window| window.error))
+        .filter_map(|entry| match entry {
+            Ok(window) if window.root == namespace.root => Some(Ok(window)),
+            Err(window) if window.root == namespace.root => Some(Err(window.error)),
+            _ => None,
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    let windows: Vec<&Listed> = windows
-        .iter()
-        .filter(|window| window.root == root)
-        .collect();
     let ids = windows
         .iter()
         .map(|window| window.record.id.clone())
         .collect::<Vec<_>>();
     let selected = match generation {
         Some(id) => Some(id),
-        None => preferred_window_generation(root, &current_generation(inputs)?, &ids)?,
+        None => preferred_window_generation(namespace, &current_generation(inputs)?, &ids)?,
     };
     let window = windows
         .iter()
@@ -1132,7 +1211,8 @@ pub(super) fn listed_window(
 /// `Ask::StopWindow`, or as `Ask::Quit` with the calling terminal; `--json`
 /// prints one result object per window.
 pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i32, Error> {
-    let (own_root, own_generation) = match own_window(inputs) {
+    let base = base_runtime_directory("eon");
+    let (own_root, own_generation) = match own_window(inputs, &base) {
         Ok(own) => own,
         Err(failure) => return Ok(report_failure(&failure, json)?),
     };
@@ -1149,7 +1229,7 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
         records: Result<Vec<GenerationRecord>, String>,
     }
     let mut windows: Vec<Target> = Vec::new();
-    for found in window_listing(inputs, true, Default::default())? {
+    for found in window_listing(inputs, &base, true, Default::default())? {
         match found {
             Ok(window) => {
                 if bulk == Bulk::Previous && window.record.mode.is_some() && window.record.current()
@@ -1240,7 +1320,14 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
                     }
                     codes.push(match damaged_entry(record) {
                         Some(damaged) => report_failure(&damaged, item)?,
-                        None => match stop_generation(inputs, root, &record.id, item, &ask, true) {
+                        None => match stop_generation(
+                            inputs,
+                            Namespace { base: &base, root },
+                            &record.id,
+                            item,
+                            &ask,
+                            true,
+                        ) {
                             Ok(code) => code,
                             Err(error) => report_failure(
                                 &failure(
@@ -1268,15 +1355,28 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
 
 /// `eon window ls [--json]` (EON-C23).
 pub(super) fn list_windows(inputs: &Inputs, json: bool) -> Result<i32, String> {
-    let windows = running_windows(inputs, Default::default())?;
+    let base = base_runtime_directory("eon");
+    let mut windows = Vec::new();
+    let mut status = 0;
+    for entry in window_listing(inputs, &base, true, Default::default())? {
+        match entry {
+            Ok(window) => windows.push(window),
+            Err(window) => {
+                eprintln!("{}", window.error);
+                status = 1;
+            }
+        }
+    }
     if json {
         let windows: Vec<String> = windows.iter().map(|window| window.json(true)).collect();
         write_stdout(format!("{WINDOWS_ROOT}{}]}}\n", windows.join(",")))?;
-        return Ok(0);
+        return Ok(status);
     }
     if windows.is_empty() {
-        write_stdout("no running Eon windows\n")?;
-        return Ok(0);
+        if status == 0 {
+            write_stdout("no running Eon windows\n")?;
+        }
+        return Ok(status);
     }
     let components = inputs.component_report()?;
     let mut rows = vec![
@@ -1332,7 +1432,7 @@ pub(super) fn list_windows(inputs: &Inputs, json: bool) -> Result<i32, String> {
         ));
     }
     write_stdout(output)?;
-    Ok(0)
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -1343,20 +1443,70 @@ mod tests {
     use std::ffi::OsStr;
 
     #[test]
+    fn default_independent_socket_budgets_cover_large_uids() {
+        use crate::platform::{SOCKET_PATH_BYTES, fallback_runtime_directory_at};
+        use std::path::Path;
+
+        let lifetime = "g1-0123456789abcdef0123456789abcdef";
+        for (uid, expected) in [(501, 91), (30001, 93), (100000, 94), (u32::MAX, 98)] {
+            let root = fallback_runtime_directory_at(Path::new("/tmp"), "eon", uid);
+            let management =
+                super::new_window_management_socket(&root.join("w/abcdef01"), lifetime);
+            let canonical =
+                Path::new("/private").join(management.parent().unwrap().strip_prefix("/").unwrap());
+            let editor = crate::editor::socket_path(&canonical.join("terminal-9999.sock"));
+            assert_eq!(management.as_os_str().len(), expected, "UID {uid}");
+            assert_eq!(editor.as_os_str().len(), expected, "UID {uid}");
+            assert!(expected <= 103);
+            let old = management.to_str().unwrap().replace("/g/", "/generations/");
+            assert_eq!(old.len(), expected + 10);
+            assert_eq!(old.len() <= 103, uid <= 30_001);
+            let xdg = Path::new("/run/user").join(uid.to_string()).join("eon");
+            let socket = super::new_window_management_socket(&xdg.join("w/abcdef01"), lifetime);
+            assert_eq!(socket.as_os_str().len(), expected + 5);
+        }
+        let root = crate::test_support::TempDir::private();
+        let lookalike = root.join("w/abcdef01");
+        assert_eq!(
+            super::Namespace::standalone(&lookalike).parent().unwrap(),
+            lookalike.join("generations")
+        );
+        crate::supervisor::prepare_runtime(&lookalike.join("g")).unwrap();
+        assert!(super::Namespace::standalone(&lookalike).parent().is_err());
+        for length in [SOCKET_PATH_BYTES, SOCKET_PATH_BYTES + 1] {
+            let path = Path::new("/").join("r".repeat(length - 1));
+            assert_eq!(super::socket_path_fits(&path), length == SOCKET_PATH_BYTES);
+        }
+        #[cfg(target_os = "linux")]
+        for (uid, legacy_fits) in [(9999, true), (10000, false)] {
+            let window = Path::new("/run/user")
+                .join(uid.to_string())
+                .join("eon/w/abcdef01");
+            let current = super::new_window_management_socket(&window, lifetime);
+            let legacy = window
+                .join("generations")
+                .join(lifetime)
+                .join(current.file_name().unwrap());
+            assert!(super::socket_path_fits(&current));
+            assert_eq!(super::socket_path_fits(&legacy), legacy_fits);
+        }
+    }
+
+    #[test]
     fn full_lifetime_selection_survives_an_expired_inventory_deadline() {
         use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Instant};
         const G: &str = "g1-11111111111111111111111111111111";
         if std::env::var_os("EON_TEST_EXACT_SELECTION").is_some() {
             let inputs = crate::fixtures::inputs();
+            let base = crate::supervisor::base_runtime_directory("eon");
             let select = |id| {
                 let inspection = super::InventoryInspection::workspace(Some(Instant::now()));
-                super::select_window(&inputs, id, inspection)
+                super::select_window(&inputs, &base, id, inspection)
             };
             let (window, shown) = select(&G[3..]).unwrap();
             assert!(matches!(window, super::Window::Other(id) if id == G));
             assert_eq!(shown, &G[3..]);
             assert!(select(&G[3..11]).is_err());
-            let base = crate::supervisor::base_runtime_directory("eon");
             let generations = base.join("generations");
             let target = generations.join(G);
             fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();

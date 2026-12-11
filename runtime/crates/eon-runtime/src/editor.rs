@@ -995,7 +995,7 @@ fn canonical_socket_path(endpoint: &Path) -> io::Result<PathBuf> {
     ))
 }
 
-fn socket_path(endpoint: &Path) -> PathBuf {
+pub(super) fn socket_path(endpoint: &Path) -> PathBuf {
     endpoint.with_file_name(SOCKET_DIRECTORY).join(
         endpoint
             .file_name()

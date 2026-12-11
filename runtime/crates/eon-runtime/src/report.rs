@@ -5,7 +5,8 @@
 use super::{
     cli::{Inputs, calling_terminal, versions},
     diagnostics::{newest_log, orbit_run_generation},
-    supervisor::{base_runtime_directory, runtime_directory},
+    generation::Namespace,
+    supervisor::{base_runtime_directory, window_runtime_directory},
     windows::listed_window,
 };
 use std::path::PathBuf;
@@ -45,26 +46,29 @@ pub struct DiagnosticWindow {
     listed: Result<Option<ListedWindow>, String>,
 }
 
-/// The window the report describes and its generation, chosen from local records alone: a
-/// supervisor that validates a caller first reconciles its terminals, which would change
-/// runtime state. For `caller`, an `EON_TERMINAL` value, it is the window this terminal runs in
-/// and the lifetime whose Orbit log names the terminal; without one, normal
-/// active-build/sole-live selection applies. Outside Eon the namespace is default.
-fn reported_window(caller: Option<&str>) -> (PathBuf, Option<String>) {
-    match caller {
-        None => (base_runtime_directory("eon"), None),
-        Some(caller) => (runtime_directory("eon"), orbit_run_generation(caller)),
-    }
-}
-
-/// Inspection without a caller on the wire. Outside Eon only the report needs a window.
+/// Identify the report's window from local records. Wire-level caller validation
+/// reconciles terminals and can change runtime state.
 pub fn diagnostic_window(inputs: &Inputs, include_default: bool) -> DiagnosticWindow {
     let (caller_build, caller_generation, listed) = match calling_terminal() {
         Ok(None) if !include_default => (CallerBuild::Outside, None, Ok(None)),
         Ok(caller) => {
-            let (root, generation) = reported_window(caller.as_deref());
+            let base = base_runtime_directory("eon");
+            let root = if caller.is_some() {
+                window_runtime_directory(&base)
+            } else {
+                base.clone()
+            };
+            let generation = caller.as_deref().and_then(orbit_run_generation);
             let listed = if include_default || generation.is_some() {
-                listed_window(inputs, &root, generation.as_deref(), caller.as_deref())
+                listed_window(
+                    inputs,
+                    Namespace {
+                        base: &base,
+                        root: &root,
+                    },
+                    generation.as_deref(),
+                    caller.as_deref(),
+                )
             } else {
                 Ok(None)
             };
