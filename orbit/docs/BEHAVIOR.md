@@ -109,7 +109,9 @@ sub-job (including while the job parent is held in `SIGSTOP`), `ORB-C15`
 refusals, exit-code and signal propagation, and interactive `bash`
 Ctrl+Z/`bg`/`fg`; unit tests cover the `SIGSTOP` non-resume decision,
 `run_job_parent` fd-3 refusal, retire-before-reap ordering, and core-dump
-suppression.
+suppression. The zombie-group PID retry is covered by
+`signals_validate_ids_and_fall_back_to_the_direct_child`, whose unreaped-child
+row fails without the retry on Darwin.
 
 The `orbit-command-line` check exercises distinct launch colors, exact PTY
 replies and canonical frames through sets, resize, detachment,
@@ -2049,7 +2051,10 @@ through the shared `stop_explicitly_with` latch helper that
 an explicit-stop tombstone, shutdown diagnostics naming the operation, run, and
 host error, and keeping a clean exit-0 worker status on unrelated host errors
 while failing when containment or management stop failed; each helper fault case
-fails without its fix (sensitivity check).
+fails without its fix (sensitivity check). The zombie-group row checks the
+job-parent PID retry and a plain `SIGCONT`. Removing the retry or its guard fails
+the row on Darwin, where the plain group signal returns `EPERM`. Linux accepts
+the group signal.
 
 When the worker dies, each attached peer's connection ends with nothing to
 read; Orbit closes them once the child is contained, about 0.5 s after the

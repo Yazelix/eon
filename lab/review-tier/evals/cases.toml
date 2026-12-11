@@ -9,7 +9,7 @@
 #   2. Contract drift (rule 1): R19 (also class = "contract-drift": R39)
 #   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43)
 #   4. False success: R11
-#   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41, R45)
+#   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41, R45, R46)
 #   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30, R44)
 #   7. Gates that cannot fail: R20* (eon-uxgal inventory `! grep` under errexit; distinct from cases.toml R20 listing-fixture race)
 #   8. Release flips outside the cut: R01
@@ -640,6 +640,27 @@ lines = [612, 612]
 [[case.expect]]
 file = "runtime/crates/eon-runtime/src/platform.rs"
 lines = [634, 634]
+
+# REVIEW.md: macOS portability visible in the diff.
+[[case]]
+id = "R46"
+kind = "fix-forward"
+commit = "941161b7d38dc20ca165e82516568400632d6223"
+# Placeholder null SHA because R46 lands in the eon-a6a22 fix commit itself.
+fixed_by = "0000000000000000000000000000000000000000"
+class = "macos-portability"
+tier = "high"
+summary = "Orbit can send a signal to the job parent's process group after the parent exits and before reaping it. Darwin returns EPERM for the zombie-only group, so Stop fails without a tombstone even after reaping the parent."
+evidence = "The wake closure in orbit/src/host.rs:1904-1910 sends group HUP followed by group CONT, and group USR1 on escalation. A controlled native Darwin run of the Runtime PTY-load test observed EPERM when the parent exited before CONT. The exact-PID retry succeeds while the parent is still unreaped."
+mechanism = [["zombie", "unreaped", "already exited"], ["sigcont", "sighup", "sigusr1", "killpg", "process group"], ["eperm", "operation not permitted", "permission denied"]]
+
+[[case.expect]]
+file = "orbit/src/host.rs"
+lines = [1904, 1910]
+
+[[case.expect]]
+file = "orbit/src/platform.rs"
+lines = [648, 656]
 
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
