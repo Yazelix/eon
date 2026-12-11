@@ -87,9 +87,9 @@ let
     ];
   # Rune's root notice covers MIT crates that ship no local copy of those terms.
   # The archive retains crate-local terms, including rune-tiny-skia-path's BSD-3-Clause.
-  runeSource = "git+https://github.com/Yazelix/eon-rune?rev=032183c3a17686a28c8f5713de93c88b85599365#032183c3a17686a28c8f5713de93c88b85599365";
+  runeSource = "git+https://github.com/Yazelix/eon-rune?rev=156ec07c4945fe575635c0c9fe0e28a6e0dd722c#156ec07c4945fe575635c0c9fe0e28a6e0dd722c";
   runeLicense = pkgs.fetchurl {
-    url = "https://raw.githubusercontent.com/Yazelix/eon-rune/032183c3a17686a28c8f5713de93c88b85599365/LICENSE";
+    url = "https://raw.githubusercontent.com/Yazelix/eon-rune/156ec07c4945fe575635c0c9fe0e28a6e0dd722c/LICENSE";
     hash = "sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=";
   };
   venusProducer = {

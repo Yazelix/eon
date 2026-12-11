@@ -54,6 +54,34 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Rune fork-only harness drop pin bump `156ec07c` (eon-yk31b.4.2)
+
+For `eon-yk31b.4.2` over `78848e31`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock`, `flake.nix`, and `nix/notices/inputs.nix` move the pinned
+`Yazelix/eon-rune` revision from `032183c3` to `156ec07c` (protected branch
+`eon-pin-yk31b-4-2`, tree `9db3abcc`,
+`outputHashes."rune-0.0.1" = sha256-Mb7aqbnfdNDXxpR7NiGxlE/dnS5vvFLIv+ywM0qjCtY=`).
+The fork branch drops three fork-only test harnesses (`#3` Wayland close
+witness, `#6` `rune-ref` qualification, `#17` `fork-sync/`), keeps `#1`
+(`test-shards`, retained by the owner's ruling because unsharded `rune --lib`
+tests exceed the 8 GiB local cap) and `#18` (Wayland test-exit teardown), and adds a
+fourth test-only commit (`156ec07c4`) restoring Wayland first-show assertions
+in `crates/rune/tests/gui_harness/overlay_gpu_lifecycle.rs` (`-17,955` net fork
+lines, zero production diff). `Cargo.lock` changes only the 15 `eon-rune`
+`source =` lines (498 packages, unchanged): no package is added or removed, and
+no version, checksum, edge, or feature changes. The root `LICENSE` is
+unchanged: `git diff --quiet 032183c3 156ec07c -- LICENSE` exits 0, so the
+`inputs.nix` hash `sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=` still
+names the new pin's file. `archive-notices propose-audit-renewal` against
+realized notice input
+`/nix/store/z5rfhnn5yi6ygi26rcp69csjh29pnc11-eon-archive-notice-input.json`
+exited 0. Its proposal parses JSON-equal to the updated
+`audit-exceptions.json`, with identical exception identities (Eon 12 host / 3
+unselected, Orbit 6 / 1, Venus 20 / 10). It renews only the three workspace
+`graph_sha256` context digests: `27104e51` → `4e51a46a` for Eon, `412b96d9` →
+`2bb9b5e7` for Orbit, and `9dd73fd6` → `17a13711` for Venus. This records no
+new license decision.
+
 ### `proptest` dev-dependency for wire codec laws (eon-s6deb)
 
 For `eon-s6deb` over `644593c8`, `orbit/Cargo.toml`,

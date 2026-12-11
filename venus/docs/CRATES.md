@@ -478,11 +478,18 @@ dependency decision does not establish public-distribution proof.
   `candidate-rune` feature; `v0.1.28` and earlier have no Rune feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `032183c3a17686a28c8f5713de93c88b85599365` (tree
-  `e4c763545a002996884d5ebb2003cce3333de40a`, protected branch
-  `eon-pin-yk31b-4-3`): 12 fork commits rebased linearly onto upstream
-  `anomalyco/rune` `d7e116763c93` (eon-yk31b.4.3), down from 15 on
-  `a047e5711b0e`. Each fork patch was re-applied, reduced or dropped where an
+  `156ec07c4945fe575635c0c9fe0e28a6e0dd722c` (tree
+  `9db3abccc9ab062d9703abf27983180dc8dc535a`, protected branch
+  `eon-pin-yk31b-4-2`): built from the 12-commit rebase onto upstream
+  `anomalyco/rune` `d7e116763c93` (`032183c3`, `eon-yk31b.4.3`) by dropping
+  three fork-only test harnesses (`#3` Wayland close witness, `#6` `rune-ref`
+  qualification, `#17` `fork-sync/`), keeping `#1` (`test-shards`, because
+  unsharded `rune --lib` tests exceed the 8 GiB local cap) and `#18` (18-line
+  Wayland test-exit teardown), and adding a fourth test-only commit
+  (`156ec07c4`) that restores Wayland first-show assertions in
+  `overlay_gpu_lifecycle.rs` (`eon-yk31b.4.2`; 7 kept functional patches plus
+  `#1`, `#18`, and `156ec07c4`, net `-17,955` lines with zero production diff).
+  Each fork patch was re-applied, reduced or dropped where an
   upstream change covers it. Upstream supplies the macOS Quit request and
   reply mechanism (`on_quit_request` and `QuitResponse` from #2310,
   `QuitReason` from #2926). Venus keeps the VEN-C8 policy: it decides when to
