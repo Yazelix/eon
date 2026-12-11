@@ -1,5 +1,4 @@
 use eon_test_support::{poll_until, wait_unix_connect};
-use eon_workspace_protocol::stop;
 use eon_workspace_protocol::v51::{
     Action as ProtocolAction, Availability, CTRL, Change, Direction, End, Ended,
     Failure as ProtocolFailure, Filter, HEADER_BYTES, InvokeIntent, LifecycleResponse,
@@ -10,6 +9,7 @@ use eon_workspace_protocol::v51::{
     decode_subscription_message, encode_lifecycle_response, encode_request, encode_response,
     encode_subscription_message,
 };
+use eon_workspace_protocol::{CONTROL_TIMEOUT, SESSION_CLEANUP_TIMEOUT, stop};
 use orbit_protocol::management::{
     self as management, ClientMessage as ManagementClientMessage, EndpointIdentity, Failure,
     FailureCode, Foreground, HistoryText, LeaseInput, LiveIdentity, ObjectIdentity, ProcessOutcome,
@@ -26,13 +26,13 @@ use std::io::BufRead;
 use std::{
     ffi::OsStr,
     fs,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::Shutdown,
     os::fd::AsFd,
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
-        net::{UnixListener, UnixStream},
+        net::{UnixDatagram, UnixListener, UnixStream},
         process::{CommandExt, ExitStatusExt},
     },
     path::{Path, PathBuf},
@@ -257,7 +257,6 @@ fn configure_mock_desktop(config: &Path) {
 #[test]
 fn private_update_validation_reads_eonu_before_starting_runtime() {
     use eon_workspace_protocol::update::{Code, Direction, Refused, TargetCheck};
-    use std::os::unix::net::UnixDatagram;
 
     const LIFETIME: &str = "g1-00000000000000000000000000000001";
     const OTHER: &str = "g1-00000000000000000000000000000002";
@@ -3394,11 +3393,6 @@ fn managed_orbit_helper() {
                 .unwrap()
                 .to_string()
         });
-    if let Some(delay) = std::env::var_os("EON_TEST_ORBIT_DELAY_MS") {
-        thread::sleep(Duration::from_millis(
-            delay.to_str().unwrap().parse().unwrap(),
-        ));
-    }
     if session_id == "terminal-2"
         && let Some(delay) = std::env::var_os("EON_TEST_DELAY_SESSION_2_MS")
     {
@@ -14514,73 +14508,108 @@ fn stop_confirmation_refuses_a_replacement_supervisor() {
     );
 }
 
-#[test]
-fn concurrent_launches_converge_and_generation_stop_is_owner_routed() {
-    let root = temporary_directory();
-    let runtime = root.join("runtime");
-    let config = root.join("config");
-    configure_mock_desktop(&config);
-    let fallback_stop = root.join("fallback-stop");
+fn run_launch_convergence(prefix: &str, hold_probe: bool) {
+    let root = short_window(prefix);
+    let runtime = root.join("r");
     let orbit_log = root.join("orbit.log");
-    let orbit = root.join("orbit");
-    let venus = root.join("venus");
-    managed_orbit_executable(&orbit);
-    detached_venus_executable(&venus);
-
-    let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
+    let present_log = root.join("present.log");
+    let ready_gate = root.join("hold-ready");
+    hold_probe.then(|| fs::write(&ready_gate, "").unwrap());
+    let trace_dir = tempfile::tempdir().unwrap();
+    let trace_path = trace_dir.path().join("t.sock");
+    let mut trace_socket: Option<UnixDatagram> = None;
+    executable(
+        &root.join("venus"),
+        "#!/bin/sh\ncase \"$EON_VENUS_PRESENTATION_CONTROL\" in stdin-ready-focus-v2) printf ready-v1;; esac\nexec cat >>\"$EON_TEST_PRESENT_LOG\"\n",
+    );
     // Each launch's stderr is kept: a losing launch that fails names its cause.
     let errors = [root.join("first.err"), root.join("second.err")];
-    let launch = |stderr: &Path| {
-        eon_command(&binary)
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .env("EON_ORBIT", &orbit)
-            .env("EON_VENUS", &venus)
-            .env("EON_TEST_STOP", &fallback_stop)
-            .env("EON_TEST_ORBIT_LOG", &orbit_log)
-            .env("EON_TEST_ORBIT_DELAY_MS", "250")
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(stderr).unwrap())
-            .spawn()
-            .unwrap()
-    };
     let stderrs = || {
         errors
             .each_ref()
             .map(|path| fs::read_to_string(path).unwrap_or_default())
     };
-    let mut first = TestProcess {
-        child: launch(&errors[0]),
-        stop: fallback_stop.clone(),
+    let launch = |stderr: &Path, bench_trace: Option<&Path>| {
+        let mut command = window_command(&root);
+        command
+            .env("EON_TEST_ORBIT_LOG", &orbit_log)
+            .env("EON_TEST_PRESENT_LOG", &present_log)
+            .envs(bench_trace.map(|path| ("EON_BENCH_TRACE", path)))
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(stderr).unwrap());
+        hold_probe.then(|| command.env("EON_TEST_HOLD_READY", &ready_gate));
+        TestProcess::spawn(&mut command, root.join("stop"))
     };
-    let mut second = TestProcess {
-        child: launch(&errors[1]),
-        stop: fallback_stop.clone(),
-    };
-    let generation = generation_runtime(&runtime);
-    wait_for(&generation.join("eon.sock"));
-
-    let first_is_supervisor = poll_until("one Eon launch attached", WAIT, |_| {
-        match (
-            first.child.try_wait().unwrap(),
-            second.child.try_wait().unwrap(),
-        ) {
-            (None, Some(status)) => {
-                assert!(status.success(), "losing launch {status}: {:?}", stderrs());
-                Ok(true)
+    let mut launches = [
+        Some(launch(&errors[0], hold_probe.then_some(&trace_path))),
+        (!hold_probe).then(|| launch(&errors[1], None)),
+    ];
+    // Hold mode binds t.sock at Ready gate (`start` hit ENOENT -> empty queue, recovery runs);
+    // a held probe can wait out Orbit's 15 s start, past the old 5 s bound, using CONTROL_TIMEOUT.
+    const HOLD: &[u8] = b"\tstart_pump_hold\t";
+    let held_file = artifact_path(&ready_gate, ".held");
+    let (mut exits, mut held, mut buf) = ([None, None], !hold_probe, [0; 1024]);
+    let winner = poll_until(
+        "one Eon launch attached and presented",
+        CONTROL_TIMEOUT,
+        |_| {
+            exits[0] = exits[0].or_else(|| launches[0].as_mut()?.child.try_wait().unwrap());
+            exits[1] = exits[1].or_else(|| launches[1].as_mut()?.child.try_wait().unwrap());
+            for _ in 0..64 {
+                let Some(socket) = &trace_socket else { break };
+                match socket.recv(&mut buf) {
+                    Ok(n) => held |= buf[..n].windows(HOLD.len()).any(|w| w == HOLD),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => panic!("trace recv failed: {e}"),
+                }
             }
-            (Some(status), None) => {
-                assert!(status.success(), "losing launch {status}: {:?}", stderrs());
-                Ok(false)
+            if exits[0].is_none()
+                && launches[1].is_none()
+                && fs::read_to_string(&held_file).unwrap_or_default() == "terminal-1\n"
+            {
+                let socket = UnixDatagram::bind(&trace_path).unwrap();
+                socket.set_nonblocking(true).unwrap();
+                trace_socket = Some(socket);
+                launches[1] = Some(launch(&errors[1], None));
             }
-            (Some(_), Some(_)) => panic!("both concurrent Eon launches exited: {:?}", stderrs()),
-            (None, None) => Err(format!("{:?}", stderrs())),
-        }
-    })
+            (held && ready_gate.exists()).then(|| fs::remove_file(&ready_gate).unwrap());
+            let orbits = fs::read_to_string(&orbit_log).unwrap_or_default();
+            if orbits.lines().count() > 1 {
+                panic!("multiple supervisors started: {:?}", stderrs());
+            }
+            let presented = fs::read(&present_log).is_ok_and(|bytes| {
+                let len = declared_message_len(&bytes).unwrap_or(usize::MAX);
+                bytes.get(len..) == Some(b"present\n")
+                    && matches!(decode_response(&bytes[..len]), Ok(Response::Snapshot(_)))
+            });
+            match exits {
+                [Some(a), Some(b)] => panic!(
+                    "both Eon launches exited ({a}, {b}; held={held}): {:?}",
+                    stderrs()
+                ),
+                [Some(s), None] if hold_probe => {
+                    panic!("supervisor exited ({s}; held={held}): {:?}", stderrs())
+                }
+                [None, Some(s)] | [Some(s), None] if !s.success() || !held => {
+                    panic!("losing launch {s} (held={held}): {:?}", stderrs())
+                }
+                [None, Some(_)] if presented => Ok(0),
+                [Some(_), None] if presented => Ok(1),
+                _ => Err(format!(
+                    "exits={exits:?} held={held} present={presented} stderr={:?}",
+                    stderrs()
+                )),
+            }
+        },
+    )
     .unwrap();
+
+    let generation = lone_generation(&runtime.join("generations")).unwrap();
     assert_eq!(fs::read_to_string(&orbit_log).unwrap().lines().count(), 1);
 
-    let listed = invoke(&binary, &runtime, &config, &["window", "ls", "--json"]);
+    let cli = |args: &[&str]| window_command(&root).args(args).output().unwrap();
+    let listed = cli(&["window", "ls", "--json"]);
     assert!(listed.status.success());
     let generation_id = generation.file_name().unwrap().to_str().unwrap();
     let listed: serde_json::Value = serde_json::from_str(stdout(&listed)).unwrap();
@@ -14595,13 +14624,8 @@ fn concurrent_launches_converge_and_generation_stop_is_owner_routed() {
     );
     assert_eq!(window["stop"]["available"], true, "{listed}");
 
-    overfill_generation_directory(&runtime);
-    let stopped = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "stop", "default", "--json"],
-    );
+    hold_probe.then(|| overfill_generation_directory(&runtime));
+    let stopped = cli(&["window", "stop", "default", "--json"]);
     assert!(
         stopped.status.success(),
         "stdout={} stderr={}",
@@ -14611,12 +14635,21 @@ fn concurrent_launches_converge_and_generation_stop_is_owner_routed() {
     assert!(stdout(&stopped).contains(&format!(
         "\"generation\":\"{generation_id}\",\"terminals\":[\"terminal-1\"]"
     )));
-    if first_is_supervisor {
-        wait_for_successful_exit(&mut first.child);
-    } else {
-        wait_for_successful_exit(&mut second.child);
-    }
+    let mut supervisor = launches[winner].take().unwrap();
+    let exit = child_exit(&mut supervisor.child, SESSION_CLEANUP_TIMEOUT + WAIT)
+        .unwrap_or_else(|e| panic!("supervisor exit ({e}): {:?}", stderrs()));
+    assert!(exit.success(), "supervisor {exit}: {:?}", stderrs());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn concurrent_launches_converge_and_generation_stop_is_owner_routed() {
+    run_launch_convergence("el", true);
+}
+
+#[test]
+fn simultaneous_cold_launches_converge_to_one_supervisor() {
+    run_launch_convergence("er", false);
 }
 
 fn quit_command(root: &Path) -> Command {

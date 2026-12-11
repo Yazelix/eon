@@ -391,40 +391,39 @@ fn timestamp() -> String {
 
 /// Opt-in benchmark diagnostics; never waits for a reader or writes the pressured disk.
 // The Venus and Orbit copies mirror this format at their own ownership boundaries.
-pub(super) fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
+pub(super) fn bench_trace(stage: &str, detail: impl std::fmt::Display) -> bool {
     if !bench_tracing() {
-        return;
+        return false;
     }
-    use std::sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
-    };
-    static SOCKET: OnceLock<Option<std::os::unix::net::UnixDatagram>> = OnceLock::new();
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SOCKET: Mutex<Option<std::os::unix::net::UnixDatagram>> = Mutex::new(None);
     static NEXT: AtomicU64 = AtomicU64::new(0);
     static LOST: AtomicU64 = AtomicU64::new(0);
-    let socket = SOCKET.get_or_init(|| {
-        let path = std::env::var_os("EON_BENCH_TRACE")?;
+    let mut slot = SOCKET.lock().unwrap_or_else(PoisonError::into_inner);
+    let socket = slot.take().or_else(|| {
         let socket = std::os::unix::net::UnixDatagram::unbound().ok()?;
         socket.set_nonblocking(true).ok()?;
-        socket.connect(path).ok()?;
+        socket.connect(std::env::var_os("EON_BENCH_TRACE")?).ok()?;
         Some(socket)
     });
-    let Some(socket) = socket else { return };
-    let Ok(time) = rustix::time::clock_gettime_dynamic(rustix::time::DynamicClockId::Known(
-        rustix::time::ClockId::Monotonic,
-    )) else {
-        return;
-    };
-    let nanos = time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64;
-    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-    let packet = format!(
-        "runtime\t{}\t{sequence}\t{nanos}\t{}\t{stage}\t{detail}",
-        std::process::id(),
-        LOST.load(Ordering::Relaxed)
-    );
-    if packet.len() > 4096 || socket.send(packet.as_bytes()).is_err() {
+    let sent = socket.as_ref().is_some_and(|socket| {
+        let time = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        let nanos = time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64;
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (pid, lost) = (process::id(), LOST.load(Ordering::Relaxed));
+        let packet = format!("runtime\t{pid}\t{seq}\t{nanos}\t{lost}\t{stage}\t{detail}");
+        packet.len() <= 4096
+            && (0..4).find_map(|_| match socket.send(packet.as_bytes()) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => None,
+                result => Some(result.is_ok()),
+            }) == Some(true)
+    });
+    if sent {
+        *slot = socket;
+    } else {
         LOST.fetch_add(1, Ordering::Relaxed);
     }
+    sent
 }
 
 /// The final event lets the benchmark reject incomplete diagnostics.
@@ -441,7 +440,7 @@ impl Drop for BenchTrace {
     }
 }
 
-fn bench_tracing() -> bool {
+pub(super) fn bench_tracing() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("EON_BENCH_TRACE").is_some())
 }

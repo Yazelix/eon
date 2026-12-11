@@ -11,7 +11,7 @@
 
 use super::{
     control::{self, Client, ControlResponse, Incoming, PendingReplies},
-    diagnostics::DiagnosticLog,
+    diagnostics::{DiagnosticLog, bench_trace, bench_tracing},
 };
 use eon_workspace_protocol::v51::{
     Action, BusyTerminals, LifecycleResponse, Request, Response, WorkspaceAction,
@@ -27,6 +27,7 @@ use std::{
 /// Clients held at once; later ones stay in the kernel's listen backlog, as
 /// every client did before the pump.
 const HELD_LIMIT: usize = 32;
+const HOLD_TRACE_ATTEMPTS: u8 = 40;
 
 /// The replies to the reads a capture answers, as normal dispatch gives them
 /// in the state before the operation that starts a terminal.
@@ -88,6 +89,7 @@ pub(super) struct StartPump {
     capture: Option<Capture>,
     held: VecDeque<Client>,
     log: Option<Arc<DiagnosticLog>>,
+    hold_trace_retries: u8,
 }
 
 impl StartPump {
@@ -138,6 +140,10 @@ impl StartPump {
     /// checks its Orbit again.
     pub(super) fn wait(&mut self, until: Instant) {
         loop {
+            if let Some(next) = self.hold_trace_retries.checked_sub(1) {
+                let done = self.held.is_empty() || bench_trace("start_pump_hold", self.held.len());
+                self.hold_trace_retries = if done { 0 } else { next };
+            }
             let listener = self
                 .listener
                 .as_ref()
@@ -197,13 +203,16 @@ impl StartPump {
         } else {
             self.pending.flush_len();
             self.held.push_back(client);
+            if bench_tracing() {
+                self.hold_trace_retries = HOLD_TRACE_ATTEMPTS;
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Capture, HELD_LIMIT, StartPump};
+    use super::{Capture, HELD_LIMIT, StartPump, bench_trace};
     use crate::{
         control::{Incoming, failure},
         test_support::TempDir,
@@ -286,7 +295,18 @@ mod tests {
         let _clients =
             ["first", "second", "third"].map(|id| send(&root, id, None, WorkspaceAction::Inspect));
         pump.wait(Instant::now() + Duration::from_millis(300));
+        // Untraced holds never arm retries; armed retries are bounded and clear when drained.
+        assert!(!crate::diagnostics::bench_tracing() && !bench_trace("start_pump_hold", 1));
+        assert_eq!(pump.hold_trace_retries, 0);
+        pump.hold_trace_retries = 2;
+        for expected in [1, 0, 0] {
+            pump.wait(Instant::now());
+            assert_eq!(pump.hold_trace_retries, expected);
+        }
+        pump.hold_trace_retries = 2;
         assert_eq!(held_ids(&mut pump), ["first", "second", "third"]);
+        pump.wait(Instant::now());
+        assert_eq!(pump.hold_trace_retries, 0);
     }
 
     #[test]
