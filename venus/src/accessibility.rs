@@ -1,6 +1,7 @@
 use crate::{
-    CellMetrics, DialogKind, DialogScene, HeadingAction, MAX_LINK_BYTES, PaneHeaderAction, Scene,
-    SceneRect, WindowMenuAction, WorkspaceFocus, WorkspaceHeaderControl, WorkspaceScene,
+    CellMetrics, DialogKind, DialogScene, HeadingAction, Hyperlink, MAX_LINK_BYTES,
+    PaneHeaderAction, Scene, SceneRect, WindowMenuAction, WorkspaceFocus, WorkspaceHeaderControl,
+    WorkspaceScene,
     scene::{
         AccessiblePosition, AccessibleRow, AccessibleSelection, AccessibleText,
         QuotaWindowIdentity, SIDEBAR_EMPTY, WorkspaceQuota,
@@ -73,9 +74,7 @@ const DIALOG_GROUP_STRIDE: u64 = 1 << 8;
 struct AccessibleLink {
     open: NodeId,
     copy: NodeId,
-    row: u16,
-    column: u16,
-    label: String,
+    link: Hyperlink<'static>,
     bounds: SceneRect,
 }
 
@@ -101,7 +100,7 @@ pub(crate) struct Snapshot {
     menu_ids: HashMap<WindowMenuAction, NodeId>,
     next_workspace_id: u64,
     links: Vec<AccessibleLink>,
-    link_identity: Option<(u64, u64)>,
+    link_epoch: Option<u64>,
     next_link_id: u64,
     /// Whether bare loopback hosts and ports are links (VEN-C5).
     detect_local_hosts: bool,
@@ -131,7 +130,7 @@ impl Snapshot {
             menu_ids: HashMap::new(),
             next_workspace_id: WORKSPACE_NODE_START,
             links: Vec::new(),
-            link_identity: None,
+            link_epoch: None,
             next_link_id: LINK_NODE_START,
             detect_local_hosts: true,
             rune: false,
@@ -198,14 +197,14 @@ impl Snapshot {
         self.workspace = workspace.cloned();
     }
 
-    fn set_links(&mut self, scene: Option<&Scene>, generation: Option<u64>) {
-        let identity = link_identity(scene, generation);
-        if self.link_identity == identity {
-            return;
+    fn set_links(&mut self, scene: Option<&Scene>, epoch: Option<u64>) {
+        let epoch = scene.and(epoch);
+        let mut kept = std::mem::take(&mut self.links);
+        if self.link_epoch != epoch {
+            kept.clear();
+            self.link_epoch = epoch;
         }
-        self.links.clear();
-        self.link_identity = identity;
-        let Some((scene, _)) = scene.zip(generation) else {
+        let Some(scene) = scene.filter(|_| epoch.is_some()) else {
             return;
         };
         let (terminal, visible) = if let Some((viewport, clip)) = self.rune_terminal {
@@ -216,27 +215,40 @@ impl Snapshot {
                 |workspace| (workspace.terminal, workspace.visible_terminal()),
             )
         };
+        // Both lists run in row order; a link over the same cells with the same URI keeps its
+        // nodes across output revisions, and every other link retires (VEN-C5).
+        let mut kept = kept.into_iter().peekable();
         self.links = visible.map_or_else(Vec::new, |visible| {
             scene
                 .hyperlinks(self.detect_local_hosts)
                 .filter_map(|link| {
                     let bounds = link.rect(terminal, self.metrics).intersection(visible)?;
-                    let open = NodeId(self.next_link_id);
-                    let copy = NodeId(
-                        self.next_link_id
-                            .checked_add(1)
-                            .expect("AccessKit link node IDs exhausted"),
-                    );
-                    self.next_link_id = self
-                        .next_link_id
-                        .checked_add(2)
-                        .expect("AccessKit link node IDs exhausted");
+                    let start = (link.row, link.column);
+                    while kept
+                        .next_if(|old| (old.link.row, old.link.column) < start)
+                        .is_some()
+                    {}
+                    let (open, copy) = match kept.next_if(|old| old.link == link) {
+                        Some(old) => (old.open, old.copy),
+                        None => {
+                            let open = NodeId(self.next_link_id);
+                            self.next_link_id = self
+                                .next_link_id
+                                .checked_add(2)
+                                .expect("AccessKit link node IDs exhausted");
+                            (open, NodeId(open.0 + 1))
+                        }
+                    };
+                    let link = Hyperlink {
+                        row: link.row,
+                        column: link.column,
+                        columns: link.columns,
+                        uri: link.uri.into_owned().into(),
+                    };
                     Some(AccessibleLink {
                         open,
                         copy,
-                        row: link.row,
-                        column: link.column,
-                        label: accessible_link_label(&link.uri),
+                        link,
                         bounds,
                     })
                 })
@@ -732,14 +744,15 @@ impl Snapshot {
             }
         }
         for link in &self.links {
+            let label = accessible_link_label(&link.link.uri);
             let mut open = bounded(Role::Link, link.bounds);
-            open.set_label(link.label.as_str());
+            open.set_label(label.as_str());
             open.add_action(Action::Click);
             nodes.push((link.open, open));
 
             // The locked AT-SPI adapter exposes Click but not CustomAction.
             let mut copy = Node::new(Role::Button);
-            copy.set_label(format!("Copy {}", link.label));
+            copy.set_label(format!("Copy {label}"));
             copy.add_action(Action::Click);
             nodes.push((link.copy, copy));
         }
@@ -887,6 +900,8 @@ impl Snapshot {
             .w_full()
             .h_full()
             .absolute(0.0, 0.0)
+            // Kept nodes take their new bounds at once; nothing here is drawn to animate.
+            .instant_changes()
             .children(projection.children(projection.nodes[&WINDOW], [0.0; 2]))
     }
 
@@ -982,8 +997,8 @@ impl Snapshot {
                 return None;
             }
             return Some(AccessibilityTarget::Link {
-                row: link.row,
-                column: link.column,
+                row: link.link.row,
+                column: link.link.column,
                 copy: link.copy == target,
             });
         }
@@ -1125,12 +1140,6 @@ impl Accessibility {
     pub fn action_target(&self, target: NodeId, action: Action) -> Option<AccessibilityTarget> {
         lock(&self.snapshot).action_target(target, action)
     }
-}
-
-fn link_identity(scene: Option<&Scene>, generation: Option<u64>) -> Option<(u64, u64)> {
-    scene
-        .zip(generation)
-        .map(|(scene, generation)| (generation, scene.revision))
 }
 
 fn accessible_link_label(uri: &str) -> String {
@@ -3812,27 +3821,63 @@ pub(crate) mod tests {
                 width: 80.0,
                 ..viewport
             };
-            let mut previous = None;
-            for (scene, uri) in [(&first_scene, "one"), (&second_scene, "two")] {
+            let narrow = SceneRect {
+                width: metrics.padding + metrics.width / 2.0,
+                ..viewport
+            };
+            // Per link (the tail never changes): Some(true) keeps, Some(false) replaces, None goes.
+            let (mut runtime, mut previous) = (None, [None; 2]);
+            for (revision, uri, epoch, clip, kept) in [
+                (1, "one", 7, clip, [Some(false); 2]),
+                (2, "one", 7, clip, [Some(true); 2]),
+                (3, "one", 7, narrow, [Some(true); 2]),
+                (4, "one", 8, narrow, [Some(false); 2]),
+                (5, "two", 8, narrow, [Some(false), Some(true)]),
+                (6, "two", 8, SceneRect::default(), [None; 2]),
+            ] {
+                let mut scene = linked_scene(revision, &format!("https://example.com/{uri}"));
+                let tail = linked_scene(revision, "https://example.com/tail");
+                (scene.rows, scene.content) = (2, [scene.content, tail.content].concat());
                 let specs = scoped.rune_update(
                     None,
                     None,
-                    Some((scene, viewport, clip)),
-                    Some(7),
+                    Some((&scene, viewport, clip)),
+                    Some(epoch),
                     Some(WorkspaceFocus::Terminal),
                     None,
                     snapshot.size,
                     metrics,
                 );
-                let id = tree_node_id(&specs, &format!("https://example.com/{uri}"));
-                let copy = tree_node_id(&specs, &format!("Copy https://example.com/{uri}"));
-                assert_eq!(node(&specs, copy).bounds(), None);
-                assert!(node(&specs, copy).supports_action(Action::Click));
-                if let Some(old) = previous {
-                    assert_eq!(scoped.action_target(old, Action::Click), None);
+                let ids = [(uri, kept[0]), ("tail", kept[1])].map(|(uri, kept)| {
+                    kept.map(|_| {
+                        let link = format!("https://example.com/{uri}");
+                        let open = tree_node_id(&specs, &link);
+                        let copy = tree_node_id(&specs, &format!("Copy {link}"));
+                        assert!(node(&specs, open).bounds().unwrap().x1 <= f64::from(clip.right()));
+                        assert_eq!(node(&specs, copy).bounds(), None);
+                        assert!(node(&specs, copy).supports_action(Action::Click));
+                        [open, copy]
+                    })
+                });
+                let links = specs.nodes.iter().filter(|(_, n)| n.role() == Role::Link);
+                assert_eq!(links.count(), kept.iter().flatten().count());
+                let tree = assert_rune_projection_in(&mut runtime, scoped.clone(), specs, 1.0);
+                let nodes = tree
+                    .nodes
+                    .iter()
+                    .map(|(id, n)| (n.author_id().unwrap_or(""), *id));
+                let held = nodes.collect::<HashMap<_, _>>();
+                for ((ids, kept), last) in ids.into_iter().zip(kept).zip(&mut previous) {
+                    let now = ids.map(|ids| (ids, ids.map(|id| held[&*scoped.rune_key(id)])));
+                    if let Some((old, reader)) = *last {
+                        let same = now.map(|now| now.0) == Some(old);
+                        assert_eq!(same, kept == Some(true), "step {revision}");
+                        assert_eq!(now.map(|now| now.1) == Some(reader), same);
+                        let live = old.map(|id| scoped.action_target(id, Action::Click).is_some());
+                        assert_eq!(live, [same; 2], "step {revision}");
+                    }
+                    *last = now;
                 }
-                previous = Some(id);
-                assert_rune_projection(scoped.clone(), specs, 1.0);
             }
         }
 
@@ -4123,7 +4168,17 @@ pub(crate) mod tests {
         }
     }
 
-    fn assert_rune_projection(snapshot: Snapshot, mut specs: TreeUpdate, scale: f32) {
+    fn assert_rune_projection(snapshot: Snapshot, specs: TreeUpdate, scale: f32) {
+        assert_rune_projection_in(&mut None, snapshot, specs, scale);
+    }
+
+    /// Projects into `runtime`, kept across calls as a window's, and returns the tree it holds.
+    fn assert_rune_projection_in(
+        runtime: &mut Option<rune::Runtime<(Snapshot, TreeUpdate, f32)>>,
+        snapshot: Snapshot,
+        mut specs: TreeUpdate,
+        scale: f32,
+    ) -> TreeUpdate {
         use accesskit_consumer::{FilterResult, common_filter};
         for (id, node) in &mut specs.nodes {
             node.set_author_id(snapshot.rune_key(*id));
@@ -4133,19 +4188,24 @@ pub(crate) mod tests {
             snapshot.size.height as f32 / scale,
         );
         let expected = accesskit_consumer::Tree::new(specs.clone(), true);
-        let mut rt = rune::Runtime::new(
-            (snapshot, specs, scale),
-            |(snapshot, specs, scale), _| {
-                snapshot
-                    .rune_view(specs, *scale)
-                    .on_a11y_action(|_: &mut (Snapshot, TreeUpdate, f32), _, _, _| true)
-            },
-            size,
-            rune::Env::new(true, scale),
-        );
+        let state = (snapshot, specs, scale);
+        let rt = runtime.get_or_insert_with(|| {
+            rune::Runtime::new(
+                state.clone(),
+                |(snapshot, specs, scale), _| {
+                    snapshot
+                        .rune_view(specs, *scale)
+                        .on_a11y_action(|_: &mut (Snapshot, TreeUpdate, f32), _, _, _| true)
+                },
+                size,
+                rune::Env::new(true, scale),
+            )
+        });
+        rt.update(|current, _| *current = state);
         rt.window_focus(true);
         rt.frame(0.0);
-        let actual = accesskit_consumer::Tree::new(rt.accessibility_tree(), true);
+        let held = rt.accessibility_tree();
+        let actual = accesskit_consumer::Tree::new(held.clone(), true);
         let mut parents = vec![(expected.state().root(), actual.state().root())];
         while let Some((expected, actual)) = parents.pop() {
             let actual = actual
@@ -4217,6 +4277,7 @@ pub(crate) mod tests {
                 parents.push((want, got));
             }
         }
+        held
     }
 
     #[test]

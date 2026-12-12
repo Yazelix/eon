@@ -71,6 +71,10 @@ names the old key and its replacement.
 - Screen readers again hear how far a scrolled-back terminal sits above live
   output, and standalone windows again offer the Return to live output action
   on the scrollback pill (`eon-r6zu7`, VEN-C7).
+- A terminal link that stays over the same cells with the same target keeps its
+  accessibility node identity while output changes other cells. When terminal
+  history scrolls, accessible elements that remain in the window, such as tabs,
+  panes and the terminal, keep theirs (`eon-4op8i`, VEN-C5).
 - Eon's Helix reloads buffers without unsaved changes when their files changed
   on disk and Helix regains focus, such as when you show the Editor popup again
   after an agent edits a file. Buffers with unsaved changes stay as they are and a

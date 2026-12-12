@@ -165,7 +165,8 @@ pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Ve
         bridge.status.clear();
     }
     let tree = bridge.tree.as_ref().map(|(stamp, tree)| {
-        rune::memo(format!("venus-a11y-{}", stamp.epoch), stamp, || {
+        // A changing key would give every node new IDs; the stamp's epoch rebuilds it instead.
+        rune::memo("venus-a11y", stamp, || {
             bridge
                 .snapshot
                 .rune_view(tree, scale)

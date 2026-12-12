@@ -5347,6 +5347,17 @@ fn scrollback_is_accessible_on_the_rune_path() {
             assert_eq!(described(&rig), Some(distance("3 rows")));
             assert_ne!(one_return(&rig), moved);
         }
+        // The terminal and its return actions, by the IDs a reader holds.
+        let ids = |rig: &HeadingRig| {
+            let tree = rig.rt.accessibility_tree();
+            let nodes = tree.nodes.iter().filter(|(_, node)| {
+                node.role() == accesskit::Role::Terminal
+                    || node.label() == Some("Return to live output")
+            });
+            nodes.map(|(id, _)| *id).collect::<Vec<_>>()
+        };
+        let kept = (rig.rt.state.app.presentation.epoch, ids(&rig));
+        assert_eq!(kept.1.len(), 2);
         // A committed scroll keeps the painted tree, its actions inert, until its frame lands.
         let app = &mut rig.rt.state.app;
         app.terminal.pending_viewport = Some(PendingViewportRequest::Scroll {
@@ -5365,6 +5376,9 @@ fn scrollback_is_accessible_on_the_rune_path() {
         report_drawn(&mut rig.rt);
         rig.frames(3);
         assert_eq!(described(&rig), Some(distance("2 rows")));
+        // The scroll moved the epoch; the nodes it did not replace keep their IDs.
+        assert_ne!(rig.rt.state.app.presentation.epoch, kept.0);
+        assert_eq!(ids(&rig), kept.1);
         one_return(&rig);
         assert_eq!(returned(&mut rig), 0, "the click before the receipt");
         // Selection hides the pill and its action; the distance stays.
