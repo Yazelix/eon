@@ -35,6 +35,10 @@ fn good(root: &Path) -> PathBuf {
     backend(root, "agy", &format!("printf '%s' '{}'", report()))
 }
 
+/// A hang watchdog, not a performance bound: a fetch returns at the fake agy's exit, which a
+/// loaded 10-core Mac took over 2 s to reach (eon-72uf5), so only a hung agy waits this long.
+const HANG: Duration = Duration::from_secs(60);
+
 fn wait(condition: impl Fn() -> bool) {
     wait_until(
         "condition did not become true",
@@ -100,7 +104,7 @@ fn google_source_resolves_absolute_executables() {
     let link = root.join("link");
     symlink(good(&root), &link).unwrap();
     assert_eq!(
-        google::fetch(&link, Duration::from_secs(2), &stopped).unwrap(),
+        google::fetch(&link, HANG, &stopped).unwrap(),
         Some(report().to_string().into_bytes())
     );
 }
@@ -119,11 +123,7 @@ fn google_commands_use_private_cwd_and_sanitized_environment() {
         &format!("{check}\nprintf '%s' '{}'", report()),
     );
     let (stopped, _stop) = std::io::pipe().unwrap();
-    assert!(
-        google::fetch(&program, Duration::from_secs(2), &stopped)
-            .unwrap()
-            .is_some()
-    );
+    assert!(google::fetch(&program, HANG, &stopped).unwrap().is_some());
     let directories = fs::read_to_string(&seen).unwrap();
     let paths = directories.lines().collect::<Vec<_>>();
     assert_eq!(paths.len(), 1);
@@ -156,11 +156,7 @@ fn google_worker_classifies_object_reports_and_nonzero_exits() {
     let (stopped, _stop) = std::io::pipe().unwrap();
     // The successful object is the red sentinel; every error case is independently checked.
     let program = good(&root);
-    assert!(
-        google::fetch(&program, Duration::from_secs(2), &stopped)
-            .unwrap()
-            .is_some()
-    );
+    assert!(google::fetch(&program, HANG, &stopped).unwrap().is_some());
     for (index, (body, exit, expected)) in [
         (
             json!({"status":"ERROR"}).to_string(),
@@ -204,7 +200,7 @@ fn google_worker_classifies_object_reports_and_nonzero_exits() {
             &format!("case-{index}"),
             &format!("printf '%s' '{body}'; exit {exit}"),
         );
-        let fetched = google::fetch(&program, Duration::from_secs(2), &stopped).and_then(|bytes| {
+        let fetched = google::fetch(&program, HANG, &stopped).and_then(|bytes| {
             google::normalize(&bytes.unwrap(), epoch_seconds().unwrap()).map(|_| ())
         });
         assert_eq!(fetched, Err(expected), "case {index}");
