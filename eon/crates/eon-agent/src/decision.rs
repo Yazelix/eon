@@ -446,8 +446,8 @@ mod tests {
     fn refuses_or_explicitly_falls_back() {
         let config = config();
         let mut r = readings(&config);
-        for reading in &mut r[..3] {
-            reading.problem = Some("unavailable".into());
+        for index in [0, 1, 2, 5] {
+            r[index].problem = Some("unavailable".into());
         }
         assert_eq!(
             select_from(&config, &r, Role::Review, None, None)

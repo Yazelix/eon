@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon agent launch|run|ps|slot|status --help` prints usage. `eon --skill`
+  shows how to start a review agent beside you, and the example agent config
+  adds a read-only Codex review backend (eon-fl52k).
 - Split workspaces now request a startup window size that accounts for the
   selected pane's share of the configured terminal columns. The compositor can
   override the request (eon-dx6af).

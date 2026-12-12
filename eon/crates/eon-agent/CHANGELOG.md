@@ -5,6 +5,10 @@ see.
 
 ## Unreleased
 
+- `launch`, `run`, `ps`, `slot` and `status` print the usage and exit 0 for
+  `--help` and `-h`. The example configuration adds `code-review`, a review-only
+  Codex backend whose interactive commands use `-s read-only -a on-request`
+  (eon-fl52k).
 - Fleet/experimental interactive pane launch (`eon agent launch --pane`,
   EON-C40 clauses 5 and 9, `eon-4q2ww`, Eon host only, hidden from user
   `--help`): pre-checks admission (quota floors, refresh, stale-reading rules,

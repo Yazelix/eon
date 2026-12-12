@@ -55,7 +55,7 @@ fn shipped_example_commands_preserve_backend_permissions_and_tui_isolation() {
             .output()
             .unwrap()
     };
-    let mut failures = Vec::new();
+    let (mut failures, mut reviewed) = (Vec::new(), false);
     // Project overlays join these commands, so they may not add a bypass either.
     let overlays: Vec<Vec<String>> = original
         .projects
@@ -104,7 +104,13 @@ fn shipped_example_commands_preserve_backend_permissions_and_tui_isolation() {
                 if !argv.iter().any(|arg| arg == "--no-daemon") {
                     failures.push(format!("{} {key} missing --no-daemon", backend.name));
                 }
-                for pair in [["-s", "workspace-write"], ["-a", "on-request"]] {
+                // A review-only backend lets an agent caller start a read-only review.
+                let sandbox = match backend.roles[..] {
+                    [Role::Review] => "read-only",
+                    _ => "workspace-write",
+                };
+                reviewed |= sandbox == "read-only";
+                for pair in [["-s", sandbox], ["-a", "on-request"]] {
                     if !argv.windows(2).any(|args| args == pair) {
                         failures.push(format!("{} {key} missing {pair:?}", backend.name));
                     }
@@ -152,6 +158,7 @@ fn shipped_example_commands_preserve_backend_permissions_and_tui_isolation() {
     assert!(!root.join("state.lock").exists());
     assert!(!root.join("log").exists());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(reviewed, "no read-only Codex review backend");
 }
 
 fn tool(name: &str) -> PathBuf {

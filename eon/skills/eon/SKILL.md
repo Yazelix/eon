@@ -91,6 +91,18 @@ tab stays as it is:
 eon pane create --tab tN --no-focus --json -- COMMAND ARGS...
 ```
 
+To start a review agent beside you, even from a shell without a terminal, run
+`eon agent launch` (Linux preview) in a pane. Pick a read-only review backend
+with `--only` (the example's `code-review`) and give an absolute brief path:
+
+```sh
+eon pane create --no-focus --json -- eon agent launch --role review --only code-review /ABS/BRIEF
+```
+
+Outside Eon, `eon agent run --role review --brief BRIEF --name NAME --timeout
+40m --json` runs a headless review. Close an agent's pane before resuming its
+session elsewhere, because providers lock an open session.
+
 ## Open files, tabs and sessions
 
 When asked to open a file for the person, run `eon edit --json -- FILE` to open

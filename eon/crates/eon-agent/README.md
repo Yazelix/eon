@@ -242,9 +242,10 @@ Paths in TOML are literal: use absolute paths; shell variables and `~` are not
 expanded. Keep personal state and logs outside the repository.
 
 The example keeps backend permission handling: agy uses `--sandbox`, and
-interactive Codex uses `-s workspace-write -a on-request`. Codex TUI commands
-also use `--no-daemon` so command execution retains the launching terminal's
-environment; include it in custom TUI and resume commands too. The headless
+interactive Codex uses `-s workspace-write -a on-request`, or `-s read-only` in
+the review-only `code-review` backend (commands follow level, not role). Codex
+TUI commands also use `--no-daemon` so command execution retains the launching
+terminal's environment (use it in custom TUI and resume commands). The headless
 `codex exec` examples retain workspace-write for implementation and read-only
 for review; they do not use the TUI-only daemon flag. Headless stdin is not a
 terminal: denied work must fail rather than be retried with permission bypass.

@@ -180,6 +180,26 @@ allow_unknown_quota = true
 medium = ["claude", "{prompt}"]
 high = ["claude", "{prompt}"]
 
+# Interactive read-only reviews on code's account, so implement keeps workspace-write.
+[[backends]]
+name = "code-review"
+account = "code"
+roles = ["review"]
+guard = ["test", "-f", "/PATH/TO/guard"]
+account_check = ["/PATH/TO/account-check"]
+excluded_roots = ["/PATH/TO/other-account-projects"]
+[backends.env]
+CODEX_HOME = "/PATH/TO/codex"
+[backends.commands]
+medium = ["codex", "--no-daemon", "-m", "MODEL", "-c", "model_reasoning_effort=high", "-s", "read-only", "-a", "on-request", "-C", "{cwd}", "--", "{prompt}"]
+high = ["codex", "--no-daemon", "-m", "MODEL", "-c", "model_reasoning_effort=xhigh", "-s", "read-only", "-a", "on-request", "-C", "{cwd}", "--", "{prompt}"]
+[backends.quota]
+parser = "eon_codex"
+[backends.limits.review]
+strictly_above_min = true
+[backends.limits.review.min_remaining]
+"*" = 0
+
 # A project: retire's directories (NAME, NAME-target and NAME-work under agents_root), and a
 # profile for agents launched or run in it. A launch selects it with --project alpha, or by
 # running in repo (any subfolder or linked worktree of it). The popup never selects one.

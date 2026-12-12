@@ -60,6 +60,14 @@ fn rota_help_texts_are_unchanged() {
         String::from_utf8(help.stdout).unwrap(),
         golden("rota-retire-help.txt")
     );
+    for command in ["launch", "run", "ps", "slot", "status"] {
+        for flag in ["--help", "-h"] {
+            let help = rota(dir.path(), &[command, flag]);
+            assert!(help.status.success(), "{command} {flag}: {help:?}");
+            let text = String::from_utf8(help.stdout).unwrap();
+            assert_eq!(text, golden("rota-help.txt"), "{command} {flag}");
+        }
+    }
 }
 
 #[test]

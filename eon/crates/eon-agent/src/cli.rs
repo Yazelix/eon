@@ -190,7 +190,12 @@ fn run(
                 .map_err(|_| (2, "arguments must be UTF-8".into()))
         })
         .collect::<Result<_, _>>()?;
-    if args == ["--help"] || args == ["-h"] {
+    let is_help = |a: &String| a == "--help" || a == "-h";
+    // Subcommands without their own help print the shared usage instead of a parse error.
+    let own_help = |c: &String| ["launch", "run", "ps", "slot", "status"].contains(&c.as_str());
+    if matches!(args.as_slice(), [h] if is_help(h))
+        || matches!(args.as_slice(), [c, h] if own_help(c) && is_help(h))
+    {
         println!("{usage}");
         if let Some(notice) = host.notice {
             println!("{notice}");
