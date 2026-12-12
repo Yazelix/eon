@@ -105,6 +105,8 @@ impl BenchInput {
             WindowEvent::KeyboardInput { event, .. } => {
                 let class = if modifier_key(event.physical_key) {
                     "modifier"
+                } else if matches!(event.physical_key, PhysicalKey::Unidentified(_)) {
+                    "unidentified"
                 } else {
                     "key"
                 };
@@ -6659,6 +6661,7 @@ impl Application {
             Some(target) => {
                 self.paste_target = Some(target);
                 self.reading_paste = true;
+                bench_trace("paste_begin", "");
                 return true;
             }
         };
@@ -6668,6 +6671,7 @@ impl Application {
 
     fn finish_paste(&mut self, result: PasteResult) {
         self.reading_paste = false;
+        bench_trace("paste_end", "");
         let target = self.paste_target.take();
         if target.is_none() || target != self.paste_target() {
             return;

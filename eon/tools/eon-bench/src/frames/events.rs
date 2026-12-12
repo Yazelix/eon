@@ -10,11 +10,11 @@
     )
 )]
 use super::*;
-use crate::launcher::OutputSize;
+use crate::{launcher::OutputSize, response};
 #[cfg(target_os = "linux")]
-use native::{directory_workers, json, pause, wait};
+use native::{directory_workers, json, pause, wait, worker_done};
 #[cfg(target_os = "linux")]
-use std::io::Write;
+use std::{io::Write, os::unix::net::UnixDatagram};
 
 #[cfg(any(target_os = "linux", test))]
 mod hyprland;
@@ -23,7 +23,7 @@ const NESTED_HINT: &str =
     "use nix run .#bench-wayland -- events --compositor hyprland --renderer /dev/dri/renderD<N>";
 
 const USAGE: &str = "eon-bench events --eon LABEL=PATH --revision LABEL=COMMIT --candidate-tree LABEL=TREE --source-tree BENCH_TREE --out NEW_DIR [OPTIONS]";
-const FIXTURES: [&str; 7] = [
+const FIXTURES: [&str; 8] = [
     "static-echo",
     "moving-caret-30",
     "moving-caret-60",
@@ -31,9 +31,10 @@ const FIXTURES: [&str; 7] = [
     "configure-storm",
     "modifier-storm",
     "seat-capability",
+    "key-dispatch",
 ];
 /// Fixtures driven by the bounded echo input method instead of fcitx5.
-const ECHO_FIXTURES: [&str; 2] = ["static-echo", "seat-capability"];
+const ECHO_FIXTURES: [&str; 3] = ["static-echo", "seat-capability", "key-dispatch"];
 /// Proactive echo commits; P0's pane reached 12,000 in one epoch.
 const ECHO_COMMITS: u64 = 2000;
 const CARET_TICKS: u64 = 120;
@@ -49,9 +50,37 @@ const REPEAT_DELAY: u64 = 300;
 const REPEAT_RATE: u64 = 25;
 // evdev key codes.
 const KEY_X: u32 = 45;
+const KEY_A: u32 = 30;
+const KEY_V: u32 = 47;
 const KEY_ESC: u32 = 1;
 const KEY_LEFTSHIFT: u32 = 42;
 const KEY_LEFTCTRL: u32 = 29;
+const KEY_KP1: u32 = 79;
+const KEY_KPENTER: u32 = 96;
+const KEY_F13: u32 = 183;
+const KEY_UNKNOWN: u32 = 240;
+#[cfg(target_os = "linux")]
+const KITTY_QUERY_REPLY: &[u8] = b"\x1b[?11u";
+const REPEAT_X: &[u8] = b"\x1b[120;1:2u";
+#[cfg(target_os = "linux")]
+const RELEASE_X: &[u8] = b"\x1b[120;1:3u";
+#[cfg(target_os = "linux")]
+const FENCE_PASTE: &[u8] = b"\x1b[200~EONFENCE\x1b[201~";
+#[cfg(target_os = "linux")]
+const DRAIN_RELEASE: &[u8] = b"\x1b[97;1:3u";
+/// Expected PTY stream after `KEY_X` press + repeats under Kitty mode 11 and bracketed paste.
+const KEY_DISPATCH_TAIL: &[u8] = concat!(
+    "\x1b[120;1:3u",
+    "\x1b[57400u\x1b[57400;1:3u",
+    "\x1b[57414u\x1b[57414;1:3u",
+    "\x1b[200~EONPASTE1\x1b[201~",
+    "\x1b[57442u\x1b[57441u",
+    "\x1b[200~EONPASTE2\x1b[201~",
+    "\x1b[57441;6:3u\x1b[57442;6:3u",
+    "\x1b[200~EONFENCE\x1b[201~",
+    "\x1b[97u\x1b[97;1:3u",
+)
+.as_bytes();
 
 pub struct Options {
     settings: suite::Settings,
@@ -70,7 +99,7 @@ fn help() -> String {
     format!(
         "{USAGE}\n\n\
 Linux/Wayland only. Private compositor with real fcitx5 (an echo input method for\n\
-static-echo and seat-capability); never the desktop or profile.\n\
+static-echo, seat-capability and key-dispatch); never the desktop or profile.\n\
   --eon, --revision, --candidate-tree, --source-tree, --renderer  as in frames\n\
   --compositor NAME       sway (default) or hyprland with .#bench-wayland\n\
   --only FIXTURE           repeat; default all: {}\n\
@@ -270,6 +299,33 @@ pub fn run_inner(options: &Options) -> Result {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn raw_stdin() -> Result<std::io::Stdin> {
+    let stdin = std::io::stdin();
+    let mut mode = rustix::termios::tcgetattr(&stdin).map_err(error)?;
+    mode.make_raw();
+    rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &mode)
+        .map_err(error)?;
+    Ok(stdin)
+}
+
+#[cfg(target_os = "linux")]
+fn poll_stdin(stdin: &std::io::Stdin, bytes: &mut [u8]) -> Result<usize> {
+    let mut fd = [rustix::event::PollFd::new(
+        stdin,
+        rustix::event::PollFlags::IN,
+    )];
+    let wait = rustix::event::Timespec {
+        tv_sec: 0,
+        tv_nsec: 20_000_000,
+    };
+    if rustix::event::poll(&mut fd, Some(&wait)).map_err(error)? > 0 {
+        rustix::io::read(stdin, bytes).map_err(error)
+    } else {
+        Ok(0)
+    }
+}
+
 /// The pane child's part of a fixture, after the frames workload's `go`.
 #[cfg(target_os = "linux")]
 pub(super) fn payload(name: &str, root: &Path, dir: &Path, deadline: Instant) -> Option<Result> {
@@ -298,24 +354,12 @@ pub(super) fn payload(name: &str, root: &Path, dir: &Path, deadline: Instant) ->
             child::publish(&dir.join("ticked"), "")
         })(),
         "held-repeat" => (|| {
-            let stdin = std::io::stdin();
-            let mut mode = rustix::termios::tcgetattr(&stdin).map_err(error)?;
-            mode.make_raw();
-            rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &mode)
-                .map_err(error)?;
+            let stdin = raw_stdin()?;
             let (mut count, mut bytes) = (0, [0; 256]);
             child::publish(&dir.join("count"), "0")?;
             while !finished() && Instant::now() < deadline {
-                let mut fd = [rustix::event::PollFd::new(
-                    &stdin,
-                    rustix::event::PollFlags::IN,
-                )];
-                let wait = rustix::event::Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 20_000_000,
-                };
-                if rustix::event::poll(&mut fd, Some(&wait)).unwrap_or(0) > 0 {
-                    let n = rustix::io::read(&stdin, &mut bytes).map_err(error)?;
+                let n = poll_stdin(&stdin, &mut bytes)?;
+                if n > 0 {
                     count += bytes[..n].iter().filter(|b| **b == b'x').count();
                     child::publish(&dir.join("count"), &count.to_string())?;
                     write!(out, "\r{count} ")
@@ -324,6 +368,38 @@ pub(super) fn payload(name: &str, root: &Path, dir: &Path, deadline: Instant) ->
                 }
             }
             Ok(())
+        })(),
+        "key-dispatch" => (|| {
+            let stdin = raw_stdin()?;
+            write!(out, "\x1b[>11u\x1b[?2004h\x1b[?u")
+                .and_then(|()| out.flush())
+                .map_err(error)?;
+            let (mut buf, mut chunk, mut ready) = (Vec::new(), [0; 256], false);
+            wait(deadline, "the final key-dispatch drain", || {
+                let n = poll_stdin(&stdin, &mut chunk)?;
+                if n == 0 && finished() {
+                    child::publish_bytes(&dir.join("bytes"), &buf)?;
+                    return Ok(true);
+                }
+                if n == 0 {
+                    return Ok(false);
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if !ready {
+                    if let Some(pos) = buf
+                        .windows(KITTY_QUERY_REPLY.len())
+                        .position(|w| w == KITTY_QUERY_REPLY)
+                    {
+                        buf.drain(..pos + KITTY_QUERY_REPLY.len());
+                        child::publish_bytes(&dir.join("bytes"), &buf)?;
+                        child::publish(&dir.join("raw"), "")?;
+                        ready = true;
+                    }
+                } else {
+                    child::publish_bytes(&dir.join("bytes"), &buf)?;
+                }
+                Ok(false)
+            })
         })(),
         // Keep the caret on the bottom row, so every height change moves it.
         "configure-storm" => (|| {
@@ -399,8 +475,35 @@ fn sample(
         "\x1b[0m\x1b[2J\x1b[HEON EVENTS READY\x1b[999;1H\x1b[?25h\x1b[2 q",
     )
     .map_err(error)?;
+    let mut collector = if fixture == "key-dispatch" {
+        let trace = Path::new(&launch.env["XDG_RUNTIME_DIR"]).join("trace");
+        let socket = UnixDatagram::bind(&trace).map_err(error)?;
+        launch
+            .env
+            .insert("EON_BENCH_TRACE".into(), trace.display().to_string());
+        launch
+            .env
+            .insert("EON_BENCH_TRACE_BLOCKING".into(), "1".into());
+        Some(response::Collector::start(
+            socket,
+            fs::File::create(dir.join("trace.tsv")).map_err(error)?,
+        )?)
+    } else {
+        None
+    };
+    let mut events = Vec::new();
     let mut nested = None;
-    let measured = drive(&mut launch, fixture, deadline, tools, &mut nested);
+    let mut kd = None;
+    let measured = drive(
+        &mut launch,
+        fixture,
+        deadline,
+        tools,
+        &mut nested,
+        collector.as_ref(),
+        &mut events,
+        &mut kd,
+    );
     let stopped = launch.stop_eon();
     let _ = child::publish(&dir.join("finish"), "");
     let _ = child::publish(&dir.join("release"), "");
@@ -423,6 +526,13 @@ fn sample(
     });
     let cleaned = launch.processes.cleanup();
     scanned.map_err(error)?;
+    let trace_ok = match collector.as_mut() {
+        Some(c) => c
+            .finish(response::COLLECTOR_STOP)
+            .and_then(|()| c.drain(&mut events))
+            .and_then(|()| response::trace_complete_for(&events, &["venus", "runtime", "orbit"])),
+        None => Ok(()),
+    };
     let own = std::process::id();
     let left = || -> Result<Vec<String>> {
         Ok(crate::launcher::namespace_processes()?
@@ -452,7 +562,40 @@ fn sample(
     if !cleaned || !left.is_empty() {
         return Err(format!("private processes remain after cleanup: {left:?}"));
     }
-    Ok(measured.and_then(|m| stopped.and(graceful).map(|()| m)))
+    Ok(measured.and_then(|(counts, failures, windows)| {
+        stopped.and(graceful).and(trace_ok)?;
+        let (mut counts, failures) = match kd {
+            Some(kd) => {
+                let log = Log::read(&dir.join("eon.log"))?;
+                key_dispatch(
+                    &log,
+                    &kd.bytes,
+                    &events,
+                    kd.step3,
+                    kd.fence_start,
+                    kd.before_fence,
+                    kd.sends,
+                )
+            }
+            None => (counts, failures),
+        };
+        // Readiness evidence: the eon.log byte offsets bounding each window; the
+        // first is where the startup barrier released.
+        if let Value::Object(fields) = &mut counts {
+            let bytes = windows.iter().map(|&b| Value::from(b as u64)).collect();
+            fields.push(("window_bytes".into(), Value::Array(bytes)));
+        }
+        Ok((counts, failures))
+    }))
+}
+
+#[cfg(target_os = "linux")]
+struct KeyDispatch {
+    step3: std::ops::Range<usize>,
+    fence_start: usize,
+    before_fence: usize,
+    sends: u64,
+    bytes: Vec<u8>,
 }
 
 /// Waits until the log stops growing across two polls 100 ms apart.
@@ -471,16 +614,23 @@ fn quiet(log: &Path, deadline: Instant) -> Result<usize> {
 }
 
 #[cfg(target_os = "linux")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows the fixture session state owned by sample()"
+)]
 fn drive<'a>(
     launch: &mut Headless,
     fixture: &str,
     deadline: Instant,
     tools: Option<&'a hyprland::Tools>,
     state: &mut Option<hyprland::Nested<'a>>,
-) -> Result<(Value, Vec<String>)> {
+    collector: Option<&response::Collector>,
+    events: &mut Vec<response::Event>,
+    kd_out: &mut Option<KeyDispatch>,
+) -> Result<(Value, Vec<String>, Vec<usize>)> {
     let dir = launch.out.clone();
     let path = dir.join("eon.log");
-    let log = || -> Result<Log> { Ok(Log::parse(&fs::read_to_string(&path).map_err(error)?)) };
+    let log = || Log::read(&path);
     let size = || fs::metadata(&path).map(|m| m.len() as usize).map_err(error);
     let sway = tools
         .map_or(Some("sway"), |tools| tools.sway.to_str())
@@ -601,8 +751,7 @@ fn drive<'a>(
             .and_then(Value::as_u64)
             .ok_or("candidate lacks pane rows".into())
     };
-    // held-repeat's sink counts: (held, leaked after the dwell).
-    let mut repeat = None;
+    let mut custom = None;
     let windows = match fixture {
         "static-echo" => {
             let echo = echo.as_mut().ok_or("missing echo")?;
@@ -648,7 +797,14 @@ fn drive<'a>(
             let (held, info) = (count()?, info.ok_or("no repeat_info")?);
             let dwell = info.1 + 3 * 1000 / info.0;
             pause(environment::monotonic_ns() + dwell * 1_000_000, deadline)?;
-            repeat = Some((held, count()?.saturating_sub(held), info));
+            custom = Some(held_repeat(
+                &log()?,
+                start,
+                fence,
+                held,
+                count()?.saturating_sub(held),
+                info,
+            ));
             vec![start, fence]
         }
         "configure-storm" => {
@@ -698,9 +854,7 @@ fn drive<'a>(
             let toggled = size()?;
             echo.as_mut().ok_or("missing echo")?.text("eon", "eon")?;
             // The echo's roundtrip put its text ahead of this Shift fence.
-            keyboard.key(KEY_LEFTSHIFT, true)?;
-            keyboard.key(KEY_LEFTSHIFT, false)?;
-            keyboard.roundtrip()?;
+            keyboard.tap(KEY_LEFTSHIFT)?;
             wait(deadline, "the fence key", || {
                 Ok(log()?.released(toggled, KEY_LEFTSHIFT))
             })?;
@@ -726,21 +880,208 @@ fn drive<'a>(
             })?;
             vec![start, quiet(&path, deadline)?]
         }
+        "key-dispatch" => {
+            let (windows, state) = drive_key_dispatch(
+                launch,
+                &dir,
+                &worker,
+                &path,
+                &mut keyboard,
+                collector.ok_or("missing trace collector")?,
+                events,
+                deadline,
+            )?;
+            *kd_out = Some(state);
+            return Ok((Value::Null, Vec::new(), windows));
+        }
         _ => return Err("unknown fixture".into()),
     };
-    let (mut counts, failures) = match repeat {
-        Some((held, leaked, info)) => {
-            held_repeat(&log()?, windows[0], windows[1], held, leaked, info)
-        }
+    let (counts, failures) = match custom {
+        Some(verdict) => verdict,
         None => judge(fixture, &log()?, &windows),
     };
-    // Readiness evidence: the eon.log byte offsets bounding each window; the
-    // first is where the startup barrier released.
-    if let Value::Object(fields) = &mut counts {
-        let bytes = windows.iter().map(|&b| Value::from(b as u64)).collect();
-        fields.push(("window_bytes".into(), Value::Array(bytes)));
+    Ok((counts, failures, windows))
+}
+
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows the fixture session state owned by drive()"
+)]
+fn drive_key_dispatch(
+    launch: &Headless,
+    dir: &Path,
+    worker: &Path,
+    log_path: &Path,
+    kb: &mut seat::Keyboard,
+    collector: &response::Collector,
+    events: &mut Vec<response::Event>,
+    deadline: Instant,
+) -> Result<(Vec<usize>, KeyDispatch)> {
+    let mut cb = seat::Clipboard::new(launch)?;
+    let bytes_path = worker.join("bytes");
+    let log = || Log::read(log_path);
+    let size = || {
+        fs::metadata(log_path)
+            .map(|m| m.len() as usize)
+            .map_err(error)
+    };
+    let pty = || fs::read(&bytes_path).map_err(error);
+    struct Pump<'a> {
+        deadline: Instant,
+        collector: &'a response::Collector,
+        cb: &'a mut seat::Clipboard,
+        ev: &'a mut Vec<response::Event>,
     }
-    Ok((counts, failures))
+    impl Pump<'_> {
+        fn until(
+            &mut self,
+            what: &str,
+            mut ok: impl FnMut(&[response::Event]) -> Result<bool>,
+        ) -> Result {
+            wait(self.deadline, what, || {
+                self.collector.drain(self.ev)?;
+                self.cb.pump()?;
+                ok(self.ev)
+            })
+        }
+    }
+    let mut p = Pump {
+        deadline,
+        collector,
+        cb: &mut cb,
+        ev: events,
+    };
+    child::publish(&dir.join("go"), "")?;
+    p.until("raw Kitty stdin", |_| Ok(worker.join("raw").is_file()))?;
+    let start = quiet(log_path, deadline)?;
+    p.collector.drain(p.ev)?;
+    let (s1, e1) = (size()?, p.ev.len());
+    kb.key(KEY_X, true)?;
+    p.until("held repeat", |_| {
+        Ok(pty()?.windows(REPEAT_X.len()).any(|w| w == REPEAT_X))
+    })?;
+    kb.key(KEY_X, false)?;
+    kb.roundtrip()?;
+    p.until("held repeat release", |ev| {
+        Ok(log()?.released(s1, KEY_X)
+            && has_input(ev, e1, "key Released", "key_released", Some("held=0"))
+            && pty()?.windows(RELEASE_X.len()).any(|w| w == RELEASE_X))
+    })?;
+    for code in [KEY_KP1, KEY_KPENTER] {
+        let (from, ev_from) = (size()?, p.ev.len());
+        kb.tap(code)?;
+        p.until("numpad release", |ev| {
+            Ok(log()?.released(from, code)
+                && has_input(ev, ev_from, "key Released", "key_released", Some("held=0")))
+        })?;
+    }
+    let (s3, step3_start) = (size()?, p.ev.len());
+    kb.tap(KEY_UNKNOWN)?;
+    p.until("unidentified key", |ev| {
+        Ok(log()?.released(s3, KEY_UNKNOWN)
+            && has_input(
+                ev,
+                step3_start,
+                "unidentified Pressed",
+                "terminal_queued",
+                None,
+            )
+            && venus_events(&ev[step3_start..], "input", Some("unidentified Released")).any(|e| {
+                response::input_has_stage(ev, e, "terminal_queued", None)
+                    && response::input_has_stage(ev, e, "key_released", Some("held=0"))
+            }))
+    })?;
+    let step3_end = p.ev.len();
+    for (text, chord) in [("EONPASTE1", false), ("EONPASTE2", true)] {
+        let before_ends = venus_events(p.ev, "paste_end", None).count();
+        p.cb.set(text)?;
+        let from = size()?;
+        let key = if chord {
+            kb.key(KEY_LEFTCTRL, true)?;
+            kb.key(KEY_LEFTSHIFT, true)?;
+            kb.modifiers(5)?;
+            KEY_V
+        } else {
+            KEY_F13
+        };
+        kb.key(key, true)?;
+        kb.roundtrip()?;
+        let bracketed = format!("\x1b[200~{text}\x1b[201~").into_bytes();
+        p.until("paste completion", |ev| {
+            Ok(pty()?.ends_with(&bracketed)
+                && venus_events(ev, "paste_end", None).count() > before_ends)
+        })?;
+        let end_seq = venus_events(p.ev, "paste_end", None)
+            .map(|e| e.seq)
+            .max()
+            .ok_or("missing paste_end")?;
+        let after = environment::monotonic_ns();
+        p.until("paste repeats", |ev| {
+            Ok(venus_events(ev, "input", Some("key Pressed"))
+                .filter(|e| e.at > after && e.seq > end_seq)
+                .count()
+                >= 2)
+        })?;
+        let rel = p.ev.len();
+        kb.key(key, false)?;
+        if chord {
+            kb.key(KEY_LEFTSHIFT, false)?;
+            kb.key(KEY_LEFTCTRL, false)?;
+            kb.modifiers(0)?;
+        }
+        kb.roundtrip()?;
+        p.until("paste drain", |ev| {
+            Ok(log()?.released(from, key)
+                && (!chord
+                    || (log()?.released(from, KEY_LEFTCTRL)
+                        && has_input(
+                            ev,
+                            rel,
+                            "modifier Released",
+                            "key_released",
+                            Some("held=0"),
+                        )))
+                && has_input(ev, rel, "key Released", "input_end", None)
+                && venus_events(ev, "paste_begin", None).count()
+                    == venus_events(ev, "paste_end", None).count())
+        })?;
+    }
+    let before_fence = venus_events(p.ev, "paste_begin", None).count();
+    p.cb.set("EONFENCE")?;
+    let (s4c, fence_start) = (size()?, p.ev.len());
+    kb.tap(KEY_F13)?;
+    p.until("fresh paste fence", |ev| {
+        Ok(
+            has_input(ev, fence_start, "key Pressed", "paste_begin", None)
+                && venus_events(ev, "paste_end", None).count() > before_fence
+                && pty()?.windows(FENCE_PASTE.len()).any(|w| w == FENCE_PASTE)
+                && log()?.released(s4c, KEY_F13)
+                && has_input(ev, fence_start, "key Released", "input_end", None),
+        )
+    })?;
+    let (s_drain, drain_ev) = (size()?, p.ev.len());
+    kb.tap(KEY_A)?;
+    p.until("PTY drain barrier", |ev| {
+        Ok(log()?.released(s_drain, KEY_A)
+            && has_input(ev, drain_ev, "key Released", "key_released", Some("held=0"))
+            && pty()?
+                .windows(DRAIN_RELEASE.len())
+                .any(|w| w == DRAIN_RELEASE))
+    })?;
+    child::publish(&dir.join("finish"), "")?;
+    p.until("drained PTY", |_| worker_done(worker))?;
+    p.collector.drain(p.ev)?;
+    Ok((
+        vec![start, size()?],
+        KeyDispatch {
+            step3: step3_start..step3_end,
+            fence_start,
+            before_fence,
+            sends: p.cb.sends(),
+            bytes: pty()?,
+        },
+    ))
 }
 
 /// fcitx5's own protocol log shows its input method bound and activated.
@@ -906,6 +1247,93 @@ fn held_repeat(
     v.done()
 }
 
+fn venus_events<'a>(
+    events: &'a [response::Event],
+    stage: &'a str,
+    detail: Option<&'a str>,
+) -> impl Iterator<Item = &'a response::Event> {
+    events.iter().filter(move |e| {
+        e.owner == "venus" && e.stage == stage && detail.is_none_or(|d| e.detail == d)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn has_input(
+    events: &[response::Event],
+    from: usize,
+    detail: &str,
+    stage: &str,
+    stage_detail: Option<&str>,
+) -> bool {
+    venus_events(&events[from..], "input", Some(detail))
+        .any(|e| response::input_has_stage(events, e, stage, stage_detail))
+}
+
+fn key_dispatch(
+    log: &Log,
+    bytes: &[u8],
+    events: &[response::Event],
+    step3: std::ops::Range<usize>,
+    fence_start: usize,
+    before_fence: usize,
+    sends: u64,
+) -> (Value, Vec<String>) {
+    let mut v = Verdict::new(log);
+    let (mut rest, mut repeats) = (bytes.strip_prefix(b"\x1b[120u"), 0u64);
+    while let Some(next) = rest.and_then(|s| s.strip_prefix(REPEAT_X)) {
+        repeats += 1;
+        rest = Some(next);
+    }
+    let slice = events.get(step3).unwrap_or(&[]);
+    let presses = venus_events(slice, "input", Some("unidentified Pressed"))
+        .filter(|e| response::input_has_stage(events, e, "terminal_queued", None))
+        .count();
+    let releases = venus_events(slice, "input", Some("unidentified Released"))
+        .filter(|e| {
+            response::input_has_stage(events, e, "terminal_queued", None)
+                && response::input_has_stage(events, e, "key_released", Some("held=0"))
+        })
+        .count();
+    let begins = venus_events(events, "paste_begin", None).count();
+    let ends = venus_events(events, "paste_end", None).count();
+    let fence_begins = venus_events(
+        events.get(fence_start..).unwrap_or(&[]),
+        "input",
+        Some("key Pressed"),
+    )
+    .filter(|e| response::input_has_stage(events, e, "paste_begin", None))
+    .count();
+    v.0.extend([
+        ("repeats".into(), repeats.into()),
+        ("pty_bytes".into(), (bytes.len() as u64).into()),
+        ("unidentified_presses".into(), (presses as u64).into()),
+        ("unidentified_releases".into(), (releases as u64).into()),
+        ("paste_begins".into(), (begins as u64).into()),
+        ("paste_ends".into(), (ends as u64).into()),
+        ("clipboard_sends".into(), sends.into()),
+    ]);
+    v.require(repeats >= 1, format!("{repeats} native repeats < 1"));
+    v.require(
+        rest == Some(KEY_DISPATCH_TAIL),
+        format!("unexpected PTY stream: {}", bytes.escape_ascii()),
+    );
+    v.require(
+        presses == 1 && releases == 1,
+        format!("unidentified trace ({presses} presses, {releases} releases) != (1, 1)"),
+    );
+    v.require(
+        begins == 3
+            && ends == 3
+            && begins == before_fence + 1
+            && ends == before_fence + 1
+            && fence_begins == 1,
+        format!(
+            "paste counts ({begins}/{ends}, before fence {before_fence}, fence presses {fence_begins}) != 3/3 fresh"
+        ),
+    );
+    v.done()
+}
+
 #[derive(Debug, PartialEq)]
 enum Kind {
     Frame,
@@ -968,6 +1396,11 @@ fn message(line: &str) -> Option<(bool, &str, &str, &str, &str)> {
 }
 
 impl Log {
+    #[cfg(target_os = "linux")]
+    fn read(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path).map_err(error)?;
+        Ok(Self::parse(&text))
+    }
     fn parse(text: &str) -> Self {
         let mut log = Log::default();
         let (mut surface, mut shell, mut toplevel) = (None, None, None);
@@ -1449,7 +1882,7 @@ mod tests {
         let args = |extra: &str| {
             format!("--out /x --eon edge=/nix/store/c/bin/eon --revision edge={hash} --candidate-tree edge={hash} --source-tree {hash} {extra}").split_whitespace().map(str::to_owned).collect::<Vec<_>>()
         };
-        assert_eq!(options(&args("")).unwrap().fixtures.len(), 7);
+        assert_eq!(options(&args("")).unwrap().fixtures.len(), 8);
         assert_eq!(options(&args("")).unwrap().compositor, "sway");
         assert!(options(&args("--compositor sway")).is_ok());
         for bad in [
@@ -1467,7 +1900,106 @@ mod tests {
             options(&args("--only held-repeat")).unwrap().fixtures,
             ["held-repeat"]
         );
+        assert_eq!(
+            options(&args("--only key-dispatch")).unwrap().fixtures,
+            ["key-dispatch"]
+        );
         assert!(options(&args("--only typing")).is_err());
         assert!(options(&args("--deadline 5")).is_err());
+    }
+
+    #[test]
+    fn key_dispatch_verifies_stream_unidentified_and_paste_fences() {
+        let ev = |seq, stage, detail| {
+            response::Event::parse(&format!("venus\t1\t{seq}\t100\t0\t{stage}\t{detail}")).unwrap()
+        };
+        let trace = vec![
+            ev(0, "input", "unidentified Pressed"),
+            ev(1, "terminal_queued", ""),
+            ev(2, "input_end", ""),
+            ev(3, "input", "unidentified Released"),
+            ev(4, "terminal_queued", ""),
+            ev(5, "key_released", "held=0"),
+            ev(6, "input_end", ""),
+            ev(7, "paste_begin", ""),
+            ev(8, "paste_end", ""),
+            ev(9, "paste_begin", ""),
+            ev(10, "paste_end", ""),
+            ev(11, "input", "key Pressed"),
+            ev(12, "paste_begin", ""),
+            ev(13, "input_end", ""),
+            ev(14, "paste_end", ""),
+        ];
+        let stream = |prefix: &[u8], tail: &[u8]| [prefix, tail].concat();
+        let good = stream(b"\x1b[120u\x1b[120;1:2u", KEY_DISPATCH_TAIL);
+        let log = Log::default();
+        // Extra repeats pass, and the clipboard send count is diagnostic only.
+        let multi = stream(b"\x1b[120u\x1b[120;1:2u\x1b[120;1:2u", KEY_DISPATCH_TAIL);
+        for (bytes, sends) in [(&good, 3), (&good, 9), (&multi, 3)] {
+            assert!(
+                key_dispatch(&log, bytes, &trace, 0..7, 11, 2, sends)
+                    .1
+                    .is_empty()
+            );
+        }
+        // Whole-stream PTY mutations: dropped repeat, repeat=false, numpad->End, leaked byte, duplicate paste, missing fence.
+        let replace = |from: &[u8], to: &[u8]| {
+            let pos = good.windows(from.len()).position(|w| w == from).unwrap();
+            [&good[..pos], to, &good[pos + from.len()..]].concat()
+        };
+        let numpad_lost = replace(b"\x1b[57400u", b"\x1b[F");
+        let paste1 = b"\x1b[200~EONPASTE1\x1b[201~";
+        let dup_paste = replace(paste1, &paste1.repeat(2));
+        let leaked = [&good[..], b"x"].concat();
+        let no_fence =
+            good[..good.len() - b"\x1b[200~EONFENCE\x1b[201~\x1b[97u\x1b[97;1:3u".len()].to_vec();
+        for (name, bytes) in [
+            ("dropped repeat", stream(b"\x1b[120u", KEY_DISPATCH_TAIL)),
+            (
+                "repeat false",
+                stream(b"\x1b[120u\x1b[120u", KEY_DISPATCH_TAIL),
+            ),
+            ("numpad lost", numpad_lost),
+            ("duplicate paste", dup_paste),
+            ("leaked trailing byte", leaked),
+            ("missing fence", no_fence),
+        ] {
+            assert!(
+                !key_dispatch(&log, &bytes, &trace, 0..7, 11, 2, 3)
+                    .1
+                    .is_empty(),
+                "{name} must fail"
+            );
+        }
+        // Trace mutations: Lang1 rewrite, unscoped terminal_queued, missing held=0, unattached/extra/stale fence paste.
+        let mut lang1 = trace.clone();
+        lang1[0].detail = "key Pressed".into();
+        lang1[3].detail = "key Released".into();
+        let mut unscoped = trace.clone();
+        unscoped[1].seq = 2;
+        unscoped[2].seq = 1;
+        let mut no_held0 = trace.clone();
+        no_held0.remove(5);
+        let mut extra_paste = trace.clone();
+        extra_paste.push(ev(15, "paste_begin", ""));
+        extra_paste.push(ev(16, "paste_end", ""));
+        let mut stray_fence = trace.clone();
+        stray_fence[12].seq = 13;
+        stray_fence[13].seq = 12;
+        for (name, events, before_fence) in [
+            ("Lang1 physical key rewrite", lang1, 2),
+            ("unscoped terminal_queued", unscoped, 2),
+            ("missing held=0", no_held0, 2),
+            ("extra paste admission", extra_paste, 2),
+            ("unattached fence paste", stray_fence, 2),
+            ("stale fence admission", trace.clone(), 3),
+        ] {
+            assert!(
+                !key_dispatch(&log, &good, &events, 0..7, 11, before_fence, 3)
+                    .1
+                    .is_empty(),
+                "{name} must fail"
+            );
+        }
     }
 }

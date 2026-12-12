@@ -173,8 +173,13 @@ pub(crate) fn grid() -> Option<(u16, u16)> {
 
 /// Writes `text` to `path` whole: aside first, then renamed into place.
 pub fn publish(path: &Path, text: &str) -> Result<(), String> {
+    publish_bytes(path, text.as_bytes())
+}
+
+/// Writes raw `data` to `path` whole: aside first, then renamed into place.
+pub(crate) fn publish_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     let aside = path.with_extension("partial");
-    std::fs::write(&aside, text)
+    std::fs::write(&aside, data)
         .and_then(|()| std::fs::rename(&aside, path))
         .map_err(|error| format!("{}: {error}", path.display()))
 }

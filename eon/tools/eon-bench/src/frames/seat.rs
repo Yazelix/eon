@@ -2,10 +2,10 @@
 //! generated bindings own the Wayland wire.
 use super::*;
 use rustix::event::PollFlags;
-use std::{io::ErrorKind::WouldBlock, os::fd::AsFd};
+use std::{io::ErrorKind::WouldBlock, io::Write, os::fd::AsFd};
 use wayland_client::backend::WaylandError;
 use wayland_client::{
-    Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
+    Connection, Dispatch, EventQueue, QueueHandle, delegate_noop, event_created_child,
     protocol::{wl_callback, wl_pointer, wl_registry, wl_seat::WlSeat},
 };
 use wayland_protocols_misc::{
@@ -18,25 +18,36 @@ use wayland_protocols_misc::{
         zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
     },
 };
-use wayland_protocols_wlr::virtual_pointer::v1::client::{
-    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
-    zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+use wayland_protocols_wlr::{
+    data_control::v1::client::{
+        zwlr_data_control_device_v1::{self, ZwlrDataControlDeviceV1},
+        zwlr_data_control_manager_v1::ZwlrDataControlManagerV1,
+        zwlr_data_control_offer_v1::ZwlrDataControlOfferV1,
+        zwlr_data_control_source_v1::{self, ZwlrDataControlSourceV1},
+    },
+    virtual_pointer::v1::client::{
+        zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+        zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+    },
 };
 
 /// The compositor resolves the includes; evdev key codes follow.
-const KEYMAP: &str = "xkb_keymap {\n xkb_keycodes { include \"evdev+aliases(qwerty)\" };\n xkb_types { include \"complete\" };\n xkb_compat { include \"complete\" };\n xkb_symbols { include \"pc+us+inet(evdev)\" };\n};\n\0";
+const KEYMAP: &str = "xkb_keymap {\n xkb_keycodes { include \"evdev+aliases(qwerty)\" };\n xkb_types { include \"complete\" };\n xkb_compat { include \"complete\" };\n xkb_symbols { include \"pc+us+inet(evdev)\"\n\
+    replace key <FK13> { [ XF86Paste ] };\n };\n};\n\0";
 
 #[derive(Default)]
 struct Registry {
     pointers: Option<ZwlrVirtualPointerManagerV1>,
     keyboards: Option<ZwpVirtualKeyboardManagerV1>,
     methods: Option<ZwpInputMethodManagerV2>,
+    clipboard: Option<ZwlrDataControlManagerV1>,
     seat: Option<WlSeat>,
     synced: bool,
     pending: bool,
     active: bool,
     done: u32,
     unavailable: bool,
+    sends: u64,
 }
 impl Dispatch<wl_registry::WlRegistry, ()> for Registry {
     fn event(
@@ -62,6 +73,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Registry {
                 }
                 "zwp_input_method_manager_v2" => {
                     state.methods = Some(registry.bind(name, 1, qh, ()));
+                }
+                "zwlr_data_control_manager_v1" => {
+                    state.clipboard = Some(registry.bind(name, 1, qh, ()));
                 }
                 "wl_seat" if state.seat.is_none() => {
                     state.seat = Some(registry.bind(name, 1, qh, ()));
@@ -104,12 +118,48 @@ impl Dispatch<ZwpInputMethodV2, ()> for Registry {
         }
     }
 }
+impl Dispatch<ZwlrDataControlDeviceV1, ()> for Registry {
+    fn event(
+        _: &mut Self,
+        _: &ZwlrDataControlDeviceV1,
+        event: zwlr_data_control_device_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_data_control_device_v1::Event::DataOffer { id } = event {
+            id.destroy();
+        }
+    }
+    event_created_child!(Registry, ZwlrDataControlDeviceV1, [
+        zwlr_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ZwlrDataControlOfferV1, ()),
+    ]);
+}
+impl Dispatch<ZwlrDataControlSourceV1, Vec<u8>> for Registry {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrDataControlSourceV1,
+        event: zwlr_data_control_source_v1::Event,
+        payload: &Vec<u8>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_data_control_source_v1::Event::Send { fd, .. } = event {
+            let mut file = fs::File::from(fd);
+            if file.write_all(payload).is_ok() {
+                state.sends += 1;
+            }
+        }
+    }
+}
 delegate_noop!(Registry: ignore WlSeat);
 delegate_noop!(Registry: ignore ZwlrVirtualPointerManagerV1);
 delegate_noop!(Registry: ignore ZwlrVirtualPointerV1);
 delegate_noop!(Registry: ignore ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Registry: ignore ZwpVirtualKeyboardV1);
 delegate_noop!(Registry: ignore ZwpInputMethodManagerV2);
+delegate_noop!(Registry: ignore ZwlrDataControlManagerV1);
+delegate_noop!(Registry: ignore ZwlrDataControlOfferV1);
 
 /// One client connection to the private compositor, shared by every device.
 struct Display {
@@ -276,6 +326,12 @@ impl Keyboard {
         self.keyboard.key(milliseconds(), key, u32::from(pressed));
         self.display.flush()
     }
+    pub fn tap(&mut self, key: u32) -> Result {
+        let at = milliseconds();
+        self.keyboard.key(at, key, 1);
+        self.keyboard.key(at, key, 0);
+        self.display.roundtrip()
+    }
     pub fn modifiers(&self, depressed: u32) -> Result {
         self.keyboard.modifiers(depressed, 0, 0, 0);
         self.display.flush()
@@ -346,6 +402,60 @@ impl Echo {
 impl Drop for Echo {
     fn drop(&mut self) {
         self.method.destroy();
+        let _ = self.display.flush();
+    }
+}
+
+/// A private Wayland selection owner serving plain text via data-control.
+pub(super) struct Clipboard {
+    display: Display,
+    device: ZwlrDataControlDeviceV1,
+    source: Option<ZwlrDataControlSourceV1>,
+}
+impl Clipboard {
+    pub fn new(launch: &Headless) -> Result<Self> {
+        let mut display = Display::connect(launch)?;
+        let device = display
+            .state
+            .clipboard
+            .as_ref()
+            .ok_or("private compositor lacks data-control protocol")?
+            .get_data_device(display.seat()?, &display.queue.handle(), ());
+        display.roundtrip()?;
+        Ok(Self {
+            display,
+            device,
+            source: None,
+        })
+    }
+    pub fn set(&mut self, text: &str) -> Result {
+        let source = self
+            .display
+            .state
+            .clipboard
+            .as_ref()
+            .ok_or("private compositor lacks data-control protocol")?
+            .create_data_source(&self.display.queue.handle(), text.as_bytes().to_vec());
+        source.offer("text/plain;charset=utf-8".into());
+        self.device.set_selection(Some(&source));
+        if let Some(old) = self.source.replace(source) {
+            old.destroy();
+        }
+        self.display.roundtrip()
+    }
+    pub fn pump(&mut self) -> Result {
+        self.display.dispatch(Duration::ZERO)
+    }
+    pub fn sends(&self) -> u64 {
+        self.display.state.sends
+    }
+}
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        if let Some(source) = self.source.take() {
+            source.destroy();
+        }
+        self.device.destroy();
         let _ = self.display.flush();
     }
 }

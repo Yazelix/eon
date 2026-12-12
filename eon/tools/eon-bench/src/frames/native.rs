@@ -15,20 +15,33 @@ fn load_guard(mode: &str, limit: f64, start: f64, end: f64) -> Result {
     Ok(())
 }
 
-pub(super) fn wait(
+pub(super) fn wait(deadline: Instant, what: &str, ready: impl FnMut() -> Result<bool>) -> Result {
+    wait_on(Instant::now, deadline, what, ready)
+}
+/// Reads the clock `now` after each `ready`, so a success seen after the deadline fails.
+fn wait_on(
+    mut now: impl FnMut() -> Instant,
     deadline: Instant,
     what: &str,
     mut ready: impl FnMut() -> Result<bool>,
 ) -> Result {
     loop {
         suite::interrupt::check()?;
-        if ready()? {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
+        let ready = ready()?;
+        if now() >= deadline {
             return Err(format!("deadline waiting for {what}"));
         }
+        if ready {
+            return Ok(());
+        }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+/// Whether the pane child in `dir` published its status; any status but `0` fails.
+pub(super) fn worker_done(dir: &Path) -> Result<bool> {
+    match fs::read_to_string(dir.join("done")) {
+        Ok(status) if status != "0" => Err(format!("terminal workload failed: done={status}")),
+        status => Ok(status.is_ok()),
     }
 }
 pub(super) fn pause(until: u64, deadline: Instant) -> Result {
@@ -562,14 +575,8 @@ impl Session {
         child::publish(&dir.join("finish"), "")?;
         wait(self.deadline, "successful workload completion", || {
             let dirs = directory_workers(&dir)?;
-            for dir in &dirs {
-                if let Ok(status) = fs::read_to_string(dir.join("done"))
-                    && status != "0"
-                {
-                    return Err("terminal workload failed".into());
-                }
-            }
-            Ok(dirs.iter().all(|d| d.join("done").is_file()))
+            dirs.iter()
+                .try_fold(true, |all, d| Ok(worker_done(d)? && all))
         })?;
         let after_image = if cell.scroll() {
             Some(capture(&self.launch, self.deadline, cell, "after.ppm")?)
@@ -1081,6 +1088,29 @@ pub(super) fn write_manifest(dir: &Path) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn worker_done_accepts_only_a_successful_final_drain() {
+        let dir = std::env::temp_dir().join(format!("eon-bench-drain-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(worker_done(&dir), Ok(false));
+        // A failed final read or write leaves an earlier `bytes` snapshot that may match.
+        child::publish(&dir.join("done"), "1").unwrap();
+        assert!(worker_done(&dir).is_err());
+        child::publish(&dir.join("done"), "0").unwrap();
+        assert_eq!(worker_done(&dir), Ok(true));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn wait_fails_a_success_seen_after_its_deadline() {
+        // `ready` starts before the deadline; the injected clock passes it only inside `ready`.
+        let start = Instant::now();
+        let (now, deadline) = (std::cell::Cell::new(start), start + Duration::from_secs(1));
+        let late = || {
+            now.set(deadline);
+            Ok(true)
+        };
+        assert!(wait_on(|| now.get(), deadline, "a late success", late).is_err());
+    }
     #[test]
     fn observation_window_retains_required_nullable_completion_revision() {
         let observed=Value::parse(r#"{"venus_pid":3,"setup_revision":7,"completion_revision":9,"begin_ns":100,"input_stop_ns":200,"end_ns":300}"#).unwrap();

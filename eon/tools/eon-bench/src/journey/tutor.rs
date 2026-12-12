@@ -734,7 +734,7 @@ pub(super) fn run(journey: &mut Journey, receipt: &mut Receipt<'_>) -> Result {
     receipt.record("detach-and-return", "check", || {
         reattach(journey, &collector, caller, &companion)
     })?;
-    collector.finish()
+    collector.finish(crate::response::COLLECTOR_STOP)
 }
 
 #[cfg(test)]

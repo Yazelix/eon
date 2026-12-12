@@ -658,7 +658,29 @@ dependency decision does not establish public-distribution proof.
     outstanding native paste cannot grow the worker queue indefinitely.
 - **Version policy:** the pin moves only by a reviewed fork commit on a
   protected branch. Each move updates the `rev` in both manifests and the
-  Nix hash, and repeats the lock alignment and the checks above.
+  Nix hash, and repeats the lock alignment and the checks above. Every Rune
+  pin bump also proves the native window hook's key dispatch on Linux x86_64
+  (private headless Sway with lavapipe from `.#bench`) from a clean candidate
+  checkout:
+
+  ```sh
+  set -euo pipefail
+  test -z "$(git status --porcelain)"
+  EON="$(nix build --no-link --print-out-paths .#default)/bin/eon"
+  BENCH="$(nix build --no-link --print-out-paths .#bench)/bin/eon-bench"
+  REV="$(git rev-parse HEAD)"
+  TREE="$(git rev-parse 'HEAD^{tree}')"
+  OUT_DIR="$(mktemp -d)/events"
+  timeout 240s "$BENCH" events --only key-dispatch \
+    --eon "edge=$EON" --revision "edge=$REV" --candidate-tree "edge=$TREE" \
+    --source-tree "$TREE" --renderer lavapipe --out "$OUT_DIR"
+  ```
+
+  Pass means exit `0`, `$OUT_DIR/result.json` has `"result": "pass"`, and
+  `$OUT_DIR/key-dispatch-edge/receipt.json` has `"result": "pass"` and
+  `"failures": []`. This replaces the retired `native_window_hook_dispatch`
+  witness in `Yazelix/eon-rune` (`eon-f95zo`), which can be deleted at the
+  next Rune rebase.
 - **Rejected:**
   - Switching the workspace to `fetchCargoVendor`: it changes every Rust
     vendor and the notice tooling's paths.

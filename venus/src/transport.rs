@@ -1691,7 +1691,11 @@ pub fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
     let socket = SOCKET.get_or_init(|| {
         let path = std::env::var_os("EON_BENCH_TRACE")?;
         let socket = std::os::unix::net::UnixDatagram::unbound().ok()?;
-        socket.set_nonblocking(true).ok()?;
+        let blocking = std::env::var("EON_BENCH_TRACE_BLOCKING").as_deref() == Ok("1");
+        socket.set_nonblocking(!blocking).ok()?;
+        socket
+            .set_write_timeout(blocking.then_some(Duration::from_secs(1)))
+            .ok()?;
         socket.connect(path).ok()?;
         Some(socket)
     });
@@ -1705,6 +1709,7 @@ pub fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
         LOST.load(Ordering::Relaxed)
     );
     if packet.len() > 4096 || socket.send(packet.as_bytes()).is_err() {
+        let _ = socket.set_nonblocking(true);
         LOST.fetch_add(1, Ordering::Relaxed);
     }
 }

@@ -2172,7 +2172,7 @@ pub(crate) fn built_worker_output_bound() -> usize {
     bounds.unwrap().output_bytes as usize
 }
 
-/// Opt-in diagnostics; only untimed tests request blocking delivery, never disk writes.
+/// Opt-in diagnostics; blocking delivery waits a bounded time, then drops; never disk writes.
 // The Venus and Runtime copies mirror this format at their own ownership boundaries.
 #[doc(hidden)]
 pub fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
@@ -2195,6 +2195,9 @@ pub fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
         socket
             .set_nonblocking(cfg!(target_os = "macos") || !blocking)
             .ok()?;
+        socket
+            .set_write_timeout(blocking.then_some(Duration::from_secs(1)))
+            .ok()?;
         socket.connect(path).ok()?;
         Some((socket, blocking))
     });
@@ -2216,24 +2219,30 @@ pub fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
         std::process::id(),
         LOST.load(Ordering::Relaxed)
     );
+    // Linux: at most four attempts in total (the send plus up to three interrupt retries, as in
+    // the Runtime copy), each bounded at 1 s, so one record waits at most about 4 s.
     let sent = packet.len() <= 4096
-        && loop {
+        && (0..4).find_map(|_| {
             #[cfg(target_os = "macos")]
             if *blocking {
-                break platform::send_bench_trace(
-                    || socket.send(packet.as_bytes()),
-                    Duration::from_secs(60),
-                    &DROP_MODE,
-                )
-                .is_ok();
+                return Some(
+                    platform::send_bench_trace(
+                        || socket.send(packet.as_bytes()),
+                        Duration::from_secs(60),
+                        &DROP_MODE,
+                    )
+                    .is_ok(),
+                );
             }
-            let result = socket.send(packet.as_bytes());
-            match result {
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                result => break result.is_ok(),
+            match socket.send(packet.as_bytes()) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => None,
+                result => Some(result.is_ok()),
             }
-        };
+        }) == Some(true);
     if !sent {
+        // Linux: later records drop and count. Darwin sets DROP_MODE in send_bench_trace
+        // when its 60 s retry timeout expires.
+        let _ = socket.set_nonblocking(true);
         LOST.fetch_add(1, Ordering::Relaxed);
     }
 }

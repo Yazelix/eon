@@ -122,17 +122,17 @@ fn failure(error: impl std::fmt::Display) -> String {
 }
 
 #[derive(Clone, Debug)]
-struct Event {
-    owner: String,
-    pid: u32,
-    seq: u64,
-    at: u64,
-    lost: u64,
-    stage: String,
-    detail: String,
+pub(crate) struct Event {
+    pub(crate) owner: String,
+    pub(crate) pid: u32,
+    pub(crate) seq: u64,
+    pub(crate) at: u64,
+    pub(crate) lost: u64,
+    pub(crate) stage: String,
+    pub(crate) detail: String,
 }
 impl Event {
-    fn parse(line: &str) -> Result<Self> {
+    pub(crate) fn parse(line: &str) -> Result<Self> {
         let fields: Vec<_> = line.splitn(7, '\t').collect();
         if fields.len() != 7 {
             return Err("incomplete trace packet".into());
@@ -150,12 +150,16 @@ impl Event {
 }
 
 fn trace_complete(events: &[Event]) -> Result {
+    trace_complete_for(events, &["venus", "runtime", "orbit", "fixture"])
+}
+
+pub(crate) fn trace_complete_for(events: &[Event], owners: &[&str]) -> Result {
     let mut processes = BTreeMap::<u32, Vec<&Event>>::new();
     for event in events {
         processes.entry(event.pid).or_default().push(event);
     }
-    for owner in ["venus", "runtime", "orbit", "fixture"] {
-        if !events.iter().any(|event| event.owner == owner) {
+    for owner in owners {
+        if !events.iter().any(|event| event.owner == *owner) {
             return Err(format!("missing {owner} instrumentation"));
         }
     }
@@ -214,7 +218,12 @@ fn primary_inputs<'a>(events: &'a [Event], class: &str) -> Vec<&'a Event> {
         .filter(|e| e.owner == "venus" && e.stage == "input" && e.detail == class)
         .collect()
 }
-fn input_has_stage(events: &[Event], input: &Event, stage: &str) -> bool {
+pub(crate) fn input_has_stage(
+    events: &[Event],
+    input: &Event,
+    stage: &str,
+    detail: Option<&str>,
+) -> bool {
     let end = events
         .iter()
         .filter(|e| {
@@ -226,13 +235,15 @@ fn input_has_stage(events: &[Event], input: &Event, stage: &str) -> bool {
         .min_by_key(|e| e.seq);
     end.is_some_and(|end| {
         end.stage == "input_end"
-            && events.iter().any(|e| {
-                e.owner == "venus"
-                    && e.pid == input.pid
-                    && e.seq > input.seq
-                    && e.seq < end.seq
-                    && e.stage == stage
-            })
+            && (stage == "input_end"
+                || events.iter().any(|e| {
+                    e.owner == "venus"
+                        && e.pid == input.pid
+                        && e.seq > input.seq
+                        && e.seq < end.seq
+                        && e.stage == stage
+                        && detail.is_none_or(|d| e.detail == d)
+                }))
     })
 }
 fn receipts_match(events: &[Event], pid: u32, count: u32, expected: usize) -> bool {
@@ -320,6 +331,7 @@ impl Picture {
     }
 }
 
+pub(crate) const COLLECTOR_STOP: Duration = Duration::from_secs(5);
 pub(crate) struct Collector {
     receiver: mpsc::Receiver<Event>,
     alive: Arc<AtomicBool>,
@@ -327,7 +339,7 @@ pub(crate) struct Collector {
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Collector {
-    pub(crate) fn start(socket: UnixDatagram, file: File) -> Result<Self> {
+    pub(crate) fn start(socket: UnixDatagram, file: impl Write + Send + 'static) -> Result<Self> {
         socket
             .set_read_timeout(Some(Duration::from_millis(20)))
             .map_err(failure)?;
@@ -422,9 +434,31 @@ impl Collector {
         ))
     }
 
-    pub(crate) fn finish(&mut self) -> Result {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn drain(&self, out: &mut Vec<Event>) -> Result {
+        for event in self.receiver.try_iter() {
+            if out.len() >= 250_000 {
+                return Err("trace record bound exceeded".into());
+            }
+            out.push(event);
+        }
+        if self.failed.load(Ordering::Relaxed) {
+            return Err("trace collector lost records or could not write its log".into());
+        }
+        Ok(())
+    }
+
+    /// Stops the reader; a log write still stalled after `limit` fails instead of hanging.
+    pub(crate) fn finish(&mut self, limit: Duration) -> Result {
         self.alive.store(false, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
+            let stop = Instant::now() + limit;
+            while !thread.is_finished() {
+                if Instant::now() >= stop {
+                    return Err("trace collector did not stop".into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
             thread.join().map_err(|_| "trace collector panicked")?;
         }
         if self.failed.load(Ordering::Relaxed) {
@@ -435,7 +469,7 @@ impl Collector {
 }
 impl Drop for Collector {
     fn drop(&mut self) {
-        let _ = self.finish();
+        let _ = self.finish(COLLECTOR_STOP);
     }
 }
 
@@ -986,7 +1020,7 @@ fn measure(
     let ingress = primary_inputs(&events, primary);
     let rejected = ingress
         .iter()
-        .any(|input| input_has_stage(&events, input, "input_rejected"));
+        .any(|input| input_has_stage(&events, input, "input_rejected", None));
     let mut verdict = classify(lower, upper, options.bound.as_nanos() as u64, rejected);
     if upper.is_none()
         && events
@@ -1339,7 +1373,7 @@ fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> 
             session.pump()?;
             let events = &session.events[first_event..];
             let inputs = primary_inputs(events, primary);
-            if inputs.len() == 1 && input_has_stage(events, inputs[0], "input_consumed") {
+            if inputs.len() == 1 && input_has_stage(events, inputs[0], "input_consumed", None) {
                 break;
             }
             if Instant::now() >= deadline {
@@ -1354,7 +1388,8 @@ fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> 
             .cloned()
             .collect();
         let inputs = primary_inputs(&events, primary);
-        let consumed = inputs.len() == 1 && input_has_stage(&events, inputs[0], "input_consumed");
+        let consumed =
+            inputs.len() == 1 && input_has_stage(&events, inputs[0], "input_consumed", None);
         let leaked = events
             .iter()
             .any(|e| e.stage == "fixture_input" || e.stage == "terminal_queue");
@@ -1640,7 +1675,7 @@ pub fn run(options: &Options) -> Result {
                     "private process cleanup did not finish; runtime roots retained".into(),
                 );
             }
-            let collected = session.collector.finish();
+            let collected = session.collector.finish(COLLECTOR_STOP);
             session.pump()?;
             events = session.events.clone();
             collected?;
@@ -2016,6 +2051,18 @@ use std::os::fd::AsFd;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn collector_finish_fails_while_an_unread_full_pipe_stalls_its_log() {
+        let (_reader, log) = std::io::pipe().unwrap();
+        rustix::io::ioctl_fionbio(&log, true).unwrap();
+        while rustix::io::write(&log, &[0]).is_ok() {}
+        rustix::io::ioctl_fionbio(&log, false).unwrap();
+        let (socket, sender) = UnixDatagram::pair().unwrap();
+        sender.send(b"venus\t1\t0\t1\t0\tstart\t").unwrap();
+        let mut collector = Collector::start(socket, log).unwrap();
+        assert!(collector.finish(Duration::from_millis(50)).is_err());
+    }
     #[test]
     fn classification_keeps_late_missing_and_uncertain_separate() {
         assert_eq!(classify(20, Some(40), 50, false), Verdict::OnTime);
@@ -2081,8 +2128,8 @@ mod tests {
         ];
         let key = primary_inputs(&events, "key Pressed");
         let pointer = primary_inputs(&events, "pointer Pressed");
-        assert!(!input_has_stage(&events, key[0], "input_consumed"));
-        assert!(input_has_stage(&events, pointer[0], "input_consumed"));
+        assert!(!input_has_stage(&events, key[0], "input_consumed", None));
+        assert!(input_has_stage(&events, pointer[0], "input_consumed", None));
         let mut no_key = events.clone();
         no_key.remove(0);
         assert!(primary_inputs(&no_key, "key Pressed").is_empty());
@@ -2092,7 +2139,12 @@ mod tests {
             event(6, "input_rejected", "geometry"),
             event(7, "input_end", ""),
         ]);
-        assert!(!input_has_stage(&released, pointer[0], "input_rejected"));
+        assert!(!input_has_stage(
+            &released,
+            pointer[0],
+            "input_rejected",
+            None
+        ));
         let mut receipts = vec![Event::parse("fixture\t2\t1\t100\t0\tfixture_input\t7").unwrap()];
         assert!(receipts_match(&receipts, 2, 7, 1));
         assert!(!receipts_match(&receipts, 3, 7, 1));

@@ -15,7 +15,7 @@ use std::{
     process,
     sync::{Arc, Mutex, PoisonError},
     thread::{self, JoinHandle},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const RETAINED_LOGS: usize = 20;
@@ -401,9 +401,15 @@ pub(super) fn bench_trace(stage: &str, detail: impl std::fmt::Display) -> bool {
     static LOST: AtomicU64 = AtomicU64::new(0);
     let mut slot = SOCKET.lock().unwrap_or_else(PoisonError::into_inner);
     let socket = slot.take().or_else(|| {
+        let path = std::env::var_os("EON_BENCH_TRACE")?;
         let socket = std::os::unix::net::UnixDatagram::unbound().ok()?;
-        socket.set_nonblocking(true).ok()?;
-        socket.connect(std::env::var_os("EON_BENCH_TRACE")?).ok()?;
+        let blocking = LOST.load(Ordering::Relaxed) == 0
+            && std::env::var("EON_BENCH_TRACE_BLOCKING").as_deref() == Ok("1");
+        socket.set_nonblocking(!blocking).ok()?;
+        socket
+            .set_write_timeout(blocking.then_some(Duration::from_secs(1)))
+            .ok()?;
+        socket.connect(path).ok()?;
         Some(socket)
     });
     let sent = socket.as_ref().is_some_and(|socket| {

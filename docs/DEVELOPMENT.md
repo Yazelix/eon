@@ -1711,20 +1711,30 @@ add no benchmark tables or charts to the repository.
 ### Venus event-path fixtures
 
 `eon-bench events` takes the same candidate, tree and `--renderer` flags as
-`frames` and runs seven fixtures on the private Sway: static-echo,
+`frames` and runs eight fixtures on the private Sway: static-echo,
 moving-caret-30, moving-caret-60, held-repeat, configure-storm,
-modifier-storm and seat-capability (`--only` selects them). Each uses a
-virtual keyboard and real fcitx5, or a bounded echo input method for
-static-echo and seat-capability. Seat-capability adds and removes a virtual
-pointer, waits until Venus logs a `wl_pointer` release, then requires the
-echo's preedit and commit to reach Venus with no text-input destroy. It is the
-first events fixture without an AppKit twin: AppKit has no per-seat or
+modifier-storm, seat-capability and key-dispatch (`--only` selects them). Each
+uses a virtual keyboard and real fcitx5, or a bounded echo input method for
+static-echo, seat-capability and key-dispatch. Seat-capability adds and removes
+a virtual pointer, waits until Venus logs a `wl_pointer` release, then requires
+the echo's preedit and commit to reach Venus with no text-input destroy. It is
+the first events fixture without an AppKit twin: AppKit has no per-seat or
 per-device text-input object, so no Darwin event can drive it, and the AppKit
 static-echo and moving-caret twins cover marked text and commit. No other
-fixture may cite it as precedent without its own recorded approval. Each
-cell writes `receipt.json` with pass, fail or error and its window counts, all
-judged from Venus's own `WAYLAND_DEBUG=client` log; `result.json` gathers the
-cells. A cell that leaves private processes behind stops the remaining cells.
+fixture may cite it as precedent without its own recorded approval.
+Key-dispatch verifies the Rune window hook end to end on Linux Wayland: it
+drives a held key repeat, numpad keys (`KEY_KP1` and `KEY_KPENTER`), an
+unidentified physical key (`KEY_UNKNOWN`), a remapped `XF86Paste` key
+(`<FK13>`), and `Ctrl+Shift+V` (both held past paste completion) plus a fresh
+`EONFENCE` paste tap over `zwlr_data_control_v1`, collecting `EON_BENCH_TRACE`
+through `response::Collector` and matching the whole Kitty `\x1b[>11u` +
+bracketed-paste PTY stream. Key-dispatch is Linux-only (`eon-f95zo`, approved
+under the owner's delegation, 2026-12-11, with its macOS AppKit twin tracked
+in `eon-wogyx`). Each cell writes `receipt.json` with pass, fail or error and
+its window counts, judged from Venus's `WAYLAND_DEBUG=client` log (plus
+`EON_BENCH_TRACE` and raw PTY bytes for key-dispatch); `result.json` gathers
+the cells. A cell that leaves private processes behind stops the remaining
+cells.
 
 To run the same fixtures on Hyprland nested in the private Sway, use
 `nix run .#bench-wayland -- events --compositor hyprland
@@ -1732,9 +1742,10 @@ To run the same fixtures on Hyprland nested in the private Sway, use
 Select a render node you can open read/write. The test package pins Hyprland
 0.57.2 with Aquamarine 0.16 for the nested configure fix and a Sway parent
 advertising xdg-shell v6. The configure fixture resizes the private parent and
-checks the size at both compositors. Seat-capability is proven on Sway only;
-on Hyprland, select the other fixtures with `--only`. Retire each pin or
-override once the baseline packages pass the same nested receipts.
+checks the size at both compositors. Seat-capability and key-dispatch are
+proven on Sway only; on Hyprland, select the other fixtures with `--only`.
+Retire each pin or override once the baseline packages pass the same nested
+receipts.
 
 ## Sources of truth
 
