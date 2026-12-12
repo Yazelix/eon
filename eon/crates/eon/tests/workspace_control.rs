@@ -359,7 +359,7 @@ fn config_check_validates_offline_without_changing_state() {
     assert!(!path.exists());
     let defaults = run(&config, &["config", "defaults"]);
     assert!(defaults.status.success());
-    let sources: [(&str, &[&str]); 8] = [
+    let sources: [(&str, &[&str]); 10] = [
         ("", &[]),
         (stdout(&defaults), &[]),
         ("[panels]\nheading = 'connected'\n", &[]),
@@ -377,6 +377,19 @@ fn config_check_validates_offline_without_changing_state() {
             &[],
         ),
         ("[keys]\ninput_lock = 'Alt+Shift+P'\n", &[]),
+        (
+            "terminal.focus_color = 'custom:#b207fb'\n\
+             terminal.cursor_trail_color = 'preset:ice'\n\
+             updates.nix_profile = '/profile'\n\
+             updates.nix_entry = 'eon'\n\
+             updates.allowed_signers = '/signers'\n",
+            &[],
+        ),
+        (
+            "updates.bundle_prefix = '/bundle'\n\
+             \"terminal.focus_color\" = \"future\\u0000value\"\n",
+            &["terminal.focus_color"],
+        ),
     ];
     for (source, unknown) in sources {
         fs::write(&path, source).unwrap();
@@ -384,36 +397,59 @@ fn config_check_validates_offline_without_changing_state() {
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
         assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
     }
-    // `eon config check` surfaces every warning kind in human stderr and JSON.
-    fs::write(
-        &path,
-        "[terminal]\nfont_sise = 18\n[bar]\nwidgets = ['cpu', 'future_widget']\n\
-         [keys]\nrelease = ['alt+m', 'Alt+X', 'F6', 'not-a-chord']\n\
-         [agents]\nterminal_access = 'future'\n[popups.git]\nkeybinding = 'Alt+K'\n",
-    )
-    .unwrap();
-    let human = run(&config, &["config", "check"]);
-    let json = run(&config, &["config", "check", "--json"]);
-    assert!(human.status.success() && json.status.success());
-    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    // `eon config check` surfaces every warning kind in human stderr and JSON,
+    // and keeps warn-and-skip / disabled-popup NUL inputs non-fatal.
     let f = path.to_string_lossy().escape_debug().to_string();
-    let (mut want, mut lines) = (Vec::new(), String::new());
-    for spec in [
-        "unknown-key|terminal.font_sise|ignoring unknown setting terminal.font_sise in @",
-        "unknown-list-value|bar.widgets|ignoring unknown bar.widgets name \"future_widget\" in @",
-        "unknown-list-value|keys.release|ignoring unknown keys.release chord \"Alt+X\" in @",
-        "unknown-list-value|keys.release|ignoring unknown keys.release chord \"F6\" in @",
-        "unknown-list-value|keys.release|ignoring unknown keys.release chord \"not-a-chord\" in @",
-        "unknown-trust-value|agents.terminal_access|unknown agents.terminal_access value \"future\" in @; \"none\" takes effect at supervisor start",
-        "reserved-focus-key|popups.git.keybinding|popups.git.keybinding Alt+K in @ is reserved for moving focus; popup git loads without a key",
+    for (source, specs) in [
+        (
+            "[terminal]\nfont_sise = 18\n[bar]\nwidgets = ['cpu', 'future_widget']\n\
+             [keys]\nrelease = ['alt+m', 'Alt+X', 'F6', 'not-a-chord']\n\
+             [agents]\nterminal_access = 'future'\n[popups.git]\nkeybinding = 'Alt+K'\n",
+            &[
+                "unknown-key|terminal.font_sise|ignoring unknown setting terminal.font_sise in @",
+                "unknown-list-value|bar.widgets|ignoring unknown bar.widgets name \"future_widget\" in @",
+                "unknown-list-value|keys.release|ignoring unknown keys.release chord \"Alt+X\" in @",
+                "unknown-list-value|keys.release|ignoring unknown keys.release chord \"F6\" in @",
+                "unknown-list-value|keys.release|ignoring unknown keys.release chord \"not-a-chord\" in @",
+                "unknown-trust-value|agents.terminal_access|unknown agents.terminal_access value \"future\" in @; \"none\" takes effect at supervisor start",
+                "reserved-focus-key|popups.git.keybinding|popups.git.keybinding Alt+K in @ is reserved for moving focus; popup git loads without a key",
+            ][..],
+        ),
+        (
+            "[bar]\nwidgets = [\"cpu\\u0000\"]\n[keys]\nrelease = [\"Alt+M\\u0000\"]\n\
+             [agents]\nterminal_access = \"none\\u0000\"\n\
+             [popups.user-extra]\nenabled = false\ncommand = [\"run\", \"arg\\u0000\"]\n\
+             keybinding = \"Alt+\\u0000\"\nlabel = \"x\\u0000\"\n",
+            &[
+                "unknown-list-value|bar.widgets|ignoring unknown bar.widgets name \"cpu\\0\" in @",
+                "unknown-list-value|keys.release|ignoring unknown keys.release chord \"Alt+M\\0\" in @",
+                "unknown-trust-value|agents.terminal_access|unknown agents.terminal_access value \"none\\0\" in @; \"none\" takes effect at supervisor start",
+            ][..],
+        ),
     ] {
-        let [c, k, m]: [&str; 3] = spec.splitn(3, '|').collect::<Vec<_>>().try_into().unwrap();
-        let d = format!("eon: {}", m.replace('@', &f));
-        want.push(serde_json::json!({"code": c, "key": k, "detail": d}));
-        lines.push_str(&format!("{d}\n"));
+        fs::write(&path, source).unwrap();
+        let human = run(&config, &["config", "check"]);
+        let json = run(&config, &["config", "check", "--json"]);
+        assert!(human.status.success() && json.status.success());
+        let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        let (mut want, mut lines) = (Vec::new(), String::new());
+        for spec in specs {
+            let [c, k, m]: [&str; 3] = spec.splitn(3, '|').collect::<Vec<_>>().try_into().unwrap();
+            let d = format!("eon: {}", m.replace('@', &f));
+            want.push(serde_json::json!({"code": c, "key": k, "detail": d}));
+            lines.push_str(&format!("{d}\n"));
+        }
+        assert_eq!(value["warnings"], serde_json::Value::Array(want));
+        assert_eq!(String::from_utf8_lossy(&human.stderr), lines);
+        assert!(!human.stderr.contains(&0));
+        assert!(
+            value["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|warning| !warning["detail"].as_str().unwrap().contains('\0'))
+        );
     }
-    assert_eq!(value["warnings"], serde_json::Value::Array(want));
-    assert_eq!(String::from_utf8_lossy(&human.stderr), lines);
     for arguments in [&["config", "--help"][..], &["config", "check", "--help"]] {
         let help = run(&config, arguments);
         assert!(help.status.success(), "{help:?}");
@@ -466,6 +502,8 @@ fn config_check_reports_validation_and_read_failures_as_data() {
         assert_eq!(value["error"]["code"], code);
         let diagnostic = value["error"]["detail"].as_str().unwrap();
         assert!(diagnostic.contains(detail), "{value}");
+        assert!(!diagnostic.contains('\0'), "{value}");
+        assert!(!human.stderr.contains(&0), "{human:?}");
         let warnings = config_check_warnings(&human, &value, unknown);
         assert!(String::from_utf8_lossy(&human.stderr[warnings..]).contains(diagnostic));
         if discover {
@@ -476,6 +514,47 @@ fn config_check_reports_validation_and_read_failures_as_data() {
         }
     };
     for (source, detail) in [
+        (
+            "terminal.focus_color = \"custom:#b207fb\\u0000\"",
+            "terminal.focus_color must not contain NUL: \"custom:#b207fb\\0\"",
+        ),
+        (
+            "terminal.cursor_trail_color = \"preset:ice\\U00000000\"",
+            "terminal.cursor_trail_color must not contain NUL: \"preset:ice\\0\"",
+        ),
+        (
+            "updates.nix_profile = \"/profile\\u0000\"\nupdates.nix_entry = 'eon'",
+            "updates.nix_profile must not contain NUL: \"/profile\\0\"",
+        ),
+        (
+            "updates.nix_entry = \"eon\\u0000\"\nupdates.nix_profile = '/profile'",
+            "updates.nix_entry must not contain NUL: \"eon\\0\"",
+        ),
+        (
+            "updates.bundle_prefix = \"/prefix\\x00\"",
+            "updates.bundle_prefix must not contain NUL: \"/prefix\\0\"",
+        ),
+        (
+            "updates.allowed_signers = \"/signers\\u0000\"",
+            "updates.allowed_signers must not contain NUL: \"/signers\\0\"",
+        ),
+        (
+            "shell.command = [\"eon-nu\", \"arg\\u0000\"]",
+            "shell.command must not contain NUL: \"arg\\0\"",
+        ),
+        (
+            "editor.command = [\"nvim\", \"arg\\u0000\"]",
+            "editor.command must not contain NUL: \"arg\\0\"",
+        ),
+        (
+            "popups.user-extra.command = [\"run\", \"arg\\u0000\"]\n\
+             popups.user-extra.keybinding = 'Alt+Shift+B'",
+            "popups.user-extra.command must not contain NUL: \"arg\\0\"",
+        ),
+        (
+            "popups.agent.command = \"auto\\u0000\"",
+            "popups.agent.command must not contain NUL: \"auto\\0\"",
+        ),
         ("broken = [", "line 1"),
         ("[panels]\nheading = 'inline'", "heading"),
         ("[terminal]\nfont_size = 'large'", "font_size"),
@@ -496,7 +575,7 @@ fn config_check_reports_validation_and_read_failures_as_data() {
         ),
         (
             "[bar]\ndisk_path = \"/data\\u0000x\"",
-            "bar.disk_path must not contain NUL",
+            "bar.disk_path must not contain NUL: \"/data\\0x\"",
         ),
         ("[keys]\nrelease = 'Alt+M'", "release"),
         (

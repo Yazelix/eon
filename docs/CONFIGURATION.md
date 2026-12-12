@@ -7,7 +7,12 @@ After editing, run `eon config check` to check for settings Eon would reject at
 startup or during later use. It needs no running Eon and changes no state; a
 missing file uses this build's defaults. It exits 0 when valid, 1 on read or
 validation failure, and 2 for invalid arguments. Errors name the file and the
-key or source location when available. `eon config check --json` returns
+key or source location when available. `terminal.focus_color`,
+`terminal.cursor_trail_color`, `bar.disk_path`, `updates.nix_profile`,
+`updates.nix_entry`, `updates.bundle_prefix`, `updates.allowed_signers`,
+`shell.command`, `editor.command`, and `command` of enabled `[popups.<id>]`
+tables reject decoded NUL bytes and report the setting key and escaped value;
+disabled popups keep their existing behaviour. `eon config check --json` returns
 `{path, valid, error, warnings}`, with `error` null or `{code, detail}`; see
 [Exit status](USAGE.md#exit-status) for the error codes. Once every value
 parses with the right type, it reports configuration warnings on stderr in
@@ -2093,11 +2098,11 @@ pair replaces the entire configured target. `updates.allowed_signers` is unset
 until independent signer setup supplies an absolute OpenSSH allowed-signers
 file outside the managed prefix; direct Install refuses without one. Eon never
 supplies or fetches a key.
-Relative paths, parent traversal and mixed targets fail. A CLI Nix pair bypasses
-configuration loading. Other calls, including `--check --prefix`, read
-configuration and the signer setting; parse errors fail with
-`invalid-configuration`. A CLI prefix bypasses
-configured target validation while retaining the signer setting.
+Relative paths, parent traversal, NUL bytes and mixed targets fail. A CLI Nix
+pair bypasses configuration loading. Other calls, including `--check --prefix`,
+read configuration and the signer setting; parse errors and NUL in
+`updates.allowed_signers` fail with `invalid-configuration`. A CLI prefix
+bypasses configured target validation while retaining the signer setting.
 
 ```toml
 [updates]

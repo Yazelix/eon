@@ -142,6 +142,14 @@ fn update_target_present(source: &str) -> Result<bool, String> {
         .any(|key| updates.contains_key(*key)))
 }
 
+fn reject_nul(key: &str, value: impl AsRef<OsStr>) -> Result<(), String> {
+    let value = value.as_ref();
+    if value.as_bytes().contains(&0) {
+        return Err(format!("{key} must not contain NUL: {value:?}"));
+    }
+    Ok(())
+}
+
 impl UpdateSettings {
     fn resolve(mut self, explicit: bool) -> Result<Self, String> {
         let absolute = |path: &Path| {
@@ -150,6 +158,9 @@ impl UpdateSettings {
                     .components()
                     .any(|part| part == std::path::Component::ParentDir)
         };
+        if let Some(path) = &self.allowed_signers {
+            reject_nul("updates.allowed_signers", path)?;
+        }
         if self
             .allowed_signers
             .as_deref()
@@ -162,6 +173,15 @@ impl UpdateSettings {
             self.nix_entry = None;
             self.bundle_prefix = None;
             return Ok(self);
+        }
+        if let Some(path) = &self.nix_profile {
+            reject_nul("updates.nix_profile", path)?;
+        }
+        if let Some(entry) = &self.nix_entry {
+            reject_nul("updates.nix_entry", entry)?;
+        }
+        if let Some(path) = &self.bundle_prefix {
+            reject_nul("updates.bundle_prefix", path)?;
         }
         match (&self.nix_profile, &self.nix_entry, &self.bundle_prefix) {
             (None, None, None) => (),
@@ -279,9 +299,7 @@ fn bar_widget(name: &str) -> bool {
 /// The absolute path `value` names: itself when absolute, or under `home` for `~` and `~/...`.
 /// `~` under a HOME that is unset or relative names no path.
 fn disk_path(value: &str, home: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
-    if value.contains('\0') {
-        return Err("bar.disk_path must not contain NUL".into());
-    }
+    reject_nul("bar.disk_path", value)?;
     // Redundant slashes after `~/` stay under `home`: `~//data` is `home/data`.
     let under_home = if value == "~" {
         Some("")
@@ -1477,7 +1495,8 @@ fn resolve_editor(
             None => return Ok(None),
         },
         Some(PopupCommandSetting::Argv(argv)) => argv,
-        Some(PopupCommandSetting::Named(_)) => {
+        Some(PopupCommandSetting::Named(value)) => {
+            reject_nul("editor.command", &value)?;
             return Err(
                 "editor.command must be a direct argv array, such as command = [\"nvim\"]".into(),
             );
@@ -1747,6 +1766,12 @@ fn resolve_terminal(
             ));
         }
     }
+    if let Some(color) = &terminal.focus_color {
+        reject_nul("terminal.focus_color", color)?;
+    }
+    if let Some(color) = &terminal.cursor_trail_color {
+        reject_nul("terminal.cursor_trail_color", color)?;
+    }
     if terminal.font_fallbacks.len() > 8 {
         return Err("terminal.font_fallbacks accepts at most eight families".into());
     }
@@ -1947,16 +1972,20 @@ fn configured_popup_command(
     id: &str,
     command: PopupCommandSetting,
 ) -> Result<PopupCommand, String> {
+    let key = format!("popups.{id}.command");
     match command {
         PopupCommandSetting::Named(value) if id == "agent" && value == "auto" => {
             Ok(PopupCommand::AgentAuto)
         }
-        PopupCommandSetting::Named(_) => Err(format!(
-            "popups.{id}.command must be a direct argv array{}",
-            if id == "agent" { " or \"auto\"" } else { "" }
-        )),
+        PopupCommandSetting::Named(value) => {
+            reject_nul(&key, &value)?;
+            Err(format!(
+                "{key} must be a direct argv array{}",
+                if id == "agent" { " or \"auto\"" } else { "" }
+            ))
+        }
         PopupCommandSetting::Argv(argv) => {
-            validate_argv(&format!("popups.{id}.command"), &argv)?;
+            validate_argv(&key, &argv)?;
             Ok(PopupCommand::Argv(
                 argv.into_iter().map(Into::into).collect(),
             ))
@@ -1974,8 +2003,8 @@ fn validate_argv<S: AsRef<OsStr>>(key: &str, argv: &[S]) -> Result<(), String> {
     if argv.len() > 128 {
         return Err(format!("{key} accepts at most 128 arguments"));
     }
-    if argv.iter().any(|argument| bytes(argument).contains(&0)) {
-        return Err(format!("{key} must not contain NUL"));
+    for argument in argv {
+        reject_nul(key, argument)?;
     }
     if argv
         .iter()
@@ -2671,8 +2700,8 @@ fn shell_config(settings: ShellSettings, defaults: &Defaults) -> Result<ShellCon
     if shell.command.is_empty() || shell.command[0].is_empty() {
         return Err("shell.command must not be empty".into());
     }
-    if shell.command.iter().any(|argument| argument.contains('\0')) {
-        return Err("shell.command must not contain NUL".into());
+    for argument in &shell.command {
+        reject_nul("shell.command", argument)?;
     }
     Ok(shell)
 }
@@ -3696,13 +3725,21 @@ mod tests {
         for text in [
             "bundle_prefix = 'relative'",
             "bundle_prefix = '/a/../b'",
+            "bundle_prefix = \"/b\\u0000\"",
             "nix_entry = 'eon'",
             "nix_profile = '/p'\nnix_entry = 'eon'\nbundle_prefix = '/b'",
+            "nix_profile = \"/p\\u0000\"\nnix_entry = 'eon'",
+            "nix_profile = '/p'\nnix_entry = \"e\\u0000\"",
         ] {
             assert!(parse(text).resolve(false).is_err(), "{text}");
             assert!(parse(text).resolve(true).unwrap().bundle_prefix.is_none());
         }
         assert!(parse("allowed_signers = 'relative'").resolve(true).is_err());
+        let nul = "updates.allowed_signers must not contain NUL: \"/s\\0\"";
+        for explicit in [false, true] {
+            let err = parse("allowed_signers = \"/s\\u0000\"").resolve(explicit);
+            assert_eq!(err.unwrap_err(), nul);
+        }
         let settings = parse("bundle_prefix = '/p'\nallowed_signers = '/s'")
             .resolve(true)
             .unwrap();
@@ -3806,8 +3843,8 @@ mod tests {
                 "{value}"
             );
         }
-        let nul_err = Err("bar.disk_path must not contain NUL".into());
         for value in ["/data\0x", "~/data\0x", "\0"] {
+            let nul_err = Err(format!("bar.disk_path must not contain NUL: {value:?}"));
             for home in [home(), None] {
                 assert_eq!(disk_path(value, home), nul_err, "{value:?}");
             }

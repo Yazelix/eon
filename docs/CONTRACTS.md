@@ -1299,6 +1299,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   `eon config check [--json]` reports all four configuration warning codes,
   and unknown `keys.release` entries and `agents.terminal_access` strings
   follow EON-C28 instead of failing configuration load.
+  Amended on 2026-12-12 by `eon-zbsip` (approved under the owner's delegation,
+  2026-12-12): string settings consumed by launch arguments, paths, or update
+  targets reject decoded NUL bytes with the setting key and escaped value.
 - **Consumer:** People and agents inspecting Eon configuration defaults and
   paths, checking configuration or importing Nova configuration, Eon terminals
   launched under Nushell or Bash,
@@ -1334,7 +1337,16 @@ names its socket. CLI JSON names a session `session` and a terminal
     with a diagnostic on stderr; a closed pipe retains the validation exit status
     without a diagnostic. Checking configuration does not establish availability
     of external programs, files or services used at runtime. It checks settings
-    Eon would reject at startup or during later use. After a successful typed
+    Eon would reject at startup or during later use. Decoded U+0000 (NUL) bytes
+    are rejected by the consuming resolvers for `terminal.focus_color`,
+    `terminal.cursor_trail_color`, `bar.disk_path`, `updates.nix_profile`,
+    `updates.nix_entry`, `updates.bundle_prefix`, `updates.allowed_signers`,
+    `shell.command`, `editor.command`, and enabled `popups.<id>.command`,
+    reporting the dotted setting key and escaped value (other consumed string
+    settings continue to reject NUL through their existing enum, shortcut, or
+    control-character checks). Unknown keys, EON-C28 warn-and-skip list and
+    trust values (`bar.widgets`, `keys.release`, `agents.terminal_access`), and
+    disabled popup settings keep their existing behavior. After a successful typed
     parse, it reports each configuration warning (unknown setting keys,
     skipped unknown list values, unknown trust values resolved closed, and
     popup bindings on reserved focus keys), even if a resolver rejects a known
@@ -9341,6 +9353,9 @@ reference to existing pane creation, not by the unapproved targeting beads.
   Amended on 2026-11-19 (approved by the lead under Lucca's standing
   delegation) by `eon-6zoxr`: read-only local diagnostics.
   Amended on 2026-12-01 (approved by eon-desk, item 3) by `eon-28737`: direct-install prefix checks.
+  Amended on 2026-12-12 by `eon-zbsip` (approved under the owner's delegation,
+  2026-12-12): `updates.*` settings reject decoded NUL bytes with
+  `invalid-configuration`.
 - **Consumer:** A person or local agent acting as that person, using full
   Eon's product CLI or its future Commands/menu action to inspect or update
   one installation. eonbase is outside this scope.
@@ -9621,13 +9636,17 @@ reference to existing pane creation, not by the unapproved targeting beads.
   `updates.nix_profile` and `updates.nix_entry` select one profile/entry
   pair; `updates.bundle_prefix` selects an existing managed prefix and
   excludes that pair; `updates.allowed_signers` names an absolute,
-  independently trusted signer-file path. A half pair, conflicting targets
-  or relative path returns `outcome: failed`, a non-null error with code
-  `invalid-configuration`, stage `resolve`, exit 1 and no mutation. Unset target
+  independently trusted signer-file path. A half pair, conflicting targets,
+  relative path, or decoded NUL byte in a validated `updates.*` value returns
+  `outcome: failed`, a non-null error with code `invalid-configuration` naming
+  the setting and escaped value on NUL, stage `resolve`, exit 1 and no
+  mutation. Unset target
   means validated unambiguous discovery, never all profiles or a new prefix;
   unset signers refuses direct Install. CLI selectors replace the entire
   configured target, so a prefix CLI override does not retain a configured
-  profile. Add keys only with their consuming implementation and document
+  profile (it skips configured target validation while still validating
+  `updates.allowed_signers`, including against NUL, and a CLI profile/entry
+  pair skips configuration loading). Add keys only with their consuming implementation and document
   defaults in `docs/CONFIGURATION.md` and config-defaults output then.
   Manual-only checking is fixed initially for network consent/support cost;
   there is no single-value check setting. Periodic scheduling, its interval

@@ -10,6 +10,11 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Eon rejects decoded NUL bytes in `terminal.focus_color`,
+  `terminal.cursor_trail_color`, and `updates.*`, and reports the setting key
+  and escaped offending value on NUL for those settings as well as
+  `bar.disk_path`, `shell.command`, `editor.command`, and enabled popup
+  commands in `eon config check` (eon-zbsip).
 - `eon agent launch|run|ps|slot|status --help` prints usage. `eon --skill`
   shows how to start a review agent beside you, and the example agent config
   adds a read-only Codex review backend (eon-fl52k).
