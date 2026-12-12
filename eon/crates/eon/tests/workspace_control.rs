@@ -12499,6 +12499,7 @@ fn terminals_drop_the_launching_agents_tool_settings() {
     let root = temporary_directory();
     let runtime = root.join("runtime");
     let config = root.join("config");
+    let state = root.join("state");
     configure_mock_desktop(&config);
     let stop = root.join("stop");
     let orbit = root.join("orbit");
@@ -12532,6 +12533,8 @@ fn terminals_drop_the_launching_agents_tool_settings() {
         .env("EON_ORBIT", &orbit)
         .env("EON_VENUS", &venus)
         .env("EON_TEST_STOP", &stop)
+        .env("XDG_STATE_HOME", &state)
+        .env_remove("LC_CTYPE")
         .envs([
             ("CLAUDECODE", "1"),
             ("GIT_EDITOR", "true"),
@@ -12568,18 +12571,36 @@ fn terminals_drop_the_launching_agents_tool_settings() {
     for name in ["CLAUDECODE", "GIT_EDITOR", "CODEX_CI", "PAGER", "LC_ALL"] {
         assert_eq!(value(name), None, "{name} reaches the terminal");
     }
-    // Fails when Codex's forced locale survives a desktop session that has its own.
-    assert_eq!(value("LANG").as_deref(), Some("pt_BR.UTF-8"));
     assert_eq!(value("EDITOR").as_deref(), Some("hx"));
     assert_eq!(
         value("CURL_CA_BUNDLE"),
         None,
         "update-check certificates reach the terminal"
     );
+    // Fails when Codex's forced locale survives a desktop session that has its own. EON-C9
+    // keeps it only when the read misses its second, as on a loaded host (eon-ima14).
+    let timeout = "so terminals drop LC_ALL and keep LANG=C.UTF-8 instead of taking the \
+                   desktop's: systemctl --user show-environment gave no answer within 1 s";
+    match desktop_locale_notes(&state).as_slice() {
+        [] => assert_eq!(value("LANG").as_deref(), Some("pt_BR.UTF-8")),
+        [note] if note.ends_with(timeout) => assert_eq!(value("LANG").as_deref(), Some("C.UTF-8")),
+        notes => panic!("the desktop-locale read failed: {notes:?}"),
+    }
 
     fs::write(&stop, "").unwrap();
     wait_for_successful_exit(&mut supervisor.child);
     fs::remove_dir_all(root).unwrap();
+}
+
+/// The supervisor's notes that it cannot read the desktop session's locale (EON-C9).
+fn desktop_locale_notes(state: &Path) -> Vec<String> {
+    fs::read_dir(state.join("eon/logs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .flat_map(|path| log_lines(&path))
+        .filter(|line| line.contains("Cannot read the desktop session's locale"))
+        .collect()
 }
 
 #[test]
@@ -12658,13 +12679,7 @@ fn a_failed_desktop_locale_read_is_probed_and_noted_once() {
     assert_eq!(value("LC_ALL"), None);
     // Venus and the terminal both started; the user manager ran once.
     assert_eq!(log_lines(&probes), ["probe"]);
-    let notes = fs::read_dir(state.join("eon/logs"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_file())
-        .flat_map(|path| log_lines(&path))
-        .filter(|line| line.contains("Cannot read the desktop session's locale"))
-        .collect::<Vec<_>>();
+    let notes = desktop_locale_notes(&state);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(
         notes[0].ends_with(
