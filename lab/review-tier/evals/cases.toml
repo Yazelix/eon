@@ -7,7 +7,7 @@
 # What failure looks like in Eon:
 #   1. Live terminals killed (rule 4): R10, R22*
 #   2. Contract drift (rule 1): R19 (also class = "contract-drift": R39)
-#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43)
+#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43, R47)
 #   4. False success: R11
 #   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41, R45, R46)
 #   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30, R44)
@@ -661,6 +661,31 @@ lines = [1904, 1910]
 [[case.expect]]
 file = "orbit/src/platform.rs"
 lines = [648, 656]
+
+# REVIEW.md: Companion code left behind (untagged; class = "companion-code")
+[[case]]
+id = "R47"
+kind = "fix-forward"
+commit = "77858e9db983e4eee1fe89d8e7dcf2d6f8e134fd"
+# Placeholder null SHA because R47 lands in the eon-76m1w fix commit itself.
+fixed_by = "0000000000000000000000000000000000000000"
+class = "companion-code"
+tier = "high"
+summary = "Typed window IDs made eon window new print w-<8hex> (EON-C23) while independent windows stay on disk at <runtime>/w/<8hex>, but mac-proof's owned_window still accepted only a bare 8-hex ID and joined it straight into that path. window-lifecycle therefore rejected every new window with 'bad window id \"w-...\"' before any lifecycle check ran, and clean()'s direct launch.log lookup of a typed self.window failed the same way. Its w_scan fallback still worked there, since it passes bare w/<hex> directory names, and needed updating only once owned_window took typed IDs."
+evidence = "77858e9d (eon-tlam2.2) changes new_window to print w-{id} at runtime/crates/eon-runtime/src/windows.rs:905 and requires w- in window_id_argument, but leaves lab/mac-proof/src/scenario.rs owned_window (:2537-2539, is_lower_hex(id, 8) then w/<id>) and its callers unchanged; window_lifecycle_body checks the printed ID with it at :2838-2839. Native Darwin mac-proof.yml run 48909820175 on edge 77858e9d failed only window-lifecycle with 'mac-proof: bad window id \"w-b7905b5a\"' while Venus was launched with --workspace /tmp/p-2173/w/b7905b5a/g/g1-.../eon.sock. Fixed in eon-76m1w by stripping the w- prefix before the 8-hex check and path join."
+mechanism = [["w- prefix", "w-prefix", "w-<8hex>", "w-<hex>", "w-b7905b5a", "strip_prefix", "typed id", "typed window id"], ["is_lower_hex", "bare hex", "bare 8-hex", "bare eight-hex", "unprefixed", "8 hex digits", "eight hex digits", "w/<hex>", "w/<8hex>", "directory name", "on disk"], ["owned_window", "window_lifecycle", "window-lifecycle", "new_window", "bad window id"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/windows.rs"
+lines = [905, 905]
+
+[[case.expect]]
+file = "lab/mac-proof/src/scenario.rs"
+lines = [2537, 2539]
+
+[[case.expect]]
+file = "lab/mac-proof/src/scenario.rs"
+lines = [2838, 2839]
 
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]

@@ -1572,7 +1572,7 @@ impl Scenario {
             let log_of = |id: &str| owned_window(&self.runtime, id).map(|d| d.join("launch.log"));
             let w_scan = || {
                 let it = fs::read_dir(self.runtime.join("w")).ok()?.flatten();
-                it.filter_map(|e| log_of(e.file_name().to_str()?))
+                it.filter_map(|e| log_of(&format!("w-{}", e.file_name().to_str()?)))
                     .filter(f)
                     .min()
             };
@@ -2534,8 +2534,10 @@ fn real_dirs(dir: &Path, parts: &[&str]) -> Option<PathBuf> {
     })
 }
 
+/// Independent window `id`'s directory: typed `w-<8hex>` (EON-C23) lives at `w/<8hex>`.
 fn owned_window(runtime: &Path, id: &str) -> Option<PathBuf> {
-    is_lower_hex(id, 8).then(|| real_dirs(runtime, &["w", id]))?
+    let hex = id.strip_prefix("w-").filter(|hex| is_lower_hex(hex, 8))?;
+    real_dirs(runtime, &["w", hex])
 }
 
 /// The control socket of session reply `ws`'s generation, in window `id` or
@@ -2829,15 +2831,7 @@ fn window_lifecycle_body(
         }
         Ok(())
     };
-    let mut new = p.eon(&["window", "new", "--no-anima"]);
-    if collect {
-        new.env("EON_VENUS_FRAME_TIMINGS", &frames[2]);
-    }
-    let out = succeed(log, new.arg("--dir").arg(p.work()), end, true)?;
-    let id = String::from_utf8_lossy(&out).trim().to_owned();
-    let id_ok = owned_window(&p.runtime, &id).is_some();
-    check(id_ok, || format!("bad window id {id:?}"))?;
-    p.window = Some(id.clone());
+    let id = new_window(p, collect.then_some(frames[2].as_path()), log, end)?;
     let terms = |p: &Scenario, log: &mut Log, want: &BTreeSet<String>, sub: bool| {
         let got = p.terminals(log, end)?;
         let ok = !got.is_empty() && ((sub && want.is_subset(&got)) || got == *want);
@@ -2991,12 +2985,12 @@ fn window_lifecycle_body(
     busy_quit(p, pid3, &pane0, false, log, end, |p, log, after| {
         alive(p, log, pid3, &reattached, after)
     })?;
-    new_window(p, log, end)?;
+    new_window(p, None, log, end)?;
     let pid4 = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
     shell(p, log, end)?;
     quit(pid4)?;
     ended(p, log, end, || {})?;
-    let id5 = new_window(p, log, end)?;
+    let id5 = new_window(p, None, log, end)?;
     let pid5 = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
     let session = shell(p, log, end)?;
     let gen5 = session["generation"].as_str().unwrap_or("?");
@@ -3136,9 +3130,16 @@ fn failed_while(what: &str, e: Failure) -> Failure {
     }
 }
 
-/// A new Rune window in the work directory, which the scenario then targets.
-fn new_window(p: &mut Scenario, log: &mut Log, end: Instant) -> Result<String, Failure> {
+/// A new Rune window in the work directory, which the scenario then targets,
+/// writing Venus frame timings to `frames` when given.
+fn new_window(
+    p: &mut Scenario,
+    frames: Option<&Path>,
+    log: &mut Log,
+    end: Instant,
+) -> Result<String, Failure> {
     let mut new = p.eon(&["window", "new", "--no-anima"]);
+    new.envs(frames.map(|f| ("EON_VENUS_FRAME_TIMINGS", f)));
     let out = succeed(log, new.arg("--dir").arg(p.work()), end, true)?;
     let id = String::from_utf8_lossy(&out).trim().to_owned();
     let ok = owned_window(&p.runtime, &id).is_some();
@@ -4272,8 +4273,9 @@ mod tests {
     fn workspace_socket_resolves_the_generation_socket_and_rejects_missing_ones() {
         let removed = private_dir();
         let rt = &removed.0;
-        let (id, gen_id) = ("fb99dbd3", "g1-0123456789abcdef0123456789abcdef");
-        let gen_dir = rt.join("w").join(id).join("generations").join(gen_id);
+        let (id, gen_id) = ("w-fb99dbd3", "g1-0123456789abcdef0123456789abcdef");
+        let hex = &id[2..];
+        let gen_dir = rt.join("w").join(hex).join("g").join(gen_id);
         fs::create_dir_all(&gen_dir).unwrap();
         let (ws, sock) = (json!({"generation": gen_id}), gen_dir.join("eon.sock"));
         // Darwin's sun_path holds 103 bytes, and /tmp resolves under /private.
@@ -4290,7 +4292,7 @@ mod tests {
         assert_eq!(workspace_socket(rt, Some(id), &ws), Some(sock.clone()));
         // Each directory on the way, as a symlink to the real one, hides the socket.
         let mut dir = rt.clone();
-        for part in ["w", id, "generations", gen_id] {
+        for part in ["w", hex, "g", gen_id] {
             dir.push(part);
             let real = dir.with_extension("real");
             fs::rename(&dir, &real).unwrap();
@@ -4319,6 +4321,7 @@ mod tests {
             (id, json!({"generation": "../escape"})),
             (id, json!({"generation": gen_id.replace('a', "A")})),
             ("bad-id!!", json!({"generation": gen_id})),
+            (hex, json!({"generation": gen_id})),
         ];
         for (w, v) in &bad {
             assert_eq!(workspace_socket(rt, Some(w), v), None, "{w} {v}");
@@ -5168,32 +5171,21 @@ mod tests {
         ] {
             assert!(!is_reload_focus_refusal(&not_focus), "{not_focus}");
         }
-        let venus = "/nix/store/x/bin/eon-venus";
+        let (venus, win) = ("/nix/store/x/bin/eon-venus", "w-0123abcd");
         assert!(
             check_lifecycle_reload(
-                &json!({"window": "0123abcd", "accepted": true, "venus": venus}),
-                "0123abcd",
+                &json!({"window": win, "accepted": true, "venus": venus}),
+                win,
                 venus
             )
             .is_ok()
         );
         for bad in [
-            json!({"window": "deadbeef", "accepted": true, "venus": venus}),
-            json!({"window": "0123abcd", "accepted": false, "venus": venus}),
-            json!({"window": "0123abcd", "accepted": true, "venus": "/nix/store/y/bin/eon-venus"}),
+            json!({"window": "w-deadbeef", "accepted": true, "venus": venus}),
+            json!({"window": win, "accepted": false, "venus": venus}),
+            json!({"window": win, "accepted": true, "venus": "/nix/store/y/bin/eon-venus"}),
         ] {
-            assert!(
-                check_lifecycle_reload(&bad, "0123abcd", venus).is_err(),
-                "{bad}"
-            );
-        }
-        for bad in [
-            "", "default", "w_1-a", ".", "..", "../x", "a/b", "-x", "a b",
-        ] {
-            assert!(
-                owned_window(Path::new("/nonexistent"), bad).is_none(),
-                "{bad:?}"
-            );
+            assert!(check_lifecycle_reload(&bad, win, venus).is_err(), "{bad}");
         }
         assert!(is_apple_events_denied(
             "Not authorized to send Apple events (-1743)"
@@ -5308,18 +5300,30 @@ mod tests {
         );
         let tmp = std::env::temp_dir().join(format!("mac-proof-guard-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(tmp.join("rt/w/default")).unwrap();
+        for dir in ["default", "0123abcd", "0123ABCD", "0123", "deadbeef"] {
+            fs::create_dir_all(tmp.join("rt/w").join(dir)).unwrap();
+        }
         fs::write(tmp.join("rt/w/default/launch.log"), "wrong\n").unwrap();
-        fs::create_dir_all(tmp.join("rt/w/0123abcd")).unwrap();
-        fs::create_dir_all(tmp.join("rt/w/0123ABCD")).unwrap();
-        fs::create_dir_all(tmp.join("rt/w/deadbeef")).unwrap();
+        fs::write(tmp.join("rt/w/0123abcd/launch.log"), "other\n").unwrap();
         fs::write(tmp.join("rt/w/deadbeef/launch.log"), "boot fail\n").unwrap();
-        assert!(owned_window(&tmp.join("rt"), "0123abcd").is_some());
-        assert!(owned_window(&tmp.join("rt"), "0123ABCD").is_none());
-        assert!(owned_window(&tmp.join("rt"), "default").is_none());
-        assert!(owned_window(&tmp.join("rt"), "w_1-a").is_none());
+        let rt = tmp.join("rt");
+        // EON-C23 IDs are typed; each refused one names an existing directory or none.
+        assert_eq!(owned_window(&rt, "w-0123abcd"), Some(rt.join("w/0123abcd")));
+        for bad in [
+            "0123abcd",
+            "w-0123ABCD",
+            "w-default",
+            "default",
+            "w-.",
+            "w-..",
+            "w-",
+            "",
+            "w-0123",
+        ] {
+            assert!(owned_window(&rt, bad).is_none(), "{bad:?}");
+        }
         let mut s = Scenario::new("/pkg".into(), tmp.join("ev"), Environment::Private, false);
-        (s.root, s.runtime, s.window) = (tmp.join("root"), tmp.join("rt"), Some("0123abcd".into()));
+        (s.root, s.runtime, s.window) = (tmp.join("root"), rt.clone(), Some("w-deadbeef".into()));
         assert!(s.prepare().is_err() && !s.runtime_owned);
         let mut log = Log::new(File::create(tmp.join("log")).unwrap());
         let rt = s.runtime.display();
@@ -5332,20 +5336,26 @@ mod tests {
         assert!(
             s.own(&ps, &mut log).is_empty() && s.clean(&mut log).is_empty() && s.runtime.is_dir()
         );
-        assert!(!s.evidence.join("launch.log").exists());
+        let evidence = s.evidence.join("launch.log");
+        assert!(!evidence.exists());
         s.runtime_owned = true;
         assert_eq!(s.own(&ps, &mut log).len(), 1);
         s.failure_evidence(&mut log);
         assert!(
             fs::read_to_string(tmp.join("log"))
                 .unwrap()
-                .contains("\"--window\" \"0123abcd\"")
+                .contains("\"--window\" \"w-deadbeef\"")
         );
+        // The selected window's own log wins over the first one `w_scan` finds.
         assert!(s.clean(&mut log).is_empty() && !s.runtime.exists());
-        assert_eq!(
-            fs::read_to_string(s.evidence.join("launch.log")).unwrap(),
-            "boot fail\n"
-        );
+        assert_eq!(fs::read_to_string(&evidence).unwrap(), "boot fail\n");
+        // A selected window without a log falls back to the first typed one.
+        fs::create_dir_all(tmp.join("rt/w/deadbeef")).unwrap();
+        fs::create_dir_all(tmp.join("rt/w/0123abcd")).unwrap();
+        fs::write(tmp.join("rt/w/0123abcd/launch.log"), "fallback\n").unwrap();
+        s.runtime_owned = true;
+        assert!(s.clean(&mut log).is_empty() && !s.runtime.exists());
+        assert_eq!(fs::read_to_string(&evidence).unwrap(), "fallback\n");
         fs::remove_dir_all(tmp).unwrap();
     }
 
