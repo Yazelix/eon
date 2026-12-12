@@ -1340,7 +1340,7 @@ fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{TempDir, wait_until};
+    use crate::test_support::{TempDir, wait_for, wait_until};
     use eon_workspace_protocol::v52::{PopupGeometry, Sidebar};
     use serde_json::json;
     use std::{
@@ -1349,6 +1349,9 @@ mod tests {
     };
 
     const NOW: u64 = 1791936000;
+    /// A hang watchdog, not a performance bound: fake backends exit at once, but a loaded 10-core
+    /// Mac took over 2 s to run one (eon-0nn1p.11), so only a hung one waits this long.
+    const HANG: Duration = Duration::from_secs(30);
     #[test]
     fn google_only_widgets_start_no_existing_provider_workers() {
         let widgets = [
@@ -1808,7 +1811,6 @@ mod tests {
                 release.display(),
             ),
         );
-        let watchdog = Duration::from_secs(30);
         let (done, finished) = mpsc::channel();
         let blocked = thread::spawn({
             let release = release.clone();
@@ -1825,7 +1827,7 @@ mod tests {
                     program,
                     "codex",
                     UNIT,
-                    watchdog * 2,
+                    HANG * 2,
                     Arc::default(),
                     None,
                     false,
@@ -1849,8 +1851,8 @@ mod tests {
                 done.send(()).unwrap();
             }
         });
-        let deadline = finished.recv_timeout(watchdog);
-        let shutdown = deadline.and_then(|()| finished.recv_timeout(watchdog));
+        let deadline = finished.recv_timeout(HANG);
+        let shutdown = deadline.and_then(|()| finished.recv_timeout(HANG));
         if shutdown.is_err() {
             // Let the fixture exit even if cancellation regressed.
             fs::write(release, "").unwrap();
@@ -1917,7 +1919,7 @@ mod tests {
         let program = root.join("exits");
         script(&program, "exit 3");
         assert_eq!(
-            fetch(&program, "codex", Duration::from_secs(1), &stopped),
+            fetch(&program, "codex", HANG, &stopped),
             Err(Failure::ExitStatus)
         );
         let program = root.join("refused");
@@ -1926,25 +1928,20 @@ mod tests {
             "printf '%s' '[{\"provider\":\"claude\",\"source\":\"oauth\",\"error\":{\"code\":3,\"message\":\"Claude OAuth usage endpoint is rate limited by Anthropic right now.\",\"kind\":\"provider\"}}]'; exit 3",
         );
         assert_eq!(
-            fetch(&program, "claude", Duration::from_secs(1), &stopped),
+            fetch(&program, "claude", HANG, &stopped),
             Err(Failure::ProviderError)
         );
-        for (index, (output, reason)) in [
+        // The wait status of `exit 3`.
+        let exit_3 = process::ExitStatus::from_raw(3 << 8);
+        for (output, reason) in [
             ("not json", Failure::ExitStatus),
             ("[null]", Failure::ExitStatus),
             ("[{\"error\":null}]", Failure::ExitStatus),
             ("[{\"error\":{}},{}]", Failure::ExitStatus),
             ("[{\"error\":false}]", Failure::ProviderError),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let program = root.join(format!("exit-shape-{index}"));
-            script(&program, &format!("printf '%s' '{output}'; exit 3"));
-            assert_eq!(
-                fetch(&program, "claude", Duration::from_secs(1), &stopped),
-                Err(reason)
-            );
+        ] {
+            let fetched = fetch_with(cap_bin, "claude", |_, _| Ok(Some((output.into(), exit_3))));
+            assert_eq!(fetched, Err(reason), "{output}");
         }
         // A rejected reading records why and when, keeps the retained one, and a later good read
         // clears it; each provider's failure reaches its own snapshot field (eon-d0kyj).
@@ -1975,7 +1972,7 @@ mod tests {
             &["codex_quota_5h", "claude_quota_5h"].map(String::from),
         );
         // Codex can answer only after Claude starts, and Claude needs our release to exit.
-        let publish_by = Instant::now() + watchdog;
+        let publish_by = Instant::now() + HANG;
         while quotas.codex.snapshot().is_none() && Instant::now() < publish_by {
             thread::sleep(Duration::from_millis(10));
         }
@@ -2410,22 +2407,23 @@ mod tests {
         script(&program, &format!("printf '%s' '{fixture}'"));
         for invalid in [
             "not json".to_owned(),
-            json!({"version":2,"next_at":epoch_seconds().unwrap() * 1000 + 300_000,
-                "failures":0,"failure":null})
-            .to_string(),
+            json!({"version":2,"next_at":T0 + 300_000,"failures":0,"failure":null}).to_string(),
             json!({"version":1,"next_at":u64::MAX,"failures":0,"failure":null}).to_string(),
         ] {
             fs::write(store.join("claude.schedule"), &invalid).unwrap();
             let _ = fs::remove_file(store.join("claude.json"));
-            let quotas = Quotas::start_every(
+            // The clock never moves, so only an immediate read shows a reading. HANG bounds the
+            // fake backend's run, not when the read may start.
+            let quotas = Quotas::start_with_clock(
                 &program,
+                Path::new("/absent/agy"),
                 Duration::from_secs(1),
                 Some(store.clone()),
                 &["claude_quota_5h"].map(String::from),
+                Clock::Manual(ManualClock::starting_at(T0)),
+                false,
             );
-            wait_until(&invalid, Duration::from_secs(2), || {
-                quotas.claude.snapshot().is_some()
-            });
+            wait_until(&invalid, HANG, || quotas.claude.snapshot().is_some());
             drop(quotas);
         }
     }
@@ -2652,6 +2650,10 @@ mod tests {
         let schedule_path = store.join("claude.schedule");
         let memory = Mutex::new(Schedule::default());
         let maximum = Duration::from_secs(36);
+        let unit = Duration::from_millis(5);
+        // One clock per peer, moved together, so each peer polls alone (see `poll`).
+        let clocks = [(); 3].map(|()| ManualClock::starting_at(T0));
+        let manual = Clock::Manual(Arc::clone(&clocks[0]));
         let failure = QuotaFailure {
             at: epoch_seconds().unwrap(),
             reason: Failure::ProviderError,
@@ -2660,7 +2662,7 @@ mod tests {
             &memory,
             Some(&schedule_path),
             maximum,
-            &Clock::System,
+            &manual,
             true,
             |schedule, now, _| {
                 schedule.next_at = now + 20_000;
@@ -2674,61 +2676,65 @@ mod tests {
             .unwrap();
         reading.observed_at -= 10;
         save(&path, Some(&reading));
-        let quotas = (0..3)
-            .map(|_| {
-                Quotas::start_every(
+        let quotas = clocks
+            .iter()
+            .map(|clock| {
+                let peer = Quotas::start_with_clock(
                     &root.join("never-read"),
-                    Duration::from_millis(5),
+                    Path::new("/absent/agy"),
+                    unit,
                     Some(store.clone()),
                     &["claude_quota_5h"].map(String::from),
-                )
+                    Clock::Manual(Arc::clone(clock)),
+                    false,
+                );
+                // Parked before the next peer starts, so peers never share the schedule lock.
+                clock.settle();
+                peer
             })
             .collect::<Vec<_>>();
-        let wait = |condition: &dyn Fn() -> bool| {
-            wait_until("Claude peer readings", Duration::from_secs(2), condition)
+        // While no read is due, a peer rereads the store every interval / 30. Polling alone, it
+        // cannot time out on the schedule lock and park past the step without that reread.
+        let step = milliseconds(unit * SHARED_UNITS / 30);
+        let poll = || clocks.iter().for_each(|c| c.advance_to(c.now_ms() + step));
+        let all = |check: &dyn Fn(&Quotas) -> bool| quotas.iter().all(check);
+        // A negative check holds through four rereads, the former 200 ms window.
+        let hold = |check: &dyn Fn(&Quotas) -> bool| {
+            for _ in 0..4 {
+                poll();
+                assert!(all(check));
+            }
         };
-        wait(&|| {
-            quotas
-                .iter()
-                .all(|q| q.claude.snapshot().is_some() && q.claude.failure() == Some(failure))
-        });
+        poll();
+        assert!(all(
+            &|q| q.claude.snapshot().is_some() && q.claude.failure() == Some(failure)
+        ));
         fs::write(&path, "not json").unwrap();
-        thread::sleep(Duration::from_millis(200));
-        assert!(quotas.iter().all(|q| q.claude.snapshot().is_some()));
+        hold(&|q| q.claude.snapshot().is_some());
         reading.observed_at -= 10;
         save(&path, Some(&reading));
-        thread::sleep(Duration::from_millis(200));
-        assert!(
-            quotas
-                .iter()
-                .all(|q| q.claude.snapshot().unwrap().observed_at == now - 10)
-        );
+        hold(&|q| q.claude.snapshot().unwrap().observed_at == now - 10);
         reading.observed_at = now;
         save(&path, Some(&reading));
-        wait(&|| {
-            quotas
-                .iter()
-                .all(|q| q.claude.snapshot().unwrap().observed_at == now)
-        });
+        poll();
+        assert!(all(&|q| q.claude.snapshot().unwrap().observed_at == now));
         save(&path, None);
-        thread::sleep(Duration::from_millis(200));
-        assert!(quotas.iter().all(|q| q.claude.snapshot().is_some()));
+        hold(&|q| q.claude.snapshot().is_some());
         update_schedule(
             &memory,
             Some(&schedule_path),
             maximum,
-            &Clock::System,
+            &manual,
             true,
             |schedule, _, _| {
                 schedule.failure = None;
                 Some(true)
             },
         );
-        wait(&|| {
-            quotas
-                .iter()
-                .all(|q| q.claude.snapshot().is_none() && q.claude.failure().is_none())
-        });
+        poll();
+        assert!(all(
+            &|q| q.claude.snapshot().is_none() && q.claude.failure().is_none()
+        ));
         drop(quotas);
     }
 
@@ -2737,13 +2743,7 @@ mod tests {
         let root = TempDir::private();
         let store = root.join("quota");
         let widgets = ["codex_quota_5h", "claude_quota_5h"].map(String::from);
-        let shown = |quotas: &Quotas| {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while quotas.codex.snapshot().is_none() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(10));
-            }
-            quotas.codex.snapshot()
-        };
+        let shown = |quotas: &Quotas| wait_for("Codex reading", HANG, || quotas.codex.snapshot());
         let (fixture, now) = fresh("codex");
         let reads = root.join("reads");
         script(
@@ -2759,7 +2759,7 @@ mod tests {
             Some(store.clone()),
             &widgets,
         );
-        assert_eq!(shown(&quotas).unwrap().windows[0].remaining_percent, 76);
+        assert_eq!(shown(&quotas).windows[0].remaining_percent, 76);
         // Identity reaches neither stored readings nor the snapshot, whose fields Debug all shows.
         let claude = payload("claude");
         let quota = normalize(&serde_json::to_vec(&claude).unwrap(), "claude", NOW).unwrap();
@@ -2781,7 +2781,7 @@ mod tests {
             Some(store.clone()),
             &widgets,
         );
-        let retained = shown(&quotas).unwrap();
+        let retained = shown(&quotas);
         assert_eq!(retained.state, CodexQuotaState::Fresh);
         assert_eq!(retained.windows[0].remaining_percent, 76);
         assert!(quotas.claude.snapshot().is_none());
@@ -2872,12 +2872,9 @@ mod tests {
             Some(store.clone()),
             &["codex_quota_5h"].map(String::from),
         );
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while (path.exists() || quotas.codex.snapshot().is_some()) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!path.exists());
-        assert!(quotas.codex.snapshot().is_none());
+        wait_until("an empty read clears the stored reading", HANG, || {
+            !path.exists() && quotas.codex.snapshot().is_none()
+        });
         drop(quotas);
         // A scoped window keeps its scope; a reading without one stores no scope key.
         let path = store.join("claude.json");
@@ -2946,15 +2943,12 @@ mod tests {
             Some(store.clone()),
             &["codex_quota_5h", "claude_quota_5h"].map(String::from),
         );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !(quotas.codex.snapshot().is_some()
-            && quotas.claude.snapshot().is_some()
-            && stored_facts(&store, "codex", soon()).is_ok()
-            && stored_facts(&store, "claude", soon()).is_ok())
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until("both readings shown and stored", HANG, || {
+            quotas.codex.snapshot().is_some()
+                && quotas.claude.snapshot().is_some()
+                && stored_facts(&store, "codex", soon()).is_ok()
+                && stored_facts(&store, "claude", soon()).is_ok()
+        });
         let window = (quotas.codex.snapshot(), quotas.claude.snapshot());
         drop(quotas);
         let before = listing(&store);
