@@ -856,14 +856,17 @@ impl Snapshot {
         terminal: Option<(&Scene, SceneRect, SceneRect)>,
         link_epoch: Option<u64>,
         focus: Option<WorkspaceFocus>,
-        status: &str,
+        scrollback: Option<(&str, Option<SceneRect>)>,
         size: PhysicalSize<u32>,
         metrics: CellMetrics,
     ) -> TreeUpdate {
         self.size = size;
         self.metrics = metrics;
         self.workspace_focus = focus;
-        self.status = status.into();
+        // Rune publishes its status as a separate alert.
+        self.status.clear();
+        self.scrollback_label = scrollback.map(|(label, _)| label.into());
+        self.scrollback_rect = scrollback.and_then(|(_, pill)| pill);
         self.set_workspace(workspace.filter(|_| dialog.is_none()));
         self.set_dialog(dialog);
         self.rune_terminal = terminal.map(|(_, viewport, clip)| (viewport, clip));
@@ -3817,7 +3820,7 @@ pub(crate) mod tests {
                     Some((scene, viewport, clip)),
                     Some(7),
                     Some(WorkspaceFocus::Terminal),
-                    "",
+                    None,
                     snapshot.size,
                     metrics,
                 );
@@ -4376,7 +4379,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     Some(WorkspaceFocus::Tabs),
-                    "",
+                    None,
                     size,
                     metrics,
                 );

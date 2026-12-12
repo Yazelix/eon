@@ -65,6 +65,9 @@ names the old key and its replacement.
 - Screen readers no longer move focus to the window for a frame when the
   Attention inbox opens, or when it closes with Escape or its close action
   (`eon-n2f1c`).
+- Screen readers again hear how far a scrolled-back terminal sits above live
+  output, and standalone windows again offer the Return to live output action
+  on the scrollback pill (`eon-r6zu7`, VEN-C7).
 - Eon's Helix reloads buffers without unsaved changes when their files changed
   on disk and Helix regains focus, such as when you show the Editor popup again
   after an agent edits a file. Buffers with unsaved changes stay as they are and a

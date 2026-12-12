@@ -4997,7 +4997,7 @@ fn a_tooltip_taking_the_pill_keeps_the_hovered_hide_attested() {
     }
     // Back at live output the pill leaves Rune's view and tree on the redraw after the capture
     // dropped it, and the headings stay attested.
-    scroll(&peer, &stream, &mut rig.rt.state, 1, 0);
+    scroll(&peer, &stream, &mut rig.rt.state, 1, 0, false);
     rig.frame();
     assert_eq!(pill(&rig), None);
     rig.draw(None, false);
@@ -5072,12 +5072,13 @@ fn idle_headings_request_no_redraw() {
 fn scroll_back(host: &mut Host, name: &str) -> (Peer, UnixStream) {
     let peer = Peer::new(host, name);
     let stream = peer.orbit.accept();
-    scroll(&peer, &stream, host, 0, 1);
+    scroll(&peer, &stream, host, 0, 1, false);
     (peer, stream)
 }
 
-/// Sends fixture `step` to the attached terminal `rows_from_live` rows back from live output.
-fn scroll(peer: &Peer, stream: &UnixStream, host: &mut Host, step: usize, rows_from_live: u64) {
+/// Sends fixture `step` to the attached terminal `rows` rows back from live output, as the next
+/// revision, with every cell selected or none; it answers a pending scroll, which commits it.
+fn scroll(peer: &Peer, stream: &UnixStream, host: &mut Host, step: usize, rows: u64, select: bool) {
     let app = &host.app;
     let window = app.window.as_ref().unwrap();
     let screen = window.grid_screen().unwrap();
@@ -5089,36 +5090,191 @@ fn scroll(peer: &Peer, stream: &UnixStream, host: &mut Host, step: usize, rows_f
         unreachable!()
     };
     frame.scroll_position.history_rows = 10;
-    frame.scroll_position.rows_from_live = rows_from_live;
+    frame.scroll_position.rows_from_live = rows;
+    let scene = app.terminal.model.current_scene();
+    let revision = scene.map_or(0, |scene| scene.revision) + 1;
+    frame.revision = revision;
     // Selected content hides the pill.
     for cell in frame.rows.iter_mut().flat_map(|row| &mut row.cells) {
-        cell.style.selected = false;
+        cell.style.selected = select;
+    }
+    if let Some(PendingViewportRequest::Scroll { rows, .. }) = app.terminal.pending_viewport {
+        let Some(ServerMessage::Frame(frame)) = grid.pop() else {
+            unreachable!()
+        };
+        let next = preview_rows(frame.dimensions.cols, frame.rows[..1].to_vec());
+        grid.push(ServerMessage::ScrollOutcome(
+            session::ScrollOutcome::Viewport {
+                requested_rows: rows,
+                applied_rows: rows,
+                next,
+                frame,
+            },
+        ));
     }
     peer.send(stream, host, grid, |host| {
-        host.app.terminal.model.rows_from_live() == Some(rows_from_live)
+        let scene = host.app.terminal.model.current_scene();
+        scene.is_some_and(|scene| scene.revision == revision)
     });
 }
 
-/// Without heading capture Venus paints the scrollback pill, and a click on it still returns
-/// to live output.
+/// VEN-C7 on the Rune path, unfocused: the terminal describes its committed scrollback distance,
+/// and one return action leads back, from the pill Venus paints (at scale 2) or a hosted heading.
 #[test]
-fn a_pill_venus_paints_still_returns_to_live() {
-    let mut rig =
-        HeadingRig::capturing(host(&["orbit.sock"], "stdin-ready-focus-v2", || {}), false);
-    let (_peer, stream) = scroll_back(&mut rig.rt.state, "painted-pill");
-    rig.frames(3);
-    let renderer = &rig.rt.state.app.window.as_ref().unwrap().renderer;
-    assert!(renderer.hosted_headings().is_none());
-    let (x, y) = centre(renderer.presented_scrollback_rect().unwrap());
-    rig.rt.state.window_event(WindowEvent::CursorMoved {
-        device_id: DeviceId::dummy(),
-        position: PhysicalPosition::new(f64::from(x), f64::from(y)),
-    });
-    left(&mut rig.rt.state, ElementState::Pressed);
-    left(&mut rig.rt.state, ElementState::Released);
-    let deadline = Instant::now() + PEER_TIMEOUT;
-    while OrbitPeer::read(&stream) != ClientMessage::ReturnToLive {
-        assert!(Instant::now() < deadline, "the pill click returns to live");
+fn scrollback_is_accessible_on_the_rune_path() {
+    use accesskit::Action::Click;
+
+    let standalone = || {
+        let mut rig =
+            HeadingRig::capturing(host(&["orbit.sock"], "stdin-ready-focus-v2", || {}), false);
+        let scale = 2.0;
+        rig.rt.state.apply_geometry(Geometry { scale, ..NATIVE });
+        rig.rt.set_viewport((480.0, 300.0), 2.0);
+        (rig, "10:0".to_owned())
+    };
+    let workspace = || {
+        let mut rig = HeadingRig::new(busy_host(|| {}));
+        let app = &mut rig.rt.state.app;
+        app.handle_workspace(WorkspaceEvent::Response(Response::Snapshot(
+            heading_snapshot(1, 2, true, false),
+        )));
+        // A bar reading would repaint the workspace, which rebuilds the tree by itself.
+        app.bar_items.clear();
+        (rig, HeadingTarget::ReturnToLive.key())
+    };
+    for (venus_pill, (mut rig, key)) in [(true, standalone()), (false, workspace())] {
+        let _link = activate_a11y(&mut rig.rt);
+        let (peer, stream) = scroll_back(&mut rig.rt.state, &format!("pill-{venus_pill}"));
+        rig.frames(3);
+        let at = |rig: &mut HeadingRig, rows, selected| {
+            scroll(&peer, &stream, &mut rig.rt.state, 1, rows, selected);
+            rig.frames(3);
+        };
+        // The returns that reach Orbit before a marker sent after a few more frames.
+        let returned = |rig: &mut HeadingRig| {
+            rig.frames(3);
+            assert!(rig.rt.state.app.send(ClientMessage::Hello));
+            let mut returns = 0;
+            loop {
+                match OrbitPeer::read(&stream) {
+                    ClientMessage::Hello => return returns,
+                    ClientMessage::ReturnToLive => returns += 1,
+                    _ => {}
+                }
+            }
+        };
+        // The terminal alone carries the distance; no alert or other node repeats it.
+        let described = |rig: &HeadingRig| {
+            let tree = rig.rt.accessibility_tree();
+            let nodes = || tree.nodes.iter().map(|(_, node)| node);
+            let says = |node: &accesskit::Node, what: &str| {
+                let mut texts = [node.label(), node.description()].into_iter().flatten();
+                texts.any(|text| text.contains(what))
+            };
+            assert!(!nodes().any(|node| node.role() == accesskit::Role::Alert && says(node, "↓")));
+            let mut nodes = nodes().filter(|node| says(node, "Scrollback"));
+            let node = nodes.next()?;
+            assert!(nodes.next().is_none());
+            assert_eq!(node.role(), accesskit::Role::Terminal);
+            node.description().map(str::to_owned)
+        };
+        let returns = |rig: &HeadingRig| {
+            let tree = rig.rt.accessibility_tree();
+            let nodes = tree.nodes.iter().map(|(_, node)| node);
+            nodes
+                .filter(|node| node.label() == Some("Return to live output"))
+                .map(|node| {
+                    assert_eq!(node.role(), accesskit::Role::Button);
+                    assert!(node.supports_action(Click));
+                    (node.author_id().map(str::to_owned), node.bounds())
+                })
+                .collect::<Vec<_>>()
+        };
+        let one_return = |rig: &HeadingRig| {
+            let [(id, bounds)] = returns(rig).try_into().unwrap();
+            assert_eq!(id, Some(key.clone()));
+            let bounds = bounds.map(|b| [b.x0, b.y0, b.x1, b.y1]);
+            if venus_pill {
+                let window = rig.rt.state.app.window.as_ref().unwrap();
+                let renderer = &window.renderer;
+                let pill = renderer
+                    .presented_scrollback_rect()
+                    .expect("Venus paints the pill");
+                // Rune bounds are logical: the physical pill over the scale.
+                let edges = [pill.left, pill.top, pill.right(), pill.bottom()];
+                let want = edges.map(|edge| f64::from(edge) / window.scale_factor);
+                assert_eq!(bounds, Some(want));
+            }
+            bounds
+        };
+        let inputs = |rig: &HeadingRig| {
+            let painted = rig.rt.state.frames.painted.borrow();
+            let view = painted.as_ref().unwrap();
+            let workspace = view.workspace.as_ref().map(Rc::as_ptr);
+            (workspace, view.focus, view.status.clone())
+        };
+        let distance =
+            |rows| format!("Scrollback: ↓ {rows} above live output (committed display rows)");
+        assert_eq!(described(&rig), Some(distance("1 row")));
+        let first = one_return(&rig);
+        let before = inputs(&rig);
+        at(&mut rig, 3, false);
+        // Nothing else the bridge watches moved: the committed distance alone rebuilt the tree.
+        assert_eq!(inputs(&rig), before);
+        assert_eq!(described(&rig), Some(distance("3 rows")));
+        let moved = one_return(&rig);
+        assert!(!venus_pill || moved != first);
+        if venus_pill {
+            // A new scale moves the pill under the same label.
+            rig.rt.state.apply_geometry(NATIVE);
+            rig.rt.set_viewport((960.0, 600.0), 1.0);
+            rig.frames(3);
+            at(&mut rig, 3, false);
+            assert_eq!(described(&rig), Some(distance("3 rows")));
+            assert_ne!(one_return(&rig), moved);
+        }
+        // A committed scroll keeps the painted tree, its actions inert, until its frame lands.
+        let app = &mut rig.rt.state.app;
+        app.terminal.pending_viewport = Some(PendingViewportRequest::Scroll {
+            rows: 1,
+            cancelled: false,
+        });
+        scroll(&peer, &stream, &mut rig.rt.state, 1, 2, false);
+        rig.poll();
+        rig.render(false);
+        assert_eq!(described(&rig), Some(distance("3 rows")));
+        // The next frame runs this click before the receipt lands, and it sends nothing.
+        assert!(rig.rt.accessibility_action(&key, Click, None));
+        rig.render(false);
+        assert_eq!(described(&rig), Some(distance("3 rows")));
+        assert_eq!(returns(&rig).len(), 1);
+        report_drawn(&mut rig.rt);
+        rig.frames(3);
+        assert_eq!(described(&rig), Some(distance("2 rows")));
+        one_return(&rig);
+        assert_eq!(returned(&mut rig), 0, "the click before the receipt");
+        // Selection hides the pill and its action; the distance stays.
+        at(&mut rig, 2, true);
+        assert_eq!(described(&rig), Some(distance("2 rows")));
+        assert!(returns(&rig).is_empty());
+        at(&mut rig, 2, false);
+        assert!(rig.rt.accessibility_action(&key, Click, None));
+        assert_eq!(returned(&mut rig), 1, "{key} returns to live once");
+        if venus_pill {
+            let renderer = &rig.rt.state.app.window.as_ref().unwrap().renderer;
+            let (x, y) = centre(renderer.presented_scrollback_rect().unwrap());
+            rig.rt.state.window_event(WindowEvent::CursorMoved {
+                device_id: DeviceId::dummy(),
+                position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+            });
+            left(&mut rig.rt.state, ElementState::Pressed);
+            left(&mut rig.rt.state, ElementState::Released);
+            assert_eq!(returned(&mut rig), 1, "the pill click returns to live once");
+        }
+        at(&mut rig, 0, false);
+        assert_eq!(described(&rig), None);
+        assert!(returns(&rig).is_empty());
+        assert!(!rig.rt.accessibility_action(&key, Click, None));
     }
 }
 

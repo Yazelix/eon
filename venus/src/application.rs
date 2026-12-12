@@ -204,7 +204,7 @@ struct PresentationState {
     generation: u64,
     /// Counts invalidations; output revisions keep it, so a link target survives them.
     epoch: u64,
-    /// Counts withdrawals of the presented frame; a painted dialog's transition is not one.
+    /// Counts withdrawals of the presented frame; a transition is not one.
     unpublished: u64,
     presented: Option<PresentationIdentity>,
     /// One post-close admission, or a shortcut waiting for the close to settle.
@@ -235,7 +235,7 @@ impl PresentationState {
         self.unpublish();
     }
 
-    /// Opens or closes a painted dialog: the tree painted before it stays until a frame lands.
+    /// A painted dialog or viewport scroll: the tree painted before it stays until a frame lands.
     fn transition(&mut self) {
         self.content_changed();
         self.epoch = self
@@ -5797,11 +5797,14 @@ impl Application {
                         .model
                         .scene()
                         .map(|scene| (scene.columns, scene.rows, scene.screen));
-                    if plain_frame && geometry == previous_geometry {
+                    if geometry != previous_geometry {
+                        self.presentation.invalidate();
+                    } else if plain_frame {
                         // Output dirties the renderer, not the last presented input geometry.
                         self.presentation.content_changed();
                     } else {
-                        self.presentation.invalidate();
+                        // A viewport scroll keeps the painted tree until its frame lands.
+                        self.presentation.transition();
                     }
                 }
                 if !was_attached && self.terminal.model.is_attached() {

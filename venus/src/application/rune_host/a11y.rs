@@ -2,7 +2,7 @@ use super::*;
 use crate::accessibility::Snapshot;
 use accesskit::{Action, NodeId, TreeUpdate};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Stamp {
     painted: u64,
     epoch: u64,
@@ -11,6 +11,9 @@ struct Stamp {
     heading_fallback: bool,
     terminal: bool,
     links: Option<u64>,
+    /// The committed scrollback distance, and the bits of the pill Venus paints for it.
+    scrollback: Option<String>,
+    pill: Option<[u32; 4]>,
 }
 
 pub(super) struct Bridge {
@@ -36,9 +39,9 @@ impl Bridge {
         }
     }
 
-    fn stamp(&self, host: &Host, retained: Option<Stamp>) -> Option<Stamp> {
+    fn stamp(&self, host: &Host, retained: Option<&Stamp>) -> Option<Stamp> {
         let app = &host.app;
-        app.window.as_ref()?;
+        let window = app.window.as_ref()?;
         let paint = host.frames.painted.borrow();
         let painted = paint.as_ref()?;
         if host.raw.is_some() || app.window_occluded || app.rune_dialog_open() {
@@ -53,30 +56,43 @@ impl Bridge {
                     && same(&painted.dialog, &app.dialog)
                     && painted.focus == app.projected_focus()
             })
-            .map(|receipt| Stamp {
-                painted: self.painted,
-                epoch: app.presentation.epoch,
-                unpublished: app.presentation.unpublished,
-                dialog: painted.dialog.is_some(),
-                heading_fallback: painted.dialog.is_none()
-                    && app
-                        .focused_heading()
-                        .is_some_and(|target| !host.heading_attested(&target)),
-                terminal: receipt.revision.is_some() && painted.dialog.is_none(),
-                links: app.link_scene(receipt).map(|scene| scene.revision),
+            .map(|receipt| {
+                let scrollback = app.scrollback_label();
+                // A hosted heading publishes its own return action.
+                let pill = (scrollback.is_some() && window.renderer.hosted_headings().is_none())
+                    .then(|| app.scrollback_rect(painted.workspace.as_deref()))
+                    .flatten();
+                Stamp {
+                    painted: self.painted,
+                    epoch: app.presentation.epoch,
+                    unpublished: app.presentation.unpublished,
+                    dialog: painted.dialog.is_some(),
+                    heading_fallback: painted.dialog.is_none()
+                        && app
+                            .focused_heading()
+                            .is_some_and(|target| !host.heading_attested(&target)),
+                    terminal: receipt.revision.is_some() && painted.dialog.is_none(),
+                    links: app.link_scene(receipt).map(|scene| scene.revision),
+                    scrollback,
+                    pill: pill.map(|pill| pill.edges().map(f32::to_bits)),
+                }
             })
-            .or_else(|| retained.filter(|s| s.unpublished == app.presentation.unpublished))
+            .or_else(|| {
+                retained
+                    .filter(|s| s.unpublished == app.presentation.unpublished)
+                    .cloned()
+            })
     }
 
     pub(super) fn changed(&self, host: &Host) -> bool {
-        let retained = self.tree.as_ref().map(|(stamp, _)| *stamp);
-        retained != self.stamp(host, retained)
+        let retained = self.tree.as_ref().map(|(stamp, _)| stamp);
+        self.stamp(host, retained).as_ref() != retained
     }
 
     fn action(&self, host: &Host, key: &str, action: Action) -> Option<AccessibilityTarget> {
         let (stamp, tree) = self.tree.as_ref()?;
         // A retained tree waits for a current receipt before accepting actions.
-        (self.stamp(host, None) == Some(*stamp)).then_some(())?;
+        (self.stamp(host, None).as_ref() == Some(stamp)).then_some(())?;
         let id = NodeId(key.split_once(':')?.0.parse().ok()?);
         let (_, node) = tree.nodes.iter().find(|(candidate, _)| id == *candidate)?;
         if self.snapshot.rune_key(id) != key || !node.supports_action(action) {
@@ -89,7 +105,7 @@ impl Bridge {
 /// Whether the built tree and the next tree show a painted dialog.
 pub(super) fn modal(host: &Host) -> (bool, bool) {
     let bridge = host.frames.a11y.borrow();
-    let retained = bridge.as_ref().and_then(|b| Some(b.tree.as_ref()?.0));
+    let retained = bridge.as_ref().and_then(|b| Some(&b.tree.as_ref()?.0));
     let shown = bridge.as_ref().and_then(|b| b.stamp(host, retained));
     let next = shown.map_or(host.app.dialog_open(), |s| s.dialog);
     (retained.map_or(next, |s| s.dialog), next)
@@ -107,9 +123,9 @@ pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Ve
         status: String::new(),
         snapshot: Snapshot::rune(host.app.detect_local_hosts),
     });
-    let retained = bridge.tree.as_ref().map(|(stamp, _)| *stamp);
+    let retained = bridge.tree.as_ref().map(|(stamp, _)| stamp);
     let stamp = bridge.stamp(host, retained);
-    if retained != stamp {
+    if stamp.as_ref() != retained {
         bridge.tree = stamp.map(|stamp| {
             let paint = host.frames.painted.borrow();
             let painted = paint.as_ref().expect("admitted frame");
@@ -135,7 +151,10 @@ pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Ve
                     .heading_fallback
                     .then_some(WorkspaceFocus::Terminal)
                     .or(painted.focus),
-                "",
+                stamp.scrollback.as_deref().map(|label| {
+                    let pill = stamp.pill.map(|edges| edges.map(f32::from_bits));
+                    (label, pill.map(SceneRect::from_edges))
+                }),
                 layout.size,
                 window.renderer.metrics(),
             );
