@@ -9248,6 +9248,7 @@ fn admit_presentation(
     if admission {
         output.write_all(b"ready-v1")?;
         output.flush()?;
+        bench_trace("startup_ready", "");
     }
     if !workspace {
         return Ok(None);

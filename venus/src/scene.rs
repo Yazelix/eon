@@ -3966,6 +3966,33 @@ impl WorkspaceScene {
             .floor()
     }
 
+    pub(crate) fn startup_split(snapshot: &Snapshot) -> Option<(usize, usize)> {
+        let tab = snapshot.tabs.iter().find(|t| t.id == snapshot.active_tab)?;
+        let count = tab.columns.len();
+        if count < 2 || tab.selected_popup.is_some() {
+            return None;
+        }
+        let selected = tab.selected_pane.as_ref()?;
+        let slot = tab.columns.iter().position(|c| &c.expanded == selected)?;
+        Some((count, slot))
+    }
+
+    pub(crate) fn startup_column_width(
+        width: f32,
+        sidebar: Sidebar,
+        (count, slot): (usize, usize),
+        metrics: CellMetrics,
+    ) -> u32 {
+        let left = sidebar_rect(sidebar, width, SceneRect::default(), metrics)
+            .map_or(0.0, SceneRect::right);
+        let content = width - left;
+        let area = card_area(left, content, count, 0.0, 0.0, false, 0.0, metrics);
+        let card = column_rects(area, content, count, metrics)
+            .nth(slot)
+            .unwrap();
+        card.screen_size().width
+    }
+
     /// Extra pixels around an initially requested terminal grid.
     #[must_use]
     pub fn initial_overhead(snapshot: &Snapshot, metrics: CellMetrics) -> (f32, f32) {

@@ -487,6 +487,120 @@ fn ready_waits_for_the_window_to_enter_an_output() {
 }
 
 #[test]
+fn startup_factory_bounds_only_split_windows_to_the_smallest_output() {
+    let display = |size, scale, position| rune::Display {
+        id: None,
+        name: None,
+        position,
+        size,
+        scale,
+        primary: position == (0, 0),
+    };
+    let displays = [
+        display((3840, 2160), 2.0, (1280, 0)),
+        display((1280, 800), 1.0, (0, 0)),
+    ];
+    for (split, width) in [(false, 1600.0), (true, 1280.0)] {
+        let mut application = startup_width_host(split, None).app;
+        application.supervised = false;
+        let fonts = FontSetup::new(&application.fonts).unwrap();
+        startup_window(
+            application,
+            (fonts, None),
+            Arc::default(),
+            PhysicalSize::new(1600, 600),
+            &displays,
+            Failure::default(),
+            |spec| {
+                assert_eq!(spec.size, (width, 600.0), "split={split}");
+                App::new(spec)
+            },
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn startup_split_bounds_native_requests_without_delaying_readiness() {
+    for (split, has_output, scale, bound, capped) in [
+        (true, false, 1.0, Some(1280), None),
+        (true, true, 1.0, None, None),
+        (true, true, 1.0, Some(1500), None),
+        (false, true, 1.0, Some(1280), None),
+        (true, true, 1.0, Some(1280), None),
+        (true, true, 2.0, Some(1280), Some(true)),
+        (false, true, 2.0, Some(1280), Some(false)),
+    ] {
+        let mut host = startup_width_host(split, bound);
+        let geometry = Geometry {
+            size: (1460, 600),
+            scale,
+            has_output,
+        };
+        let mut requested = None;
+        host.apply_geometry_with(geometry, |_, size| {
+            requested = Some(size);
+            Ok(())
+        });
+        assert_eq!(requested.is_some(), capped.is_some());
+        if let (Some((width, height)), Some(capped)) = (requested, capped) {
+            assert!(height > 0.0);
+            if capped {
+                assert_eq!(width, 1280.0);
+            } else {
+                assert!(width > 1280.0);
+            }
+        }
+        assert_eq!(host.geometry, Some(geometry));
+        // A resize reply and a redraw are both still absent on this turn.
+        poll(&mut host, 0.0, &mut Tx::default());
+        assert_eq!(host.app.initial_scale_pending, !has_output);
+        assert!(host.app.fatal_error.is_none());
+    }
+}
+
+fn startup_width_host(split: bool, bound: Option<u32>) -> Host {
+    let mut host = busy_host(|| {});
+    host.app.columns = Some(140);
+    if split {
+        let mut snapshot = host.app.workspace_model.snapshot().unwrap().clone();
+        let tab = &mut snapshot.tabs[0];
+        let mut other = tab.columns[0].clone();
+        other.expanded = "p2".into();
+        other.panes[0].id = other.expanded.clone();
+        other.panes[0].session = "s2".into();
+        other.panes[0].endpoint = b"p2.sock".to_vec();
+        tab.columns.push(other);
+        host.app.workspace_model.apply(Response::Snapshot(snapshot));
+        if let Some(bound) = bound {
+            host.startup_width.set(bound).unwrap();
+        }
+    }
+    host
+}
+
+#[test]
+fn startup_writes_ready_with_an_unanswered_display_cache() {
+    let mut host = startup_width_host(true, None);
+    let geometry = Geometry {
+        size: (1460, 600),
+        scale: 2.0,
+        has_output: true,
+    };
+    // No producer will answer the cache during this turn.
+    host.apply_geometry_with(geometry, |_, _| Ok(()));
+    let (mut reader, mut writer) = UnixStream::pair().unwrap();
+    reader.set_nonblocking(true).unwrap();
+    host.app
+        .admit_initial_scale(geometry.has_output, &mut writer)
+        .unwrap();
+    let mut ready = [0; 8];
+    std::io::Read::read_exact(&mut reader, &mut ready).unwrap();
+    assert_eq!(&ready, b"ready-v1");
+    assert!(host.startup_width.get().is_none());
+}
+
+#[test]
 fn facts_before_the_first_frame_apply_once_the_window_exists() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     let window = host.app.window.take().unwrap();

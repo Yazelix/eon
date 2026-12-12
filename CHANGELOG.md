@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Split workspaces now request a startup window size that accounts for the
+  selected pane's share of the configured terminal columns. The compositor can
+  override the request (eon-dx6af).
 - Action needed: The default on both Nix platforms drops from 293 to
   [50 Helix grammars](nix/helix-default-grammars.json) (243 removed), and the
   Linux archive drops from 286 to 50 (236 removed). After updating, languages

@@ -42,6 +42,33 @@ pub(super) fn initial_window_size(
         }),
     );
     let limit = rune::wgpu::Limits::default().max_texture_dimension_2d;
+    let split_width = columns.zip(snapshot).and_then(|(columns, snapshot)| {
+        let split = WorkspaceScene::startup_split(snapshot)?;
+        let cell = metrics.width.round() as u32;
+        let padding = (metrics.padding.round() as u32).saturating_mul(2);
+        let start = u32::from(columns)
+            .saturating_mul(cell)
+            .saturating_add(padding);
+        let mut first = None;
+        // Wayland sizes content in whole logical points. A fractional round trip can
+        // cross a column remainder or sidebar boundary even when it grows by one pixel.
+        let reachable = (start..=limit).find(|&width| {
+            let terminal = WorkspaceScene::startup_column_width(
+                width as f32,
+                snapshot.sidebar,
+                split,
+                metrics,
+            );
+            if terminal.saturating_sub(padding) / cell != u32::from(columns) {
+                return false;
+            }
+            first.get_or_insert(width);
+            let logical = (f64::from(width) / scale) as f32;
+            (f64::from(logical.round()) * scale).round() as u32 == width
+        });
+        Some(reachable.or(first).unwrap_or(limit))
+    });
+    size.width = split_width.unwrap_or(size.width);
     // Grid admission depends on header heights, not tab text fitting.
     let measure = |size: PhysicalSize<u32>| {
         let workspace = snapshot.map(|snapshot| {
@@ -91,7 +118,7 @@ pub(super) fn initial_window_size(
                 })
         };
         let width = shortfall(
-            columns,
+            columns.filter(|_| split_width.is_none()),
             actual.map(|actual| actual.cols),
             metrics.width,
             terminal.width,
@@ -155,11 +182,10 @@ mod tests {
     use super::super::tests::show_test_popup;
     use super::super::*;
     use super::*;
-    use eon_workspace_protocol::v52::{Pane, Snapshot, Tab};
+    use eon_workspace_protocol::v52::{Column, Pane, Sidebar, Snapshot, Tab};
 
-    #[test]
-    fn initial_grid_includes_workspace_chrome_at_each_scale() {
-        let mut snapshot = Snapshot {
+    fn startup_snapshot() -> Snapshot {
+        Snapshot {
             focus: None,
             released_shortcuts: Default::default(),
             input_locked: false,
@@ -218,7 +244,100 @@ mod tests {
             busy: None,
             sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
-        };
+        }
+    }
+
+    fn startup_scene(
+        snapshot: &Snapshot,
+        size: PhysicalSize<u32>,
+        metrics: CellMetrics,
+    ) -> WorkspaceScene {
+        WorkspaceScene::from_snapshot_with_bar(
+            snapshot,
+            EonBar::default(),
+            size,
+            metrics,
+            0.0,
+            0.0,
+            |_, _| (String::new(), 0.0),
+            Some(ShortcutHintsScene::new(
+                Vec::new(),
+                size,
+                metrics,
+                None,
+                None,
+                |_| 0.0,
+            )),
+        )
+    }
+
+    #[test]
+    fn initial_split_grid_matches_the_selected_scene_column() {
+        let mut failures = Vec::new();
+        for (count, sidebar, scale, selected, target, visible) in [
+            (2, Sidebar::Closed, 1.0, 0, 100, false),
+            (2, Sidebar::Open, 1.0, 0, 100, true),
+            (3, Sidebar::Closed, 1.0, 0, 100, false),
+            (3, Sidebar::Open, 1.0, 0, 100, true),
+            (3, Sidebar::Open, 2.0, 1, 100, true),
+            (3, Sidebar::Open, 1.25, 2, 29, false),
+            (2, Sidebar::Closed, 1.75, 0, 27, false),
+            (2, Sidebar::Closed, 1.0, 0, 1, false),
+            (2, Sidebar::Closed, 1.0, 0, 500, false),
+        ] {
+            let mut snapshot = startup_snapshot();
+            snapshot.sidebar = sidebar;
+            let tab = &mut snapshot.tabs[0];
+            tab.columns = tab
+                .columns
+                .remove(0)
+                .panes
+                .into_iter()
+                .take(count)
+                .map(|pane| Column {
+                    expanded: pane.id.clone(),
+                    panes: vec![pane],
+                })
+                .collect();
+            tab.selected_pane = Some(tab.columns[selected].expanded.clone());
+            let metrics = CellMetrics::for_scale(scale);
+            let actual =
+                initial_window_size(Some(target), Some(30), metrics, scale, Some(&snapshot)).map(
+                    |mut size| {
+                        size.width = size
+                            .to_logical::<f32>(scale)
+                            .cast::<u32>()
+                            .to_physical::<u32>(scale)
+                            .width;
+                        let scene = startup_scene(&snapshot, size, metrics);
+                        let grid = surface_size(terminal_screen(Some(&scene), size), metrics);
+                        (
+                            grid.map(|grid| (grid.cols, grid.rows)),
+                            scene.sidebar().is_some(),
+                        )
+                    },
+                );
+            if target == 500 {
+                snapshot.tabs[0].columns.truncate(1);
+                assert!(
+                    initial_window_size(Some(target), Some(30), metrics, scale, Some(&snapshot))
+                        .is_ok()
+                );
+                assert!(actual.is_err());
+                continue;
+            }
+            if !matches!(actual, Ok(result) if result == (Some((target, 30)), visible)) {
+                failures.push(format!(
+                    "{count} columns, {sidebar:?}, scale {scale}, slot {selected}: {actual:?}"
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn initial_grid_includes_workspace_chrome_at_each_scale() {
+        let mut snapshot = startup_snapshot();
         for (popup, pane_count) in [(false, 1), (false, 3), (true, 3)] {
             let mut snapshot = snapshot.clone();
             snapshot.tabs[0].columns[0].panes.truncate(pane_count);
@@ -230,25 +349,7 @@ mod tests {
                 for snapshot in [None, Some(&snapshot)] {
                     let size =
                         initial_window_size(Some(100), Some(30), metrics, scale, snapshot).unwrap();
-                    let workspace = snapshot.map(|s| {
-                        WorkspaceScene::from_snapshot_with_bar(
-                            s,
-                            EonBar::default(),
-                            size,
-                            metrics,
-                            0.0,
-                            0.0,
-                            |_, _| (String::new(), 0.0),
-                            Some(ShortcutHintsScene::new(
-                                Vec::new(),
-                                size,
-                                metrics,
-                                None,
-                                None,
-                                |_| 0.0,
-                            )),
-                        )
-                    });
+                    let workspace = snapshot.map(|s| startup_scene(s, size, metrics));
                     let actual =
                         surface_size(terminal_screen(workspace.as_ref(), size), metrics).unwrap();
                     assert_eq!((actual.cols, actual.rows), (100, 30));

@@ -491,6 +491,7 @@ pub(crate) struct Host {
     dialog_font: Option<dialog::Font>,
     early: Early,
     geometry: Option<Geometry>,
+    startup_width: OnceLock<u32>,
     /// Rune's raw size and scale while they differ from `geometry`, before the idle report
     /// applies them: no frame re-admits input meanwhile.
     raw: Option<Geometry>,
@@ -526,6 +527,7 @@ impl Host {
             dialog_font: None,
             early: Early::default(),
             geometry: None,
+            startup_width: OnceLock::new(),
             raw: None,
             identity: None,
             loss: None,
@@ -966,6 +968,21 @@ impl Host {
     /// winit orders them. The first report after the window exists compares against scale 1,
     /// the scale the initial size was chosen at (VEN-C19).
     fn apply_geometry(&mut self, geometry: Geometry) {
+        self.apply_geometry_with(geometry, |control, size| {
+            control
+                .lane()
+                .as_ref()
+                .ok_or("the Rune window has no handle yet")?
+                .resize_instant(size);
+            Ok(())
+        });
+    }
+
+    fn apply_geometry_with(
+        &mut self,
+        geometry: Geometry,
+        resize: impl FnOnce(&Control<WindowHandle>, (f32, f32)) -> Result,
+    ) {
         let Some(window) = self.rune_window() else {
             self.early.geometry = Some(geometry);
             self.begin();
@@ -992,15 +1009,18 @@ impl Host {
             return;
         }
         if scale_changed {
-            let lane = self.control.lane().clone();
             let scale = geometry.scale;
             self.app.apply_scale(scale, |size| {
-                let lane = lane.ok_or("the Rune window has no handle yet")?;
-                lane.resize_instant((
-                    (f64::from(size.width) / scale) as f32,
-                    (f64::from(size.height) / scale) as f32,
-                ));
-                Ok(())
+                let width = f64::from(size.width) / scale;
+                // The launch snapshot may have no bound. Never query or wait for one here.
+                let width = self
+                    .startup_width
+                    .get()
+                    .map_or(width, |&bound| width.min(f64::from(bound)));
+                resize(
+                    &self.control,
+                    (width as f32, (f64::from(size.height) / scale) as f32),
+                )
             });
         }
         // A scale change resizes too, at the same physical size: the renderer and the Orbit grid
@@ -2145,9 +2165,44 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         1.0,
         application.workspace_model.snapshot(),
     )?;
+    let failure = Failure::default();
+    let launch_failure = failure.clone();
+    let _ = EXIT_FAILURE.set(failure.clone());
+    rune::fast_exit(exit_status);
+    let result =
+        rune::try_run_windows_with_args(rune::RunOptions::default(), [], move |displays| {
+            startup_window(
+                application,
+                (fonts, dialog_font),
+                handle,
+                initial,
+                displays,
+                launch_failure.clone(),
+                App::new,
+            )
+            .map_err(|error| launch_failure.set(error.to_string()))
+            .ok()
+        });
+    failure.into_result()?;
+    result.map_err(Into::into)
+}
+
+fn startup_window(
+    mut application: Application,
+    (fonts, dialog_font): (FontSetup, Option<dialog::Font>),
+    handle: Arc<OnceLock<AppHandle<Host>>>,
+    initial: PhysicalSize<u32>,
+    displays: &[rune::Display],
+    failure: Failure,
+    build_app: impl FnOnce(AppSpec<Host>) -> App<Host>,
+) -> Result<rune::WindowSpec<Host>> {
+    let bound = initial_split_requested(&application)
+        .then(|| smallest_startup_width(displays))
+        .flatten();
+    let width = initial.width.min(bound.unwrap_or(initial.width));
     let mut spec = AppSpec::new(
         INITIAL_TITLE,
-        (initial.width as f32, initial.height as f32),
+        (width as f32, initial.height as f32),
         || unreachable!("App::init supplies the state"),
         view,
     );
@@ -2158,7 +2213,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         slot_scenes: bench_tracing().then(RefCell::default),
         ..FrameHandoff::default()
     });
-    let mut app = configure_rune_window(App::new(spec).args(Vec::new()), &application)
+    let mut app = configure_rune_window(build_app(spec).args(Vec::new()), &application)
         .srgb_blend(false)
         .attention_wait(SESSION_CLEANUP_TIMEOUT)
         .on_window_geometry(on_geometry)
@@ -2223,6 +2278,8 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
     }
     let mut host = Host::new(application, app.handle(), control, frames, Some(fonts));
     host.dialog_font = dialog_font;
+    host.startup_width = bound.map_or_else(OnceLock::new, OnceLock::from);
+    host.failure = failure;
     #[cfg(feature = "gpu-recovery-proof")]
     if let Ok(mode) = std::env::var("EON_VENUS_RECOVERY_PROOF_WORKER") {
         host.proof = Some(recovery_probe::Probe {
@@ -2230,12 +2287,26 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
             ..Default::default()
         });
     }
-    let failure = host.failure.clone();
-    app = app.init(move || host);
-    let _ = EXIT_FAILURE.set(failure.clone());
-    rune::fast_exit(exit_status);
-    app.try_run()?;
-    failure.into_result()
+    Ok(rune::WindowSpec::from_app("main", app.init(move || host)))
+}
+
+fn smallest_startup_width(displays: &[rune::Display]) -> Option<u32> {
+    displays
+        .iter()
+        .map(|display| (f64::from(display.size.0) / display.scale) as u32)
+        .filter(|&width| width > 0)
+        .min()
+}
+
+fn initial_split_requested(app: &Application) -> bool {
+    app.initial_scale_pending
+        && app.startup_admission
+        && app.columns.is_some()
+        && app
+            .workspace_model
+            .snapshot()
+            .and_then(WorkspaceScene::startup_split)
+            .is_some()
 }
 
 trait RuneWindowBuilder: Sized {
