@@ -1,6 +1,6 @@
 //! The first pending tab uses the real Files quick search to start its first shell.
 
-use std::collections::HashMap;
+use crate::picture::{PANE_INSET, dominant_color};
 
 use super::{Action, Cli, Journey, Probe, Result, Step, Value, error, fs, object, path_text};
 use crate::picture::{Picture, Rect};
@@ -46,12 +46,6 @@ const PICKER_ROWS: [Rect; 4] = [
     },
 ];
 const PICKER_FOREGROUND_FLOOR: usize = 80;
-const PANE_INSET: Rect = Rect {
-    x: 320,
-    y: 112,
-    w: 800,
-    h: 360,
-};
 
 pub(super) const STEPS: &[Step] = &[
     Step("launch", Action::Cli(Cli::Launch(&[]))),
@@ -309,17 +303,6 @@ fn pane_pixels(picture: &Picture) -> Result<(bool, Value)> {
             ("marker_pixels", (marker as u64).into()),
         ]),
     ))
-}
-
-fn dominant_color(pixels: &[u8]) -> Result<([u8; 3], usize)> {
-    let mut histogram = HashMap::new();
-    for &pixel in pixels.as_chunks::<3>().0 {
-        *histogram.entry(pixel).or_insert(0usize) += 1;
-    }
-    histogram
-        .into_iter()
-        .max_by_key(|&(_, count)| count)
-        .ok_or("empty image inset".into())
 }
 
 #[cfg(test)]

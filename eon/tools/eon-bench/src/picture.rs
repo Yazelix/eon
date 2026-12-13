@@ -1,9 +1,15 @@
 //! RGB captures from grim or a losslessly decoded PNG.
 
-use std::{fs, path::Path};
+use std::{collections::HashMap, fs, path::Path};
 
 type Result<T> = std::result::Result<T, String>;
 pub(crate) const MAX_SIDE: usize = 4096;
+pub(crate) const PANE_INSET: Rect = Rect {
+    x: 320,
+    y: 112,
+    w: 800,
+    h: 360,
+};
 
 fn failure(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -100,4 +106,15 @@ impl Picture {
             })
             .collect())
     }
+}
+
+pub(crate) fn dominant_color(pixels: &[u8]) -> Result<([u8; 3], usize)> {
+    let mut histogram = HashMap::new();
+    for &pixel in pixels.as_chunks::<3>().0 {
+        *histogram.entry(pixel).or_insert(0usize) += 1;
+    }
+    histogram
+        .into_iter()
+        .max_by_key(|&(_, count)| count)
+        .ok_or("empty image inset".into())
 }

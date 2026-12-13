@@ -1740,6 +1740,10 @@
             EON_BENCH_REVISION = self.rev or self.dirtyRev or "";
             doCheck = false;
             nativeBuildInputs = [ pkgs.makeWrapper ];
+            buildInputs = lib.optional pkgs.stdenv.isLinux pkgs.bash;
+            postInstall = lib.optionalString pkgs.stdenv.isLinux ''
+              install -Dm755 -t "$out/share/eon-bench/proof" ${./eon/tools/eon-bench/proof}/*.sh
+            '';
             postFixup = ''
               wrapProgram "$out/bin/eon-bench" \
                 --set-default EON_BENCH_ORBIT ${orbitPackage}/bin/${workspacePackages.orbit} \

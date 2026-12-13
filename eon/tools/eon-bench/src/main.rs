@@ -14,7 +14,8 @@ usage: eon-bench corpus --out DIR [--only ID]...
        eon-bench gate --baseline FILE --eon PATH --source-tree HASH [OPTIONS]
        eon-bench memory --out DIR [OPTIONS]
        eon-bench headless --eon PATH --out DIR [OPTIONS]
-       eon-bench installed --eon PATH --scratch DIR [--configured-shell] -- DRIVER [ARGS...]
+       eon-bench installed --eon PATH --scratch DIR [--configured-shell] [--evidence DIR] [--timeout SECS] -- DRIVER [ARGS...]
+       eon-bench proof-helper (capture-wait|wait-pane) [ARGS...]
        eon-bench journey --eon PATH --case NAME --out DIR
        eon-bench terminals --eon PATH --source-tree HASH --out DIR [OPTIONS]
        eon-bench frames --eon LABEL=PATH --revision LABEL=COMMIT --candidate-tree LABEL=TREE --source-tree HASH --out DIR [OPTIONS]
@@ -49,6 +50,7 @@ enum Command {
     PressureWorker(Vec<String>),
     Headless(headless::Options, bool),
     Installed(bool),
+    ProofHelper,
     Journey(journey::Options, bool),
     Terminals(terminals::Options, bool),
     TerminalWorkload(Vec<String>),
@@ -129,6 +131,7 @@ fn main() -> ExitCode {
         Some("installed" | "installed-inner") => {
             Ok(Command::Installed(arguments[0] == "installed-inner"))
         }
+        Some("proof-helper") => Ok(Command::ProofHelper),
         Some("journey" | "journey-inner") => journey::options(rest)
             .map(|options| Command::Journey(options, arguments[0] == "journey-inner")),
         Some("response") => response::options(rest).map(Command::Response),
@@ -176,6 +179,10 @@ fn main() -> ExitCode {
         Command::Installed(inner) => match eon_bench::installed::run(rest, inner) {
             Ok(status) => return ExitCode::from(status as u8),
             Err(error) => Err(error.to_string()),
+        },
+        Command::ProofHelper => match eon_bench::proof_helper::run(rest) {
+            Ok(code) => return ExitCode::from(code as u8),
+            Err(error) => Err(error),
         },
         Command::Journey(options, false) => journey::run(&options),
         Command::Journey(options, true) => journey::run_inner(&options),

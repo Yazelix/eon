@@ -19,6 +19,7 @@ pub mod memory;
 pub mod orbit;
 mod picture;
 pub mod pressure;
+pub mod proof_helper;
 pub mod pty;
 pub mod response;
 mod result;
