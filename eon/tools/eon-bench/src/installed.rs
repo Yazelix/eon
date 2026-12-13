@@ -445,11 +445,13 @@ fn inside(eon: &Path, configured: bool, driver: &[String]) -> Result<i32> {
         launch.start_eon_with(&["--dir", "/tmp/p/home", "--no-anima"])?;
         let (window, pane) = readiness(&mut launch, configured, until)?;
         let path = format!("{}:{}", eon.parent().unwrap().display(), launch.env["PATH"]);
+        let pid = launch.processes.children[launch.eon_child.unwrap()].id();
         let mut command = launch.command(&driver[0]);
         command.envs([
             ("PATH", path),
             ("EON_BENCH_WINDOW", window),
             ("EON_BENCH_PANE", pane),
+            ("EON_BENCH_PID", pid.to_string()),
         ]);
         let child = command
             .process_group(0)
