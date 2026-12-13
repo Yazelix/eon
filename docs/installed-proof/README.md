@@ -61,84 +61,86 @@ Append `-- VERB ARGS` for each nested proof-helper call, such as `seat key x -- 
 
 | Label | Meaning |
 | --- | --- |
-| `runnable-now` | End-to-end executable today with a complete verified oracle (`eon-bench installed` + `7.5.8-smoke.sh` / `secondary-restart-smoke.sh`, `nix/no-helix-closure.nix`, or existing Rust `journey`). |
-| `human` | Requires human judgment; listed with exact criteria, prerequisites, evidence to record, and minutes in [VISUAL-SITTING.md](VISUAL-SITTING.md). |
-| `needs-new-capability` | Awaits a named harness/Rust capability routed by the lead to desk (`cli-json-verifiers`, `auth-off-readiness`, `gated-slot-fifo-fixture`, `seat-and-clipboard`, `quota-and-fault-fixtures`, `schema-validator-and-compat-staging`, `at-spi-activation`, `presentation-timing-oracle`, `notification-service`). (`action-region-capture` landed in `a450f20e` and `secondary-root-helper` in `eon-e1zhe.7` are **available**.) |
+| `runnable-now` | End-to-end executable today with a complete verified oracle (`eon-bench installed` + `7.5.8-smoke.sh` / `secondary-restart-smoke.sh` / `seat-smoke.sh`, `lib.sh rc`/`i2`, `nix/no-helix-closure.nix`, or existing Rust `journey`). |
+| `agent-run by hand` | Run by an agent directly from the matrix commands with the same evidence receipts as an automated row (desk-approved for pre-freeze rehearsal and the Dec 24–29 frozen candidate until post-beta automation lands). Any uncompletable subcheck is reported honestly, never passed silently. |
+| `human` | Requires human judgment, listed with exact criteria, prerequisites, evidence to record, and minutes in [VISUAL-SITTING.md](VISUAL-SITTING.md). |
+| `needs-new-capability` | Awaits a named harness/Rust capability routed by the lead to desk (`cli-json-verifiers`, `auth-off-readiness`, `gated-slot-fifo-fixture`, `quota-and-fault-fixtures` owned by `eon-e1zhe.8`, `schema-validator-and-compat-staging`, `at-spi-activation`, `presentation-timing-oracle`, `notification-service`). (`action-region-capture` in `a450f20e`, `seat-and-clipboard` in `eon-e1zhe.5`, `lib.sh rc`/`i2` in `eon-e1zhe.6`, and `secondary-root-helper` in `eon-e1zhe.7` are **available**.) |
 | `out-of-epic` | Requires an external host, desktop, VM, or real application outside headless Sway (Preflight P2–P5). |
 
 ## Matrices (14 Open Children of `eon-igae.7`)
 
-| Child | Scope | Runnable Now | Visual / External / Capability Gates |
+| Child | Scope | Runnable Now / Agent-Run | Visual / External / Capability Gates |
 | --- | --- | --- | --- |
-| [eon-igae.7.1.1](eon-igae.7.1.1.md) | Recovery, `--dir`, typography, quota, crash continuation, bar order | — | `cli-json-verifiers`, `quota-and-fault-fixtures`, `seat-and-clipboard`, `human` (5 PNGs) |
-| [eon-igae.7.1.2](eon-igae.7.1.2.md) | `EON-C38` registry identity, atomicity, refusals, RC format-1 | `7.1.2-I1` (`secondary-restart-smoke.sh`), `RC`, `I2` (`lib.sh rc`, `lib.sh i2`) | `quota-and-fault-fixtures` (`I3`; fault tests cited from `eon-test`) |
-| [eon-igae.7.4.1](eon-igae.7.4.1.md) | Eon Bar, hints bar, header, quota pace, system chips | — | `human` (`7.4.1-D` via `lib.sh` + `capture-wait`, + 7 PNGs + AT-SPI), `seat-and-clipboard`, `quota-and-fault-fixtures`, `at-spi-activation` |
-| [eon-igae.7.4.2](eon-igae.7.4.2.md) | Agent attention, `ORB-C15`, Agents sidebar, Attention inbox | — | `quota-and-fault-fixtures`, `notification-service` (P6), `seat-and-clipboard`, `human` (6 PNGs + notify) |
-| [eon-igae.7.5.1](eon-igae.7.5.1.md) | Close, detach, Quit, `VEN-C8` prompts, `VEN-C14` focus | — | `seat-and-clipboard`, `cli-json-verifiers`, `presentation-timing-oracle`, `human` (5 PNGs + qualitative guard) |
-| [eon-igae.7.5.2](eon-igae.7.5.2.md) | Launch, composition, platform, `eonbase`, App ID, RC item 10 | `7.5.2-B (no-helix closure)`, `7.5.2-C (Wayland)` | `cli-json-verifiers`, `quota-and-fault-fixtures`, `seat-and-clipboard`, `out-of-epic` (P5 desktop grouping) |
-| [eon-igae.7.5.3](eon-igae.7.5.3.md) | Frame fidelity, links, history/selection, static Kitty images | — | `human` (`7.5.3-A` via `capture-wait` + 6 PNGs), `seat-and-clipboard`, `quota-and-fault-fixtures` |
-| [eon-igae.7.5.4](eon-igae.7.5.4.md) | Semantic input, dead keys, native paste, OSC 52 | — | `seat-and-clipboard`, `quota-and-fault-fixtures`, `human` (3 PNGs) |
-| [eon-igae.7.5.5](eon-igae.7.5.5.md) | Shortcuts, overrides, input lock, picker, popups | — | `seat-and-clipboard`, `cli-json-verifiers`, `human` (5 PNGs) |
-| [eon-igae.7.5.6](eon-igae.7.5.6.md) | Managed shells (`full`+`no-helix`), client recovery, notices | — | `seat-and-clipboard`, `cli-json-verifiers`, `human` (3 PNGs) |
-| [eon-igae.7.5.7](eon-igae.7.5.7.md) | Generations, lifetime IDs, independent windows, `VEN-C23` | — | `cli-json-verifiers`, `quota-and-fault-fixtures`, `seat-and-clipboard`, `human` (1 opt PNG) |
-| [eon-igae.7.5.8](eon-igae.7.5.8.md) | Typed tab/pane/popup/session CLI, RC item 9 tutor fixture | `7.5.8-A (smoke)` (`7.5.8-smoke.sh`) | `cli-json-verifiers` (`7.5.8-A(full)`, `B`, `C`; cites `journey tutor`) |
-| [eon-igae.7.5.9](eon-igae.7.5.9.md) | Terminal read & send (`EON-C35`, `EON-C36`, `vlgu0`) | — | `cli-json-verifiers`, `auth-off-readiness`, `seat-and-clipboard`, `quota-and-fault-fixtures`, `out-of-epic` (P3 real TUI) |
-| [eon-igae.7.5.10](eon-igae.7.5.10.md) | `eon events`, `eon agent`, `eon agent slot`, `eon config schema` | — | `schema-validator-and-compat-staging`, `cli-json-verifiers`, `gated-slot-fifo-fixture`, `out-of-epic` (P2 systemd), `human` (`D` schema spot-check) |
+| [eon-igae.7.1.1](eon-igae.7.1.1.md) | Recovery, `--dir`, typography, quota, crash continuation, bar order | `7.1.1-A/B/D/E` (`agent-run by hand`), `C` capture setup | `human` (5 PNGs), live `codexbar` wrapper limit on `D` |
+| [eon-igae.7.1.2](eon-igae.7.1.2.md) | `EON-C38` registry identity, atomicity, refusals, RC format-1 | `I1` (`secondary-restart-smoke.sh` + rename `agent-run by hand`), `RC`/`I2` (`lib.sh`, runnable now), `I3` (`agent-run by hand`) | Fault tests cited from `eon-test` |
+| [eon-igae.7.4.1](eon-igae.7.4.1.md) | Eon Bar, hints bar, header, quota pace, system chips | `7.4.1-B/C` (`agent-run by hand`), `D` (`lib.sh` + `capture-wait`) | `human` (10 PNGs + AT-SPI), `at-spi-activation`, `A` driver |
+| [eon-igae.7.4.2](eon-igae.7.4.2.md) | Agent attention, `ORB-C15`, Agents sidebar, Attention inbox | `7.4.2-A` steps 1–4a, `B`, `C` (`agent-run by hand`) | `notification-service` (P6), `human` (5 PNGs + notify) |
+| [eon-igae.7.5.1](eon-igae.7.5.1.md) | Close, detach, Quit, `VEN-C8` prompts, `VEN-C14` focus | `7.5.1-C` (`agent-run by hand`) | `presentation-timing-oracle`, `A/B/D` drivers, `human` (5 PNGs + guard) |
+| [eon-igae.7.5.2](eon-igae.7.5.2.md) | Launch, composition, platform, `eonbase`, App ID, RC item 10 | `7.5.2-B` (closure + manifest), `C` (Wayland + no-X11), `A` (`agent-run by hand`) | `D` driver, `out-of-epic` (P5 desktop grouping) |
+| [eon-igae.7.5.3](eon-igae.7.5.3.md) | Frame fidelity, links, history/selection, static Kitty images | `7.5.3-A` (`capture-wait`), `B`/`D` capture setup (`agent-run by hand`) | `C` driver, `human` (7 PNGs) |
+| [eon-igae.7.5.4](eon-igae.7.5.4.md) | Semantic input, dead keys, native paste, OSC 52 | `7.5.4-A`, `C` (`agent-run by hand`), `B` rehearsed via `seat` | `human` (3 PNGs on `B`) |
+| [eon-igae.7.5.5](eon-igae.7.5.5.md) | Shortcuts, overrides, input lock, picker, popups | `7.5.5-A`, `B` capture setup (`agent-run by hand`) | `human` (5 PNGs) |
+| [eon-igae.7.5.6](eon-igae.7.5.6.md) | Managed shells (`full`+`no-helix`), client recovery, notices | `7.5.6-A`, `B` (`agent-run by hand`) | `C` driver, `human` (3 PNGs) |
+| [eon-igae.7.5.7](eon-igae.7.5.7.md) | Generations, lifetime IDs, independent windows, `VEN-C23` | `7.5.7-A`, `B` (`agent-run by hand`) | `C` driver, `human` (1 opt PNG) |
+| [eon-igae.7.5.8](eon-igae.7.5.8.md) | Typed tab/pane/popup/session CLI, RC item 9 tutor fixture | `7.5.8-A` (smoke + full), `B`, `C` (`agent-run by hand`, cites `journey tutor`) | — |
+| [eon-igae.7.5.9](eon-igae.7.5.9.md) | Terminal read & send (`EON-C35`, `EON-C36`, `vlgu0`) | `7.5.9-A`, `B(a-f)`, `C (encoding)` (`agent-run by hand`) | `out-of-epic` (P3 real TUI) |
+| [eon-igae.7.5.10](eon-igae.7.5.10.md) | `eon events`, `eon agent`, `eon agent slot`, `eon config schema` | `7.5.10-A`, `B (CLI)`, `C` (`agent-run by hand`) | `out-of-epic` (P2 systemd), `human` (`D` schema spot-check) |
 
 ## Check-by-Check Classification Ledger
 
 | Matrix | Check | Status | Human (min) | Oracle / Missing Capability |
 | --- | --- | --- | ---: | --- |
-| `7.1.1` | `A`, `B` | `needs-new-capability` | — | `cli-json-verifiers` (incl. pending-picker readiness for `s2`) |
-| `7.1.1` | `C` | `needs-new-capability` + `human` | 12 | `seat-and-clipboard`, `cli-json-verifiers`; 3 PNGs |
-| `7.1.1` | `D` | `needs-new-capability` | — | `quota-and-fault-fixtures` |
-| `7.1.1` | `E` | `needs-new-capability` + `human` | 8 | `seat-and-clipboard`, `quota-and-fault-fixtures`; 2 PNGs |
-| `7.1.2` | `I1` | **`runnable-now`** | — | `secondary-restart-smoke.sh` (`lib.sh` + `proof-helper check-restart` over 14 receipts & `1280×800` `outputs.json`; rename proof tracked in `eon-e1zhe.9`) |
-| `7.1.2` | `I2` | **`runnable-now`** | — | `lib.sh i2` (`proof-helper check-registry i2`: 8 parallel creations, delta equals acknowledged IDs; fault tests cited from candidate `eon-test`) |
-| `7.1.2` | `I3` | `needs-new-capability` | — | `quota-and-fault-fixtures` (fault tests cited from candidate `eon-test`) |
-| `7.1.2` | `RC` | **`runnable-now`** | — | `lib.sh rc` (`proof-helper registry-seed` + `check-registry rc`: offline format-1 store, exact projection, store unchanged) |
-| `7.4.1` | `A` | `needs-new-capability` + `human` | 15 | `seat-and-clipboard`; 3 PNGs |
+| `7.1.1` | `A`, `B` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt (incl. pending-picker readiness for `s2`) |
+| `7.1.1` | `C` | `agent-run by hand` (capture setup) + `human` | 12 | `cli-json-verifiers` unbuilt, 3 PNGs |
+| `7.1.1` | `D` | `agent-run by hand` | — | Until `eon-e1zhe.8` (live `codexbar` uncompletable on installed wrapper, Google + seeded stale run by hand) |
+| `7.1.1` | `E` | `agent-run by hand` + `human` | 8 | Until `eon-e1zhe.8` (seeded Codex state), 2 PNGs |
+| `7.1.2` | `I1` | **`runnable-now`** + `agent-run by hand` (rename) | — | `secondary-restart-smoke.sh` (`14` receipts + `outputs.json`), rename persistence + duplicate-name `agent-run by hand` until `eon-e1zhe.9` |
+| `7.1.2` | `I2` | **`runnable-now`** | — | `lib.sh i2` (`proof-helper check-registry i2`, 8 parallel creations, fault tests cited from candidate `eon-test`) |
+| `7.1.2` | `I3` | `agent-run by hand` | — | Until `eon-e1zhe.8` (fault tests cited from candidate `eon-test`) |
+| `7.1.2` | `RC` | **`runnable-now`** | — | `lib.sh rc` (`proof-helper registry-seed` + `check-registry rc`, offline format-1 store unchanged) |
+| `7.4.1` | `A` | `needs-new-capability` + `human` | 15 | `seat-and-clipboard` available, awaiting driver + 3 PNGs |
 | `7.4.1` | `A (AT-SPI)` | `needs-new-capability` / `human` | 10* | `at-spi-activation` (desk-routed human check on isolated AT-SPI seat) |
-| `7.4.1` | `B`, `C` | `needs-new-capability` + `human` | 5 + 15 | `quota-and-fault-fixtures`; 4 PNGs |
-| `7.4.1` | `D` | `human` | 12 | Secondary-root captures via `lib.sh` + `focus-pid` + `capture-wait` (`full-header`); 3 PNGs |
-| `7.4.2` | `A` | `needs-new-capability` / `human` | 10* | `quota-and-fault-fixtures`, `notification-service` (P6 / desk-routed human) |
-| `7.4.2` | `B`, `C` | `needs-new-capability` + `human` | 12 + 12 | `seat-and-clipboard`, `quota-and-fault-fixtures`; 6 PNGs |
-| `7.5.1` | `A`, `D` | `needs-new-capability` + `human` | 12 + 5 | `seat-and-clipboard`; 4 PNGs |
-| `7.5.1` | `B` | `needs-new-capability` + `human` | 5 + 10* | `presentation-timing-oracle` (qualitative desk-routed human + `chrome.rs:2116`), `seat-and-clipboard`; 1 PNG |
-| `7.5.1` | `C` | `needs-new-capability` | — | `cli-json-verifiers` |
-| `7.5.2` | `A` | `needs-new-capability` | — | `quota-and-fault-fixtures` |
+| `7.4.1` | `B`, `C` | `agent-run by hand` + `human` | 5 + 15 | Until `eon-e1zhe.8` (4 PNGs, `7.4.1-C` live Codex poll re-anchor uncompletable on installed wrapper) |
+| `7.4.1` | `D` | `human` | 12 | Secondary-root captures via `lib.sh` + `focus-pid` + `capture-wait` (`full-header`), 3 PNGs |
+| `7.4.2` | `A` | `agent-run by hand` (steps 1–4) / `human` | 10* | Steps 1–4a run by hand, step 4b `notification-service` (P6 / desk-routed human) |
+| `7.4.2` | `B`, `C` | `agent-run by hand` + `human` | 12 + 12 | Until `eon-e1zhe.8` (`7.4.2-C` stale-target refusal partial on installed Venus, cites `chrome.rs:1404`), 5 PNGs |
+| `7.5.1` | `A`, `D` | `needs-new-capability` + `human` | 12 + 5 | `seat-and-clipboard` available, awaiting driver + 4 PNGs |
+| `7.5.1` | `B` | `needs-new-capability` + `human` | 5 + 10* | `presentation-timing-oracle` (qualitative desk-routed human + `chrome.rs:2116`), 1 PNG |
+| `7.5.1` | `C` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt |
+| `7.5.2` | `A` | `agent-run by hand` | — | Until `eon-e1zhe.8` |
 | `7.5.2` | `B (no-helix closure)` | **`runnable-now`** | — | `nix build .#checks.x86_64-linux.no-helix-closure` + retained closure/source receipts + `eon-test` `EON-C2`/`C3` cites |
-| `7.5.2` | `B (manifest JSON)` | `needs-new-capability` | — | `cli-json-verifiers` (automated `versions` vs `components/eon-v5.json` check) |
+| `7.5.2` | `B (manifest JSON)` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt (`versions` vs `components/eon-v5.json` check) |
 | `7.5.2` | `C (Wayland)` | **`runnable-now`** | — | `eon-bench journey --eon "$CANDIDATE/bin/eon" --case first-launch --out DIR` (`result.json`, PNGs, `sway-ipc.log`) |
-| `7.5.2` | `C (no-X11)` | `needs-new-capability` | — | `cli-json-verifiers` (unset `WAYLAND_DISPLAY` & `WAYLAND_SOCKET`, `0 < rc < 124`, literal Venus diagnostic, empty `window ls` receipt + process check) |
-| `7.5.2` | `D` | `needs-new-capability` | — | `seat-and-clipboard` |
+| `7.5.2` | `C (no-X11)` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt (unset `WAYLAND_DISPLAY` & `WAYLAND_SOCKET`, `0 < rc < 124`, literal Venus diagnostic, empty `window ls` + process check) |
+| `7.5.2` | `D` | `needs-new-capability` | — | `seat-and-clipboard` available, awaiting driver |
 | `7.5.2` | `E` | `out-of-epic` | — | Preflight P5 (real Linux desktop grouping) |
-| `7.5.3` | `A` | `human` | 8 | Primary capture via `grim` baseline + `capture-wait` + `outputs.json`; 1 PNG (steady block cursor; `action-region-capture` landed in `a450f20e` is available for named-region / RGB checks) |
-| `7.5.3` | `B` | `needs-new-capability` + `human` | 8 | `seat-and-clipboard`, `quota-and-fault-fixtures`; 2 PNGs |
-| `7.5.3` | `C`, `D` | `needs-new-capability` + `human` | 12 + 8 | `seat-and-clipboard` (`C`), `quota-and-fault-fixtures` (`D`); 4 PNGs |
-| `7.5.4` | `A` | `needs-new-capability` | — | `seat-and-clipboard`, `quota-and-fault-fixtures` |
-| `7.5.4` | `B` | `needs-new-capability` + `human` | 12 | `seat-and-clipboard`; 3 PNGs |
-| `7.5.4` | `C` | `needs-new-capability` | — | `seat-and-clipboard`, `quota-and-fault-fixtures` |
-| `7.5.5` | `A`, `B` | `needs-new-capability` + `human` | 10 + 12 | `seat-and-clipboard`, `cli-json-verifiers`; 5 PNGs |
-| `7.5.6` | `A`, `B` | `needs-new-capability` | — | `cli-json-verifiers`, `seat-and-clipboard` (`A`) |
-| `7.5.6` | `C` | `needs-new-capability` + `human` | 10 | `seat-and-clipboard`; 3 PNGs |
-| `7.5.7` | `A`, `B` | `needs-new-capability` | — | `cli-json-verifiers` (`A`), `quota-and-fault-fixtures` (`B`) |
-| `7.5.7` | `C` | `needs-new-capability` + `human` | 5 | `seat-and-clipboard`; 1 optional PNG |
+| `7.5.3` | `A` | `human` | 8 | Primary capture via `grim` baseline + `capture-wait` + `outputs.json`, 1 PNG (steady block cursor) |
+| `7.5.3` | `B` | `agent-run by hand` (capture setup) + `human` | 8 | Until `eon-e1zhe.8`, 2 PNGs |
+| `7.5.3` | `C` | `needs-new-capability` + `human` | 12 | `seat-and-clipboard` available, awaiting driver + 3 PNGs |
+| `7.5.3` | `D` | `agent-run by hand` (capture setup) + `human` | 8 | Until `eon-e1zhe.8`, 1 PNG |
+| `7.5.4` | `A` | `agent-run by hand` | — | Until `eon-e1zhe.8` |
+| `7.5.4` | `B` | `agent-run by hand` + `human` | 12 | Rehearsed via `seat` (`eon-e1zhe.3`), 3 PNGs |
+| `7.5.4` | `C` | `agent-run by hand` | — | No human judgment needed |
+| `7.5.5` | `A`, `B` | `agent-run by hand` (capture setup) + `human` | 10 + 12 | `cli-json-verifiers` unbuilt, 5 PNGs |
+| `7.5.6` | `A`, `B` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt |
+| `7.5.6` | `C` | `needs-new-capability` + `human` | 10 | `seat-and-clipboard` available, awaiting driver + 3 PNGs |
+| `7.5.7` | `A`, `B` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt (`A`, two foreign defaults need 3rd distinct build), cross-build Reserved Stop (`B`) |
+| `7.5.7` | `C` | `needs-new-capability` + `human` | 5 | `seat-and-clipboard` available, awaiting driver + 1 optional PNG |
 | `7.5.8` | `A (smoke)` | **`runnable-now`** | — | `7.5.8-smoke.sh` (`wait-pane` + `capture-wait` on `7.5.8-smoke-t2.png`) |
-| `7.5.8` | `A (full)`, `B`, `C` | `needs-new-capability` | — | `cli-json-verifiers` (`journey tutor` receipt is already runnable) |
-| `7.5.9` | `A` | `needs-new-capability` | — | `cli-json-verifiers` |
-| `7.5.9` | `B(a,b,c)` | `needs-new-capability` | — | `cli-json-verifiers` |
-| `7.5.9` | `B(e)` | `needs-new-capability` | — | `auth-off-readiness`, `cli-json-verifiers` (`terminal_access = "none"` refuses read/send) |
-| `7.5.9` | `B(d,f)` | `needs-new-capability` | — | `seat-and-clipboard`, `cli-json-verifiers` |
-| `7.5.9` | `C` | `needs-new-capability` / `out-of-epic` | — | Encoding: `quota-and-fault-fixtures`; real TUI + Codex: Preflight P3 |
-| `7.5.10` | `A` | `needs-new-capability` | — | `schema-validator-and-compat-staging` |
-| `7.5.10` | `B (CLI)` | `needs-new-capability` | — | `cli-json-verifiers` |
+| `7.5.8` | `A (full)`, `B`, `C` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt (`journey tutor` receipt is already runnable) |
+| `7.5.9` | `A` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt |
+| `7.5.9` | `B(a,b,c)` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt |
+| `7.5.9` | `B(e)` | `agent-run by hand` | — | `auth-off-readiness` & `cli-json-verifiers` unbuilt (`terminal_access = "none"` refuses read/send) |
+| `7.5.9` | `B(d,f)` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt |
+| `7.5.9` | `C` | `agent-run by hand` / `out-of-epic` | — | Encoding `agent-run by hand` until `eon-e1zhe.8`, real TUI + Codex via Preflight P3 |
+| `7.5.10` | `A` | `agent-run by hand` | — | `schema-validator-and-compat-staging` unbuilt |
+| `7.5.10` | `B (CLI)` | `agent-run by hand` | — | `cli-json-verifiers` unbuilt |
 | `7.5.10` | `B (run)` | `out-of-epic` | — | Preflight P2 (private systemd user manager) |
-| `7.5.10` | `C` | `needs-new-capability` | — | `gated-slot-fifo-fixture`, `cli-json-verifiers` |
+| `7.5.10` | `C` | `agent-run by hand` | — | `gated-slot-fifo-fixture` & `cli-json-verifiers` unbuilt |
 | `7.5.10` | `D` | `needs-new-capability` / `human` | 5* | `schema-validator-and-compat-staging` (desk-routed human check + `eon-test` cite) |
-| `15.3` | Fedora bundle | `out-of-epic` + `human` | 10 | Preflight P4; spare-slot Fedora Venus PNG |
+| `15.3` | Fedora bundle | `out-of-epic` + `human` | 10 | Preflight P4, spare-slot Fedora Venus PNG |
 
-*\*Desk-routed human checks (`5 + 10 + 10 + 10 = 35 min`) added to primary (`198 min`) + spare (`10 min`) = **`243 min` (4 h 03 m)** total in [VISUAL-SITTING.md](VISUAL-SITTING.md). `action-region-capture` (landed in `a450f20e`; see [Region captures](#region-captures)) and `secondary-root-helper` (`eon-e1zhe.7`) are **available** and are omitted from the missing-capability lists above.*
+*\*Desk-routed human checks (`5 + 10 + 10 + 10 = 35 min`) added to primary (`198 min`) + spare (`10 min`) = **`243 min` (4 h 03 m)** total in [VISUAL-SITTING.md](VISUAL-SITTING.md). `action-region-capture` (`a450f20e`), `seat-and-clipboard` (`eon-e1zhe.5`), `lib.sh rc`/`i2` (`eon-e1zhe.6`), and `secondary-root-helper` (`eon-e1zhe.7`) are **available**.*
 
 ## Cross-Reference: `eon-igae.15.3` (`EON-C5` & `EON-C6`, Closed `.7.3`)
 
@@ -159,4 +161,17 @@ Append `-- VERB ARGS` for each nested proof-helper call, such as `seat key x -- 
 
 ## Measured Rehearsal Timings
 
-*Populated by `eon-e1zhe.3` after pre-freeze rehearsal. Do not substitute the unrepeated 2026-12-12 rough planning allowance (30–55 agent-hours) as measured proof timings.*
+Measured in `eon-e1zhe.3` on x86_64 Linux inside headless Sway + Lavapipe (`eon-bench installed`, serial execution, warm Nix store) against rehearsed artifact revision `447122b8cab796e8e54504050378f1d1f9712501` (`default` `g1-a9763789`, `prev_eon` `g1-cfef722a`, `eonw 52`). Wall times exclude one-time driver debugging retries and reflect software rendering on this host (expect lower frame cost on GPU hardware and higher build time on a cold Nix cache).
+
+| Phase | Runs | Scope | Measured Wall |
+| --- | ---: | --- | ---: |
+| Phase 0 — Nix artifact builds | 4 builds | `default` + `no-helix` + `eonbase` (`8.7 s`), `bench` (`39.9 s`), `no-helix-closure` (`8.3 s`), `prev_eon` store reuse (`0.0 s`) | `56.9 s` |
+| Phase 1 — Shipped baselines | 6 | `7.5.8-A` smoke (`5.8 s`), `7.1.2-I1` restart (`6.8 s`), `RC` (`2.9 s`), `I2` (`5.8 s`), `seat-smoke.sh` (`97.0 s`), `7.5.2-C` first-launch (`5.6 s`) | `123.8 s` |
+| Phase 2 — Core hard routes | 6 | `7.5.4-B` clipboard RTL (`6.9 s`), `7.4.1-D` 3-root visual sequence (`14.6 s`), `7.5.3-A` capture (`3.5 s`), failing driver (`2.9 s`), failed copy handoff (`3.0 s`), outer timeout (`25.2 s`) | `56.0 s` |
+| Phase 3 — Rename persistence | 1 | `7.1.2-I1` rename + duplicate-name refusal across real `.7` restart (`agent-run by hand`) | `6.9 s` |
+| Phase 4 — Agent-run Group 1 | 19 | `7.1.1-A/B`, `7.5.1-C`, `7.5.2-B/C`, `7.5.6-A/B`, `7.5.7-A`, `7.5.8-A/B/C`, `7.5.9-A/B`, `7.5.10-A/B(CLI)/C` (18 full pass, `7.5.7-A` two-foreign-defaults partial) | `127.1 s` |
+| Phase 5 — Agent-run Group 2 | 11 | `7.1.2-I3`, `7.5.2-A`, `7.5.9-C`, `7.1.1-D/E`, `7.4.1-B/C`, `7.4.2-B/C`, `7.5.4-A`, `7.5.3-D` (8 full pass, 3 partial: `7.1.1-D`/`7.4.1-C` live `codexbar`, `7.4.2-C` stale-target refusal) | `116.2 s` |
+| Phase 6 — Agent-run Group 3 | 7 | `7.5.4-C`, `7.5.7-B`, `7.4.2-A` steps 1–4a (step 4b P6 partial), capture setup for `7.1.1-C`, `7.5.3-B`, `7.5.5-A/B` | `81.8 s` |
+| **Total (Phases 0–6)** | **50 runs** | **Full pre-freeze installed rehearsal (45 pass, 5 partial, Phases 1–6 = `511.7 s` / `8.5 min`)** | **`568.6 s` (`9.5 min`)** |
+
+Partial or uncompletable subchecks (`7.5.7-A` two-foreign-defaults ambiguity needing a third distinct build, `7.1.1-D` and `7.4.1-C` live `codexbar` collection blocked by `flake.nix:1316` `--set EON_CODEXBAR`, `7.4.2-C` stale-target rejected-jump notice prevented by live snapshot refresh in `venus/src/application.rs:2328`, and `7.4.2-A` step 4b notification delivery routed via Preflight P6) are recorded as `partial` rather than passed silently. Human visual sitting time remains `243 min` in [VISUAL-SITTING.md](VISUAL-SITTING.md).

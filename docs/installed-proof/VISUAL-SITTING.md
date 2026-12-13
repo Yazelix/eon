@@ -1,14 +1,14 @@
 # Human Visual & Desk-Routed Sitting Checklist (`eon-igae.7`)
 
-Single checklist for the frozen-candidate human sitting on x86_64 Linux native Wayland. Every capture is pre-validated at `1280×800` scale 1 before the sitting begins and carries one frozen `candidate_rev` and per-row artifact (`default`, `no-helix`, `eonbase`, `fedora-bundle`). **Scheduling prerequisite:** `action-region-capture` (`eon-e1zhe.4`, `a450f20e`) and `secondary-root-helper` (`eon-e1zhe.7`) are available and `7.4.1-D` and `7.5.3-A` can be captured today; the remaining 18 primary visual checks still wait on missing fixture/harness capabilities (`seat-and-clipboard`, `quota-and-fault-fixtures`, `cli-json-verifiers`, `presentation-timing-oracle`), so the full visual sitting cannot be scheduled until those land.
+Single checklist for the frozen-candidate human sitting on x86_64 Linux native Wayland. Every capture is pre-validated at `1280×800` scale 1 before the sitting begins and carries one frozen `candidate_rev` and per-row artifact (`default`, `no-helix`, `eonbase`, `fedora-bundle`). **Scheduling prerequisite:** `action-region-capture` (`eon-e1zhe.4`), `seat-and-clipboard` (`eon-e1zhe.5`), `lib.sh rc`/`i2` (`eon-e1zhe.6`), and `secondary-root-helper` (`eon-e1zhe.7`) are available and were rehearsed in `eon-e1zhe.3` alongside the rehearsed captures and desk-approved `agent-run by hand` capture setups (`7.1.1-C/E`, `7.4.1-B/C/D`, `7.4.2-B/C`, `7.5.3-A/B/D`, `7.5.4-B`, `7.5.5-A/B`), while the remaining 7 primary visual checks (`7.4.1-A`, `7.5.1-A/B/D`, `7.5.3-C`, `7.5.6-C`, `7.5.7-C`) still await their frozen-candidate capture runs before the full `243 min` sitting begins.
 
 ## Time Budget Summary
 
 | Block | Checks | PNGs / Surface | Est. (min) |
 | --- | ---: | --- | ---: |
-| **Primary visual sitting** (9 matrices) | 20 | 44 primary + 1 optional (`1280×800` scale 1) | **198** |
+| **Primary visual sitting** (9 matrices) | 20 | 43 primary + 1 optional (`1280×800` scale 1) | **198** |
 | **Spare slot** (`eon-igae.15.3` Fedora 44 VM) | 1 | 1 Fedora Venus PNG (+ recapture buffer) | **10** |
-| **Subtotal — visual captures** | **21** | **46 human-reviewed PNGs** | **208** (3 h 28 m) |
+| **Subtotal — visual captures** | **21** | **45 human-reviewed PNGs** | **208** (3 h 28 m) |
 | **Desk-routed human items** (4 checks below) | 4 | Isolated interactive / CLI checks | **35** |
 | **Grand total (all human checks)** | **25** | **Primary + spare + 4 desk-routed** | **243** (**4 h 03 m**, under 6 h cap) |
 
@@ -34,7 +34,7 @@ Record per sitting: `candidate_rev=________`, `default_artifact=________`, `date
   - Criteria: bundled Nerd Font icons aligned in boxes; yellow/orange/red dots; red outline only on critical; missing `disk_path` omits disk chip (never `0%`).
   - Verdict: `[ ] PASS  [ ] FAIL  [ ] NARROW` — Notes: _______________
 - [ ] **`7.1.1-C` Typography, grid, detach/reopen & live reload** (`12 min`) — `7.1.1-typo-open.png`, `7.1.1-typo-reopen.png`, `7.1.1-typo-reload.png`
-  - Criteria: JetBrains Mono terminal + Open Sans UI legible across open/reopen; visibly denser grid after `font_size=14` reload; no clipping.
+  - Criteria: packaged monospace (`DejaVu Sans Mono`) terminal + Open Sans UI legible across open/reopen, visibly denser grid after `font_size=14` reload, no clipping.
   - Verdict: `[ ] PASS  [ ] FAIL  [ ] NARROW` — Notes: _______________
 
 ## Block 2: Agents Sidebar & Attention Inbox (`24 min`)
@@ -42,8 +42,8 @@ Record per sitting: `candidate_rev=________`, `default_artifact=________`, `date
 - [ ] **`7.4.2-B` Agents sidebar, Hide, popup mark & mint focus** (`12 min`) — `7.4.2-sidebar-open.png`, `7.4.2-sidebar-focus.png`, `7.4.2-sidebar-hidden.png`
   - Criteria: 28-cell card; `"Agents"` heading clearance; Hide button; overlapping rounded-square popup mark on `u1`; current-row + inset mint focus outline; icon slots & optional Pi row if installed.
   - Verdict: `[ ] PASS  [ ] FAIL  [ ] NARROW` — Notes: _______________
-- [ ] **`7.4.2-C` Attention inbox, filters, popup mark & refusal** (`12 min`) — `7.4.2-inbox-all.png`, `7.4.2-inbox-filtered.png`, `7.4.2-inbox-refusal.png`
-  - Criteria: modal inbox centered cleanly; 4 filter tabs with accurate counts; shared popup mark; legible `VEN-C8` refusal notice on stale target.
+- [ ] **`7.4.2-C` Attention inbox, filters & popup mark** (`12 min`) — `7.4.2-inbox-all.png`, `7.4.2-inbox-filtered.png` (stale-target `7.4.2-inbox-refusal.png` partial on installed Venus, deterministic refusal cited from `chrome.rs:1404`)
+  - Criteria: modal inbox centered cleanly, 4 filter tabs with accurate counts, shared popup mark.
   - Verdict: `[ ] PASS  [ ] FAIL  [ ] NARROW` — Notes: _______________
 
 ## Block 3: Close, Quit, Pickers, Shortcuts & Notices (`59 min`)
