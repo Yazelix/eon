@@ -362,7 +362,7 @@ pub(crate) enum Route {
 pub(crate) struct Headless {
     pub(crate) processes: Processes,
     roots: Roots,
-    eon_child: Option<usize>,
+    pub(crate) eon_child: Option<usize>,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) eon: PathBuf,
     pub(crate) out: PathBuf,
@@ -379,7 +379,7 @@ impl Headless {
         window_mode: WindowMode,
         output_size: OutputSize,
     ) -> Result<Self> {
-        Self::create(out, candidate(eon)?, window_mode, output_size)
+        Self::create(out, candidate(eon)?, window_mode, output_size, false)
     }
     /// A Nix-free bundle candidate whose every program runs in one jail built
     /// from `host` (crate::bundle).
@@ -389,7 +389,7 @@ impl Headless {
         window_mode: WindowMode,
         host: HostSet,
     ) -> Result<Self> {
-        let mut launch = Self::create(out, eon.to_path_buf(), window_mode, OutputSize::DEFAULT)?;
+        let mut launch = Self::create(out, eon.into(), window_mode, OutputSize::DEFAULT, false)?;
         let xdg = launch.out.join("xdg");
         for directory in ["data", "config"] {
             fs::create_dir_all(xdg.join(directory)).map_err(failure)?;
@@ -442,14 +442,24 @@ impl Headless {
         launch.route = Route::Jail(Box::new(jail?));
         Ok(launch)
     }
-    fn create(
+    pub(crate) fn create(
         out: &Path,
         eon: PathBuf,
         window_mode: WindowMode,
         output_size: OutputSize,
+        scratch: bool,
     ) -> Result<Self> {
-        let roots = Roots::create()?;
         let out = fs::canonicalize(out).map_err(failure)?;
+        let roots = if scratch {
+            let roots = vec![out.join("x"), out.join("r")];
+            let mut builder = fs::DirBuilder::new();
+            for root in &roots {
+                builder.mode(0o700).create(root).map_err(failure)?;
+            }
+            Roots(roots, true)
+        } else {
+            Roots::create()?
+        };
         let runtime = roots.0[0].clone();
         let eon_root = roots.0[1].clone();
         for directory in ["home", "config", "state"] {

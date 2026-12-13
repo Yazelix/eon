@@ -34,6 +34,10 @@ fn namespaces(command: &mut Command) {
 }
 
 pub(crate) fn command(out: &Path, tools: &[&Path]) -> Command {
+    command_at(out, out, tools)
+}
+
+pub(crate) fn command_at(out: &Path, target: &Path, tools: &[&Path]) -> Command {
     let mut command = bwrap();
     command.args(["--ro-bind", "/", "/"]);
     namespaces(&mut command);
@@ -59,7 +63,7 @@ pub(crate) fn command(out: &Path, tools: &[&Path]) -> Command {
             command.arg("--tmpfs").arg(path);
         }
     }
-    command.arg("--bind").arg(out).arg(out);
+    command.arg("--bind").arg(out).arg(target);
     for tool in tools {
         if !tool.as_os_str().is_empty() {
             command.arg("--ro-bind").arg(tool).arg(tool);

@@ -113,7 +113,7 @@ for _ in 0..2 {{ print $"($ink)($stripe)(ansi reset)" }}
     ]))
 }
 
-fn active_first_tab(snapshot: &Value) -> Option<&Value> {
+pub(crate) fn active_first_tab(snapshot: &Value) -> Option<&Value> {
     let first = snapshot.get("tabs")?.as_array()?.first()?;
     let id = first.get("id")?.as_str()?;
     (snapshot.get("active_tab")?.as_str()? == id).then_some(first)

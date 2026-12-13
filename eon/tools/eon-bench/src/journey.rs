@@ -1,5 +1,5 @@
 //! Installed Eon journeys on the shared private display.
-mod first_launch;
+pub(crate) mod first_launch;
 mod tutor;
 mod update_direct;
 
@@ -38,7 +38,7 @@ network (no window). DIR must not exist. Linux only.
 Writes result.json, capture-*.png and private launch logs.
 Exit 0 on a passing case and Stop, 1 on a run failure, 2 on invalid arguments.";
 
-const PARENT_PID_NS: &str = "EON_BENCH_JOURNEY_PARENT_PID_NS";
+pub(crate) const PARENT_PID_NS: &str = "EON_BENCH_JOURNEY_PARENT_PID_NS";
 const PRODUCT_ROOT: &str = "EON_BENCH_JOURNEY_PRODUCT_ROOT";
 const HOST_SET: &str = "EON_BENCH_JOURNEY_HOST_SET";
 const NEXT_SOURCE: &str = "EON_BENCH_JOURNEY_NEXT_SOURCE";
@@ -293,7 +293,7 @@ pub fn run(options: &Options) -> Result {
     result
 }
 
-fn require_isolation() -> Result {
+pub(crate) fn require_isolation() -> Result {
     let parent = std::env::var_os(PARENT_PID_NS).ok_or("journey-inner requires private bwrap")?;
     if fs::read_link("/proc/self/ns/pid")
         .map_err(error)?
@@ -782,7 +782,7 @@ fn judge_doctor(report: Value, exit: Option<i32>) -> Result<Value> {
     Ok(object([("exit", 0u64.into()), ("report", report)]))
 }
 
-fn describe(output: &Output) -> String {
+pub(crate) fn describe(output: &Output) -> String {
     format!(
         "{}: {} {}",
         output.status,

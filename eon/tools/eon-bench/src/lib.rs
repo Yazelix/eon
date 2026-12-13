@@ -9,6 +9,7 @@ pub mod floor;
 pub mod frames;
 pub mod gate;
 pub mod headless;
+pub mod installed;
 mod isolation;
 pub mod journey;
 mod json;
