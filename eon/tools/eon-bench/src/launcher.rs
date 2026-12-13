@@ -117,6 +117,7 @@ pub(crate) struct Stat {
     /// no longer read, though its state still says running.
     pub(crate) exiting: bool,
     pub(crate) parent: u32,
+    pub(crate) pgrp: u32,
 }
 impl Stat {
     fn parse(stat: &str) -> Option<Self> {
@@ -129,9 +130,10 @@ impl Stat {
         let flags: u32 = fields.get(6)?.parse().ok()?;
         Some(Self {
             start: fields.get(19)?.to_string(),
-            running: fields.first() != Some(&"Z"),
+            running: !matches!(fields.first(), Some(&"Z" | &"X")),
             exiting: flags & 0x4 != 0,
             parent: fields.get(1)?.parse().ok()?,
+            pgrp: fields.get(2)?.parse().ok()?,
         })
     }
     /// The lifetime that started at `identity`, running and not exiting: its
@@ -1027,15 +1029,20 @@ mod tests {
     fn stat_parse_reads_exiting_and_zombie_states() {
         // 0x400100 is PF_RANDOMIZE | PF_SUPERPRIV: set flags that are not PF_EXITING.
         let running = Stat::parse(&stat_line('R', 0x40_0100, 81)).unwrap();
-        assert_eq!((running.start.as_str(), running.parent), ("81", 7));
+        assert_eq!(
+            (running.start.as_str(), running.parent, running.pgrp),
+            ("81", 7, 4242)
+        );
         assert!(running.running && !running.exiting);
         assert!(running.intact("81"));
         assert!(!running.intact("82"), "a later lifetime of the same PID");
         let exiting = Stat::parse(&stat_line('R', 0x40_0104, 81)).unwrap();
         assert!(exiting.running && exiting.exiting);
         assert!(!exiting.intact("81"));
-        let zombie = Stat::parse(&stat_line('Z', 0x40_0104, 81)).unwrap();
-        assert!(!zombie.running && !zombie.intact("81"));
+        for dead in ['Z', 'X'] {
+            let ended = Stat::parse(&stat_line(dead, 0x40_0104, 81)).unwrap();
+            assert!(!ended.running && !ended.intact("81"));
+        }
         assert!(Stat::parse("4242 (sh) R 7").is_none());
     }
 

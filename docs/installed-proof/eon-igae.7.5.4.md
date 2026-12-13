@@ -1,8 +1,8 @@
 # `eon-igae.7.5.4` — Semantic Input, Dead Keys, Native Paste & OSC 52
 
 - **Contracts:** `VEN-C2`, `VEN-C10`+`ORB-C8` (return-to-live after semantic paste from scrollback), `VEN-C13`+`ORB-C11`.
-- **Artifact & root:** `$CANDIDATE/bin/eon` via `eon-bench installed` (primary window `t2`, secondary root `s1` via `secondary-root-helper` for detached OSC 52). See [README.md](README.md) and [VISUAL-SITTING.md](VISUAL-SITTING.md).
-- **Check statuses:** `7.5.4-A` `needs-new-capability` (`seat-and-clipboard`, `quota-and-fault-fixtures`); `7.5.4-B` `needs-new-capability` (`seat-and-clipboard`) + `human` (`12 min`, 3 PNGs); `7.5.4-C` `needs-new-capability` (`secondary-root-helper`, `seat-and-clipboard`, `quota-and-fault-fixtures`).
+- **Artifact & root:** `$CANDIDATE/bin/eon` via `eon-bench installed` (primary window `t2`, secondary root `s1` via `$BENCH/share/eon-bench/proof/lib.sh` for detached OSC 52). See [README.md](README.md) and [VISUAL-SITTING.md](VISUAL-SITTING.md).
+- **Check statuses:** `7.5.4-A` `needs-new-capability` (`seat-and-clipboard`, `quota-and-fault-fixtures`); `7.5.4-B` `needs-new-capability` (`seat-and-clipboard`) + `human` (`12 min`, 3 PNGs); `7.5.4-C` `needs-new-capability` (`seat-and-clipboard`, `quota-and-fault-fixtures`).
 
 ## Checks
 
@@ -24,7 +24,7 @@
 - **Pass & cleanup:** **Human:** scrolled pill, return-to-live bottom stripe, refusal notice. Disable `\x1b[?2004l`, close `t2`.
 
 ### `7.5.4-C` — `VEN-C13`+`ORB-C11` OSC 52 regular & primary delivery
-- **Status:** `needs-new-capability` (`secondary-root-helper`, `seat-and-clipboard`, `quota-and-fault-fixtures`).
+- **Status:** `needs-new-capability` (`seat-and-clipboard`, `quota-and-fault-fixtures`).
 - **Setup & commands:** Primary window (`t2`) + `zwlr_data_control_v1` reader with deadline. Emit `\x1b]52;c;T1NDNTJfUkVH\x07`, `\x1b]52;p;T1NDNTJfUFJJ\x07`, `\x1b]52;s;T1NDNTJfU0VM\x07`.
 - **Pass & failure:** Regular == `"OSC52_REG"`; primary == `"OSC52_PRI"` then `"OSC52_SEL"`. Failure: clear `\x1b]52;c;\x07`, invalid UTF-8 `//4=`, NUL `QQBA`, `>1 MiB`, and detached emit (in `s1`) preserve prior `"OSC52_REG"` without retention.
 - **Cleanup:** Close `t2`; stop secondary root `s1` cleanly.

@@ -1,6 +1,6 @@
 # Human Visual & Desk-Routed Sitting Checklist (`eon-igae.7`)
 
-Single checklist for the frozen-candidate human sitting on x86_64 Linux native Wayland. Every capture is pre-validated at `1280×800` scale 1 before the sitting begins and carries one frozen `candidate_rev` and per-row artifact (`default`, `no-helix`, `eonbase`, `fedora-bundle`). **Scheduling prerequisite:** `action-region-capture` (`eon-e1zhe.4`, `a450f20e`) is available and `7.5.3-A` can be captured today; the remaining 19 primary visual checks still wait on missing fixture/harness capabilities (`secondary-root-helper`, `seat-and-clipboard`, `quota-and-fault-fixtures`, `cli-json-verifiers`, `presentation-timing-oracle`), so the full visual sitting cannot be scheduled until those land.
+Single checklist for the frozen-candidate human sitting on x86_64 Linux native Wayland. Every capture is pre-validated at `1280×800` scale 1 before the sitting begins and carries one frozen `candidate_rev` and per-row artifact (`default`, `no-helix`, `eonbase`, `fedora-bundle`). **Scheduling prerequisite:** `action-region-capture` (`eon-e1zhe.4`, `a450f20e`) and `secondary-root-helper` (`eon-e1zhe.7`) are available and `7.4.1-D` and `7.5.3-A` can be captured today; the remaining 18 primary visual checks still wait on missing fixture/harness capabilities (`seat-and-clipboard`, `quota-and-fault-fixtures`, `cli-json-verifiers`, `presentation-timing-oracle`), so the full visual sitting cannot be scheduled until those land.
 
 ## Time Budget Summary
 

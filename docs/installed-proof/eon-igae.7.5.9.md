@@ -1,13 +1,13 @@
 # `eon-igae.7.5.9` — Terminal Read & Send (`EON-C35`, `EON-C36` & `eon-pane-send-key-vlgu0`)
 
 - **Contracts:** `EON-C35`, `EON-C36` (partially proved; `eon-pane-send-key-vlgu0` owns the real-TUI & pending Codex question).
-- **Artifact & root:** `$CANDIDATE/bin/eon` via `eon-bench installed` (primary window + secondary root `s1` via `secondary-root-helper`). See [README.md](README.md).
-- **Check statuses:** `7.5.9-A` `needs-new-capability` (`secondary-root-helper`, `cli-json-verifiers`); `7.5.9-B(a,b,c)` `needs-new-capability` (`cli-json-verifiers`); `7.5.9-B(e)` `needs-new-capability` (`secondary-root-helper`, `auth-off-readiness`, `cli-json-verifiers`); `7.5.9-B(d,f)` `needs-new-capability` (`seat-and-clipboard`, `cli-json-verifiers`); `7.5.9-C (encoding)` `needs-new-capability` (`quota-and-fault-fixtures`); `7.5.9-C (real TUI)` `out-of-epic` (**Preflight P3**). **Human captures:** `0` PNGs.
+- **Artifact & root:** `$CANDIDATE/bin/eon` via `eon-bench installed` (primary window + secondary root `s1` via `$BENCH/share/eon-bench/proof/lib.sh`). See [README.md](README.md).
+- **Check statuses:** `7.5.9-A` `needs-new-capability` (`cli-json-verifiers`); `7.5.9-B(a,b,c)` `needs-new-capability` (`cli-json-verifiers`); `7.5.9-B(e)` `needs-new-capability` (`auth-off-readiness`, `cli-json-verifiers`); `7.5.9-B(d,f)` `needs-new-capability` (`seat-and-clipboard`, `cli-json-verifiers`); `7.5.9-C (encoding)` `needs-new-capability` (`quota-and-fault-fixtures`); `7.5.9-C (real TUI)` `out-of-epic` (**Preflight P3**). **Human captures:** `0` PNGs.
 
 ## Checks
 
 ### `7.5.9-A` — `EON-C35` `pane read`, `pane history`, `--edit` & popup targets
-- **Status:** `needs-new-capability` (`secondary-root-helper`, `cli-json-verifiers`).
+- **Status:** `needs-new-capability` (`cli-json-verifiers`).
 - **Setup:** `s1` with primary-screen `[popups.user-primary]` (`printf 'POPUP_PRIMARY_OK\n'; sleep 60`) and a temp git repo for `git` popup (`alternate` screen); `p1` prints 300 lines `HIST-001`..`HIST-300`; hidden session `s2` (`p2`).
 - **Commands:** `eon pane read` on `p1`, `p2`, `u_primary`, `u_git`; `eon pane history p1 --json`; `eon pane history p1 --edit --json`.
 - **Pass & failure:** `read`: `schema_version == 1`, `lossy == true`, `screen == "primary"` (`p1`/`p2`/`u_primary`) and `"alternate"` (`u_git`); `history`: `omitted_lines == 0`, `cut_bytes == 0`, `HIST-001`..`HIST-300`; `history --edit`: ONLY `schema_version == 1`, target identity, and `scrollback.{popup,terminal}` (no `lossy`/`screen`/`text`). Failure: `history "$p2" --edit` exits `1` (`not-active`); disabled scrollback & `p999` exit `3`. Stop secondary root `s1` cleanly.
@@ -18,7 +18,7 @@
 - **Pass & failure:** `schema_version == 1`, `bytes`, `bracketed`, `enter`, `keys == 0`, `delivery_uncertain == false`. Refusals: `$'bad\x1btext'` (`invalid-text`), piped stdin without `--stdin` (`unread-stdin`), `>64 KiB` (`input-too-large`) all exit `2`. Cite `typed_id_cutover_refuses_live_legacy_and_delegates_dead_attach` & `workspace_control.rs:25777`.
 
 ### `7.5.9-B(e)` — `EON-C36` `terminal_access = "none"` authorization refusal
-- **Status:** `needs-new-capability` (`secondary-root-helper`, `auth-off-readiness`, `cli-json-verifiers`).
+- **Status:** `needs-new-capability` (`auth-off-readiness`, `cli-json-verifiers`).
 - **Readiness constraint:** Under `[agents] terminal_access = "none"`, `docs/CONTRACTS.md:7270` refuses every `pane read` and `pane send`, so standard pane-probe readiness cannot pass. Use an independent fixture-side readiness sentinel written once the launched shell starts `cat >> /tmp/p/s1/recv.log` (with bounded timeout and last-observation diagnostics).
 - **Commands, pass & cleanup:** Run `eon pane send p1 --force --json -- 'NOPE'` -> exit `1`, refusal envelope `terminal-access-off` (`delivery_uncertain == false`, omits `bytes`), and `/tmp/p/s1/recv.log` remains `0` bytes. Stop secondary root `s1` cleanly.
 

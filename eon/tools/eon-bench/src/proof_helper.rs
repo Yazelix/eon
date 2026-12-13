@@ -29,12 +29,13 @@ usage: eon-bench proof-helper capture-wait OUT BASELINE [FOCUS_JSON REGION MIN [
        eon-bench proof-helper wait-pane WINDOW PANE SUBSTR
        eon-bench proof-helper seat (Linux only; each -- VERB runs while the input is held)
          key CHORD... | pointer (X,Y|down|up|click|scroll)... | ime PREEDIT COMMIT [-- VERB...]...
-         serve MIME FILE SENDS [-- VERB...]... | clip-read [--primary] OUT [SUBSTR]";
+         serve MIME FILE SENDS [-- VERB...]... | clip-read [--primary] OUT [SUBSTR]
+       eon-bench proof-helper (secondary-init|secondary-check|secondary-ready|secondary-stop|secondary-wait-exit|check-restart) [ARGS...]";
 
-struct PrivateTemp(PathBuf);
+pub(crate) struct PrivateTemp(pub(crate) PathBuf);
 
 impl PrivateTemp {
-    fn create(parent: &Path) -> std::io::Result<Self> {
+    pub(crate) fn create(parent: &Path) -> std::io::Result<Self> {
         let mut nonce = [0u8; 8];
         File::open("/dev/urandom")?.read_exact(&mut nonce)?;
         let id = u64::from_ne_bytes(nonce);
@@ -62,6 +63,13 @@ pub fn run(args: &[String]) -> Result<i32> {
         [sub, window, pane, needle] if sub == "wait-pane" => wait_pane(window, pane, needle),
         #[cfg(target_os = "linux")]
         [sub, rest @ ..] if sub == "seat" => input::run(rest),
+        [sub, rest @ ..] if sub.starts_with("secondary-") || sub == "check-restart" => {
+            let code = crate::secondary::run(sub, rest)?;
+            if code == 2 {
+                eprintln!("{USAGE}");
+            }
+            Ok(code)
+        }
         _ => {
             eprintln!("{USAGE}");
             Ok(2)
@@ -69,7 +77,7 @@ pub fn run(args: &[String]) -> Result<i32> {
     }
 }
 
-fn run_tool(program: &Path, args: &[&str], deadline: Instant) -> Result<Vec<u8>> {
+pub(crate) fn run_tool(program: &Path, args: &[&str], deadline: Instant) -> Result<Vec<u8>> {
     let name = program.display();
     if Instant::now() >= deadline {
         return Err(format!("{name} timed out"));

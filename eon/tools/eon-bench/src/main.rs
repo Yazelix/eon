@@ -15,7 +15,7 @@ usage: eon-bench corpus --out DIR [--only ID]...
        eon-bench memory --out DIR [OPTIONS]
        eon-bench headless --eon PATH --out DIR [OPTIONS]
        eon-bench installed --eon PATH --scratch DIR [--configured-shell] [--evidence DIR] [--timeout SECS] -- DRIVER [ARGS...]
-       eon-bench proof-helper (capture-wait|focus-pid|wait-pane|seat) [ARGS...]
+       eon-bench proof-helper (capture-wait|focus-pid|wait-pane|seat|secondary-init|secondary-check|secondary-ready|secondary-stop|secondary-wait-exit|check-restart) [ARGS...]
        eon-bench journey --eon PATH --case NAME --out DIR
        eon-bench terminals --eon PATH --source-tree HASH --out DIR [OPTIONS]
        eon-bench frames --eon LABEL=PATH --revision LABEL=COMMIT --candidate-tree LABEL=TREE --source-tree HASH --out DIR [OPTIONS]

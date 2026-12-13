@@ -1,7 +1,7 @@
 # `eon-igae.7.4.2` — Agent Attention, `ORB-C15`, Agents Sidebar & Attention Inbox
 
 - **Contracts:** `EON-C31` (incl. shipped `eon-3872z` startup trust dialogs & `eon-2kvr.2` desktop notifications), `ORB-C15`, `VEN-C30`, `VEN-C32`, optional Pi row.
-- **Artifact & root:** `$CANDIDATE/bin/eon` via `eon-bench installed` (primary window for `A`, secondary roots `s1`/`s2` via `secondary-root-helper` for `B`/`C`). See [README.md](README.md) and [VISUAL-SITTING.md](VISUAL-SITTING.md).
+- **Artifact & root:** `$CANDIDATE/bin/eon` via `eon-bench installed` (primary window for `A`, secondary roots `s1`/`s2` via `$BENCH/share/eon-bench/proof/lib.sh` for `B`/`C`). See [README.md](README.md) and [VISUAL-SITTING.md](VISUAL-SITTING.md).
 - **Check statuses:** `7.4.2-A` `needs-new-capability` (`quota-and-fault-fixtures`, `notification-service` P6 / desk-routed `human` `10 min`); `7.4.2-B` `needs-new-capability` + `human` (`12 min`); `7.4.2-C` `needs-new-capability` + `human` (`12 min`).
 
 ## Checks
@@ -18,12 +18,12 @@
 - **Cleanup:** Reap background children and close `t2`.
 
 ### `7.4.2-B` — `VEN-C30` Agents sidebar, Hide, current+mint focus, popup mark & optional Pi
-- **Status:** `needs-new-capability` (`secondary-root-helper`, `seat-and-clipboard`, `quota-and-fault-fixtures`) + `human` (`12 min`, 3 PNGs).
+- **Status:** `needs-new-capability` (`seat-and-clipboard`, `quota-and-fault-fixtures`) + `human` (`12 min`, 3 PNGs).
 - **Setup:** `s1` with `p1` Claude `working`, `u1` Agent popup `needs_input`, `p2` Antigravity `finished`, `p3` `app=aider` (`A`), plus `pi` in `p4` if installed (else record `pi: not installed`). `s2` with `[sidebar] enabled = false`.
 - **Commands & readiness:** Focus `s1`; `eon sidebar show --json` -> `7.4.2-sidebar-open.png`; `F6 + Down` onto current row -> `7.4.2-sidebar-focus.png`; `eon sidebar hide --json` -> `7.4.2-sidebar-hidden.png`. On `s2`: `sidebar show` exits `1` (`unavailable`), `hide` exits `0`.
 - **Pass & cleanup:** Exact CLI states/exit codes; `F6 + Down + Enter` jumps cleanly. **Human:** 28-cell card, `"Agents"` clearance, Hide button, overlapping rounded-square popup mark, current-row + inset mint focus outline, icon slots & optional Pi. Stop secondary roots `s1` and `s2` cleanly.
 
 ### `7.4.2-C` — `VEN-C32` Attention inbox, filters, popup mark, jump & rejected-jump notice
-- **Status:** `needs-new-capability` (`secondary-root-helper`, `seat-and-clipboard`, `quota-and-fault-fixtures`) + `human` (`12 min`, 3 PNGs).
+- **Status:** `needs-new-capability` (`seat-and-clipboard`, `quota-and-fault-fixtures`) + `human` (`12 min`, 3 PNGs).
 - **Setup & commands:** `s1` with 3 queued items across 2 sessions (`needs_input` in `u1`, `error` in `p2`, `finished` in `s2/p3`). Record `p1` `revision`; press `Alt+Q` -> `7.4.2-inbox-all.png`; press `Right` -> `7.4.2-inbox-filtered.png`; press `Enter` -> jumps to `u1` and typed marker arrives in `u1`. Re-open `Alt+Q`, close `p2` via `eon pane close p2 --yes --json`, press `Enter` on `p2` -> `7.4.2-inbox-refusal.png`. Verify `Alt+Q` works with `[sidebar] enabled = false` and does not open in `eonbase`.
 - **Pass & cleanup:** Zero leaked terminal bytes on `Escape` (`p1` revision unchanged); rejected jump shows `VEN-C8` notice and window stays usable. **Human:** modal inbox, 4 filters with counts, shared popup mark, legible refusal notice. Stop secondary root `s1` cleanly.

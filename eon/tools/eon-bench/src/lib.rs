@@ -23,6 +23,7 @@ pub mod proof_helper;
 pub mod pty;
 pub mod response;
 mod result;
+mod secondary;
 mod sha256;
 mod stats;
 mod suite;

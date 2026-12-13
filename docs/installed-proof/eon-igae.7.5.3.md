@@ -1,7 +1,7 @@
 # `eon-igae.7.5.3` — Frame Fidelity, Hyperlinks, History/Selection & Static Kitty Images
 
 - **Contracts:** `VEN-C1`, `VEN-C5`, `VEN-C7`, `VEN-C31`+`ORB-C16`. (Native paste and OSC 52 are in [eon-igae.7.5.4](eon-igae.7.5.4.md).)
-- **Artifact & root:** `$CANDIDATE/bin/eon` via `eon-bench installed` (primary window `t2` for `A`/`C`/`D`, secondary root `s1` via `secondary-root-helper` for `B`). See [README.md](README.md) and [VISUAL-SITTING.md](VISUAL-SITTING.md).
+- **Artifact & root:** `$CANDIDATE/bin/eon` via `eon-bench installed` (primary window `t2` for `A`/`C`/`D`, secondary root `s1` via `$BENCH/share/eon-bench/proof/lib.sh` for `B`). See [README.md](README.md) and [VISUAL-SITTING.md](VISUAL-SITTING.md).
 - **Check statuses:** `7.5.3-A` `human` (`8 min`, captured via `eon-bench installed` + `eon-bench proof-helper` for steady-block cursor; `action-region-capture` landed in `a450f20e` is available for named-region / RGB checks); `7.5.3-B` `needs-new-capability` + `human` (`8 min`); `7.5.3-C` `needs-new-capability` + `human` (`12 min`); `7.5.3-D` `needs-new-capability` + `human` (`8 min`).
 
 ## Checks
@@ -35,7 +35,7 @@
 - **Pass & cleanup:** `outer-exit.txt` records `outer_exit=0`, `harness_exit=0`, `driver_exit=0`; `outputs.json` records `1280×800` scale 1; `capture-verdict.json` records `new_marker_pixels >= 64` and `non_background_share > 0.002` (split `'FRAME_' 'READY'` prevents echoed command text from satisfying `wait-pane`). **Human (`7.5.3-frame-cursor.png`):** crisp 16-colour ANSI & 24-bit RGB magenta blocks, bold/italic/underline styles, CJK/emoji (`界🚀`) wide-cell alignment, and visible steady-block cursor (`\033[2 q`) edge. (Proving bar `\033[6 q` and underline `\033[4 q` requires separate captures `7.5.3-cursor-{bar,underline}.png`.) Outer harness tears down the private window and scratch on green exit.
 
 ### `7.5.3-B` — `VEN-C5` OSC 8, plain URLs & loopback `localhost:PORT` via fake `gio`
-- **Status:** `needs-new-capability` (`secondary-root-helper`, `seat-and-clipboard`, `quota-and-fault-fixtures`) + `human` (`8 min`, 2 PNGs).
+- **Status:** `needs-new-capability` (`seat-and-clipboard`, `quota-and-fault-fixtures`) + `human` (`8 min`, 2 PNGs).
 - **Setup:** Secondary root `s1` with fake `gio` on `PATH` logging `$@` to `gio.log` (exit `0`), `detect_local_hosts = true`.
 - **Commands:** Focus `s1`; print OSC 8 `https://example.test/osc8`, plain `https://example.test/plain.`, `localhost:8080/health`, `127.0.0.1:3000`; hover -> `7.5.3-link-hover.png`; `Ctrl+click` each; hover plain & `Ctrl+Shift+C` -> read regular clipboard. Switch fake `gio` to exit `1`, `Ctrl+click` -> `7.5.3-link-error.png`.
 - **Readiness, pass & failure:** Poll `gio.log` (`<= 5 s`) and clipboard. Pass: `gio.log` records exact 4 `open -- <URI>` calls (trailing `.` trimmed, loopback prefixed `http://`); clipboard == `https://example.test/plain`; failing/missing `gio` shows persistent error notice. **Human:** underline/hover feedback and failure notice.

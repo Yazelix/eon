@@ -1367,6 +1367,7 @@ mod tests {
             running,
             exiting,
             parent: 7,
+            pgrp: 7,
         };
         let check = |stat: Option<&launcher::Stat>, start: &str| {
             let error = std::io::Error::from(std::io::ErrorKind::NotFound);

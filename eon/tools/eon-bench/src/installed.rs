@@ -494,20 +494,26 @@ fn eon_exited(launch: &mut Headless) -> io::Result<bool> {
         .is_some())
 }
 
-fn field<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(crate) const WORST_SOCKET: &str =
+    "w/ffffffff/g/g1-0123456789abcdef0123456789abcdef/terminal-9999.sock.management";
+
+pub(crate) fn field<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn live_window(value: &Value) -> Option<&str> {
-    let window = value.get("windows")?.as_array()?.iter().find(|w| {
+pub(crate) fn live_window_entry(value: &Value) -> Option<&Value> {
+    value.get("windows")?.as_array()?.iter().find(|w| {
         field(w, "state") == "live"
             && w.get("current") == Some(&Value::Bool(true))
             && !field(w, "id").is_empty()
-    })?;
-    Some(field(window, "id"))
+    })
 }
 
-fn active_pane(value: &Value) -> Option<&str> {
+fn live_window(value: &Value) -> Option<&str> {
+    live_window_entry(value).map(|w| field(w, "id"))
+}
+
+pub(crate) fn active_pane(value: &Value) -> Option<&str> {
     let tab = journey::first_launch::active_first_tab(value)?;
     let pane = tab.get("panes")?.as_array()?.first()?;
     (tab.get("pending") == Some(&Value::Bool(false))
@@ -539,58 +545,87 @@ fn nonce_ready(before: &Value, after: &Value, marker: &str) -> bool {
         && has_line(after, marker)
 }
 
-fn readiness(launch: &mut Headless, configured: bool, until: Instant) -> Result<(String, String)> {
-    let mut poll = |stage: &str, args: &[&str], ready: &dyn Fn(&Value) -> bool| -> Result<Value> {
+pub(crate) fn step_until(until: Instant) -> impl FnMut(bool) -> Option<Instant> {
+    move |wait| {
+        if wait {
+            sleep(TICK);
+        }
+        let now = Instant::now();
+        (now < until).then(|| until.min(now + Duration::from_secs(5)))
+    }
+}
+
+pub(crate) fn readiness_with(
+    configured: bool,
+    mut step: impl FnMut(bool) -> Option<Instant>,
+    mut run: impl FnMut(&str, &[&str], Instant) -> std::result::Result<(String, String), (bool, String)>,
+) -> std::result::Result<(String, String, Value), String> {
+    let mut poll = |stage: &str, args: &[&str], ready: &dyn Fn(&Value) -> bool| {
         let mut last = String::from("no reply");
-        while Instant::now() < until {
-            if eon_exited(launch).map_err(|err| format!("{stage}: {err}"))? {
-                return Err(format!("{stage}: private Eon exited").into());
-            }
-            // Once Eon starts, allow discovery to publish its window before Stop.
-            if stage != "window" && cancelled() {
-                return Err(format!("{stage}: interrupted").into());
-            }
-            let end = until.min(Instant::now() + Duration::from_secs(5));
-            match launch.candidate_output_until(end, &launch.eon, args) {
-                Ok(output) => {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    if output.status.success()
-                        && let Ok(value) = Value::parse(&stdout)
+        while let Some(end) = step(false) {
+            match run(stage, args, end) {
+                Ok((stdout, desc)) => {
+                    if let Ok(value) = Value::parse(&stdout)
                         && ready(&value)
-                        && Instant::now() < until
+                        && step(false).is_some()
                     {
                         return Ok(value);
                     }
-                    last = journey::describe(&output);
+                    last = desc;
                 }
-                Err(err) => last = err,
+                Err((true, err)) => return Err(format!("{stage}: {err}")),
+                Err((false, err)) => last = err,
             }
-            sleep(TICK);
+            step(true);
         }
-        Err(format!("{stage}: readiness deadline elapsed. Last reply: {last}").into())
+        Err(format!(
+            "{stage}: readiness deadline elapsed. Last reply: {last}"
+        ))
     };
     let inventory = poll("window", &["window", "ls", "--json"], &|v| {
         live_window(v).is_some()
     })?;
-    let window = live_window(&inventory).unwrap();
-    let inspect = ["session", "--window", window, "--json"];
+    let window = live_window(&inventory).unwrap().to_owned();
+    let inspect = ["session", "--window", window.as_str(), "--json"];
     let session = poll("session", &inspect, &|v| active_pane(v).is_some())?;
-    let pane = active_pane(&session).unwrap();
-    let read = &["pane", "read", pane, "--window", window, "--json"];
+    let pane = active_pane(&session).unwrap().to_owned();
+    let read = &["pane", "read", pane.as_str(), "--window", &window, "--json"];
     let baseline = poll("baseline", read, &|v| {
         field(v, "screen") == "primary" && (configured || has_line(v, "EON-proof>"))
     })?;
     let nonce = format!("{:06x}", crate::environment::monotonic_ns() & 0xffffff);
     let (payload, marker) = nonce_command(&nonce);
     let send = &[
-        "pane", "send", pane, "--window", window, "--enter", "--json", "--", &payload,
+        "pane", "send", &pane, "--window", &window, "--enter", "--json", "--", &payload,
     ];
     poll("nonce send", send, &|_| true)?;
     poll("nonce", read, &|v| nonce_ready(&baseline, v, &marker))?;
+    Ok((window, pane, inventory))
+}
+
+fn readiness(launch: &mut Headless, configured: bool, until: Instant) -> Result<(String, String)> {
+    let (window, pane, _) = readiness_with(configured, step_until(until), |stage, args, end| {
+        if eon_exited(launch).map_err(|err| (true, err.to_string()))? {
+            return Err((true, "private Eon exited".into()));
+        }
+        // Once Eon starts, allow discovery to publish its window before Stop.
+        if stage != "window" && cancelled() {
+            return Err((true, "interrupted".into()));
+        }
+        let output = launch
+            .candidate_output_until(end, &launch.eon, args)
+            .map_err(|err| (false, err))?;
+        let desc = journey::describe(&output);
+        if output.status.success() {
+            Ok((String::from_utf8_lossy(&output.stdout).into_owned(), desc))
+        } else {
+            Err((false, desc))
+        }
+    })?;
     if cancelled() {
         return Err("nonce: interrupted".into());
     }
-    Ok((window.into(), pane.into()))
+    Ok((window, pane))
 }
 
 #[cfg(test)]
@@ -858,11 +893,12 @@ mod tests {
 
     #[test]
     fn socket_paths_fit_only_up_to_the_platform_limit() {
-        let suffix =
-            "w/ffffffff/g/g1-0123456789abcdef0123456789abcdef/terminal-9999.sock.management";
-        let endpoint =
-            |size| Path::new(&format!("/{}", "r".repeat(size - suffix.len() - 2))).join(suffix);
-        assert!(socket_path_fits(&Path::new(ROOT).join("r").join(suffix)));
+        let endpoint = |size| {
+            Path::new(&format!("/{}", "r".repeat(size - WORST_SOCKET.len() - 2))).join(WORST_SOCKET)
+        };
+        assert!(socket_path_fits(
+            &Path::new(ROOT).join("r").join(WORST_SOCKET)
+        ));
         assert!(socket_path_fits(&endpoint(SOCKET_PATH_BYTES)));
         assert!(!socket_path_fits(&endpoint(SOCKET_PATH_BYTES + 1)));
     }
@@ -955,5 +991,53 @@ mod tests {
                 &marker
             ));
         }
+    }
+
+    #[test]
+    fn readiness_with_walks_stages_and_reports_last_reply_on_failure() {
+        let mut marker = String::new();
+        let mut reads = 0u32;
+        let mut budget = 16u8;
+        let end = Instant::now();
+        let win = r#"{"windows":[{"state":"live","current":true,"id":"w1","generation":"g1","started_at":10}]}"#;
+        let ses = r#"{"active_tab":"t1","tabs":[{"id":"t1","pending":false,"panes":[{"id":"p1","live":true}]}]}"#;
+        let hdr = r#""window":"w1","generation":"g1","terminal":"t1","screen":"primary""#;
+        let run = |_: &str, args: &[&str], _: Instant| {
+            let reply = match args {
+                ["window", ..] => win.to_owned(),
+                ["session", ..] => ses.to_owned(),
+                ["pane", "send", ..] => {
+                    let hex = args.last().unwrap().split('\'').nth(5).unwrap();
+                    marker = format!("eon-ok-{hex}");
+                    "{}".to_owned()
+                }
+                ["pane", "read", ..] => {
+                    reads += 1;
+                    let text = if reads == 1 { "EON-proof>" } else { &marker };
+                    format!(r#"{{{hdr},"revision":{reads},"text":"{text}"}}"#)
+                }
+                _ => return Err((true, "unexpected".into())),
+            };
+            Ok((reply.clone(), reply))
+        };
+        let step_ok = |wait: bool| {
+            budget = budget.saturating_sub(u8::from(wait));
+            (budget > 0).then_some(end)
+        };
+        let (w, p, inv) = readiness_with(false, step_ok, run).unwrap();
+        assert_eq!((w.as_str(), p.as_str()), ("w1", "p1"));
+        assert_eq!(field(live_window_entry(&inv).unwrap(), "generation"), "g1");
+        let mut left = 2u8;
+        let step_timeout = |wait: bool| {
+            left = left.saturating_sub(u8::from(wait));
+            (left > 0).then_some(end)
+        };
+        let err =
+            readiness_with(false, step_timeout, |_, _, _| Err((false, "last".into()))).unwrap_err();
+        assert!(err.contains("window: readiness deadline elapsed. Last reply: last"));
+        let once = |wait: bool| (!wait).then_some(end);
+        let aborted =
+            readiness_with(false, once, |_, _, _| Err((true, "exited".into()))).unwrap_err();
+        assert_eq!(aborted, "window: exited");
     }
 }
