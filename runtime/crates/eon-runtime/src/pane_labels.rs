@@ -195,8 +195,7 @@ fn observe(endpoint: &Path, control: &Control, metadata: &Mutex<Metadata>) -> io
         pause_before_cloexec()?;
     }
     let mut stream = super::sessions::connect_unix_stream(endpoint)?;
-    bound_io(&stream, stream.set_read_timeout(Some(NEGOTIATION)))?;
-    bound_io(&stream, stream.set_write_timeout(Some(NEGOTIATION)))?;
+    let deadline = std::time::Instant::now() + NEGOTIATION;
     {
         let mut active = control
             .stream
@@ -209,27 +208,43 @@ fn observe(endpoint: &Path, control: &Control, metadata: &Mutex<Metadata>) -> io
     }
     let request = session::encode_client_message(&ClientMessage::ObserveMetadata)
         .map_err(io::Error::other)?;
-    stream.write_all(&request)?;
+    let mut pending = request.as_slice();
+    while !pending.is_empty() {
+        let left = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
+        bound_io(&stream, stream.set_write_timeout(Some(left)))?;
+        match stream.write(pending) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => pending = &pending[written..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
     if !matches!(
-        read_metadata_message(&mut stream)?,
+        read_metadata_message(&mut stream, Some(deadline))?,
         ServerMessage::ObservingMetadata
     ) {
         return Err(io::Error::other("metadata observation refused"));
     }
     let mut revision = None;
     loop {
-        let ServerMessage::Metadata(next) = read_metadata_message(&mut stream)? else {
+        let ServerMessage::Metadata(next) =
+            read_metadata_message(&mut stream, revision.is_none().then_some(deadline))?
+        else {
             return Err(io::Error::other("unexpected metadata reply"));
         };
         if revision.is_some_and(|previous| next.revision <= previous) {
             return Err(io::Error::other("metadata revision did not advance"));
         }
-        revision = Some(next.revision);
+        if revision.replace(next.revision).is_none() {
+            bound_io(&stream, stream.set_read_timeout(None))?;
+        }
         *metadata.lock().expect("pane metadata lock poisoned") = Metadata::Available {
             title: next.title,
             directory: next.working_directory,
         };
-        bound_io(&stream, stream.set_read_timeout(None))?;
     }
 }
 
@@ -254,9 +269,18 @@ fn pause_before_cloexec() -> io::Result<()> {
     rustix::io::fcntl_setfd(socket, rustix::io::FdFlags::CLOEXEC).map_err(Into::into)
 }
 
-fn read_metadata_message(stream: &mut UnixStream) -> io::Result<ServerMessage> {
+fn read_metadata_message(
+    stream: &mut UnixStream,
+    deadline: Option<std::time::Instant>,
+) -> io::Result<ServerMessage> {
+    let mut read = |buf: &mut [u8]| match deadline {
+        Some(deadline) => {
+            super::control::read_exact_before(stream, buf, deadline, std::time::Instant::now)
+        }
+        None => stream.read_exact(buf),
+    };
     let mut header = [0; session::HEADER_BYTES];
-    stream.read_exact(&mut header)?;
+    read(&mut header)?;
     let length = session::server_message_len(&header)
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("incomplete metadata header"))?;
@@ -266,7 +290,7 @@ fn read_metadata_message(stream: &mut UnixStream) -> io::Result<ServerMessage> {
     }
     let mut bytes = Vec::from(header);
     bytes.resize(length, 0);
-    stream.read_exact(&mut bytes[session::HEADER_BYTES..])?;
+    read(&mut bytes[session::HEADER_BYTES..])?;
     session::decode_server_message(&bytes).map_err(io::Error::other)
 }
 
@@ -417,6 +441,22 @@ fn relative(path: &Path, base: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    fn available(title: &str, directory: &str) -> Metadata {
+        Metadata::Available {
+            title: title.into(),
+            directory: directory.into(),
+        }
+    }
+
+    fn meta_frame(revision: u64, title: &str, dir: &str) -> Vec<u8> {
+        session::encode_server_message(&ServerMessage::Metadata(session::Metadata {
+            revision,
+            title: title.into(),
+            working_directory: dir.into(),
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn observer_retries_admission_keeps_latest_and_releases_its_slot() {
         use std::os::unix::net::UnixListener;
@@ -438,30 +478,17 @@ mod tests {
                 session::decode_client_message(&request).unwrap(),
                 ClientMessage::ObserveMetadata
             );
-            for message in [
-                ServerMessage::ObservingMetadata,
-                ServerMessage::Metadata(session::Metadata {
-                    revision: 7,
-                    title: "working".into(),
-                    working_directory: "/tmp/one".into(),
-                }),
-                ServerMessage::Metadata(session::Metadata {
-                    revision: 8,
-                    title: "ready".into(),
-                    working_directory: "/tmp/two".into(),
-                }),
+            for frame in [
+                session::encode_server_message(&ServerMessage::ObservingMetadata).unwrap(),
+                meta_frame(7, "working", "/tmp/one"),
+                meta_frame(8, "ready", "/tmp/two"),
             ] {
-                stream
-                    .write_all(&session::encode_server_message(&message).unwrap())
-                    .unwrap();
+                stream.write_all(&frame).unwrap();
             }
             assert_eq!(stream.read(&mut [0]).unwrap(), 0);
         });
         let observer = Observation::start(endpoint, Arc::new(Mutex::new(Metadata::Connecting)));
-        let expected = Metadata::Available {
-            title: "ready".into(),
-            directory: "/tmp/two".into(),
-        };
+        let expected = available("ready", "/tmp/two");
         let converged = || *observer.metadata.lock().unwrap() == expected;
         let what = "metadata did not converge after Busy";
         crate::test_support::wait_until(what, Duration::from_secs(5), converged);
@@ -469,15 +496,45 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[test]
+    fn observer_negotiation_obeys_one_total_deadline() {
+        use io::ErrorKind::{TimedOut, UnexpectedEof, WouldBlock};
+        let root = crate::test_support::TempDir::new();
+        let endpoint = root.join("slow.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
+        let observing = session::encode_server_message(&ServerMessage::ObservingMetadata).unwrap();
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.read_exact(&mut [0; session::HEADER_BYTES]);
+            thread::sleep(Duration::from_millis(150));
+            if s.write_all(&observing).is_ok() {
+                thread::sleep(Duration::from_millis(170));
+                let _ = s.write_all(&meta_frame(1, "s", "/tmp"));
+            }
+            drop(s);
+            let (mut s, _) = listener.accept().unwrap();
+            s.read_exact(&mut [0; session::HEADER_BYTES]).unwrap();
+            s.write_all(&observing).unwrap();
+            s.write_all(&meta_frame(1, "one", "/tmp")).unwrap();
+            thread::sleep(Duration::from_millis(320));
+            s.write_all(&meta_frame(2, "two", "/var")).unwrap();
+        });
+        let metadata = Mutex::new(Metadata::Connecting);
+        let err = observe(&endpoint, &Control::default(), &metadata).unwrap_err();
+        assert!(matches!(err.kind(), TimedOut | WouldBlock), "{err:?}");
+        assert_eq!(*metadata.lock().unwrap(), Metadata::Connecting);
+        let eof = observe(&endpoint, &Control::default(), &metadata).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(eof.kind(), UnexpectedEof, "{eof:?}");
+        assert_eq!(*metadata.lock().unwrap(), available("two", "/var"));
+    }
+
     fn label(pin: Option<&str>, title: &str, directory: &str) -> String {
         compose(
             "p1",
             true,
             pin,
-            &Metadata::Available {
-                title: title.into(),
-                directory: directory.into(),
-            },
+            &available(title, directory),
             Path::new("/home/u/projects/eon"),
             Some(Path::new("/home/u")),
         )
@@ -485,10 +542,7 @@ mod tests {
 
     #[test]
     fn precedence_and_lexical_directory_context() {
-        let available = Metadata::Available {
-            title: "cargo test".into(),
-            directory: "/opt/x".into(),
-        };
+        let available = available("cargo test", "/opt/x");
         for (live, metadata, pin, expected) in [
             (false, &available, Some("Review"), "p1  Review · offline"),
             (false, &Metadata::Connecting, None, "p1  offline"),

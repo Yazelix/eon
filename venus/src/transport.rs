@@ -1036,7 +1036,7 @@ fn workspace_exchange(
     outgoing: Outgoing,
     waits: &Waits,
 ) -> Result<WorkspaceResponse, ExchangeError> {
-    let timeout = Some(waits.timeout(&outgoing));
+    let deadline = Instant::now() + waits.timeout(&outgoing);
     let encoded = match &outgoing {
         Outgoing::Action(action) => workspace::encode_request(&WorkspaceRequest {
             id: format!("venus-{}-{nonce}-{counter}", std::process::id()),
@@ -1057,21 +1057,34 @@ fn workspace_exchange(
             socket.display()
         ))
     })?;
-    eon_process::socket::bound_io(&stream, stream.set_read_timeout(timeout))
-        .and_then(|()| eon_process::socket::bound_io(&stream, stream.set_write_timeout(timeout)))
-        .map_err(|error| {
-            ExchangeError::NotAnswering(format!("Cannot bound Eon workspace I/O: {error}"))
-        })?;
     bench_trace("workspace_write", counter);
-    stream.write_all(&encoded).map_err(|error| {
+    let is_stop = matches!(outgoing, Outgoing::Stop { .. });
+    exchange_on_stream(&mut stream, &encoded, is_stop, deadline)
+}
+
+fn exchange_on_stream(
+    stream: &mut UnixStream,
+    encoded: &[u8],
+    stop_reply: bool,
+    deadline: Instant,
+) -> Result<WorkspaceResponse, ExchangeError> {
+    let mut bounded = DeadlineStream::new(stream, deadline).map_err(|error| {
+        ExchangeError::NotAnswering(format!("Cannot bound Eon workspace I/O: {error}"))
+    })?;
+    bounded.write_all(encoded).map_err(|error| {
         ExchangeError::NotAnswering(format!("Cannot send Eon workspace action: {error}"))
     })?;
-
-    if !matches!(outgoing, Outgoing::Stop { .. }) {
-        return read_workspace_reply(&mut stream);
+    if !stop_reply {
+        return read_workspace_reply(&mut bounded);
     }
+    let invalid = |error: stop::Error| {
+        ExchangeError::Invalid(format!("Eon sent an invalid Stop reply: {error}"))
+    };
+    let bytes = read_framed_reply(&mut bounded, stop::HEADER_BYTES, "Stop reply", |header| {
+        stop::reply_len(header).map_err(invalid)
+    })?;
     // `Stopped` ends the generation as `Ended` does.
-    match read_stop_reply(&mut stream)? {
+    match stop::decode_reply(&bytes).map_err(invalid)? {
         stop::Reply::Stopped { generation, .. } => {
             Ok(WorkspaceResponse::Ended(workspace::Ended { generation }))
         }
@@ -1084,23 +1097,94 @@ fn workspace_exchange(
     }
 }
 
-/// Reads one bounded Reserved Stop reply.
-fn read_stop_reply(stream: &mut impl Read) -> Result<stop::Reply, ExchangeError> {
-    let invalid = |error: stop::Error| {
-        ExchangeError::Invalid(format!("Eon sent an invalid Stop reply: {error}"))
-    };
-    let mut reply = vec![0; stop::HEADER_BYTES];
-    stream.read_exact(&mut reply).map_err(|error| {
-        ExchangeError::NotAnswering(format!("Cannot read Eon Stop reply header: {error}"))
+fn timed_out() -> io::Error {
+    io::Error::from_raw_os_error(rustix::io::Errno::TIMEDOUT.raw_os_error())
+}
+
+struct DeadlineStream<'a> {
+    stream: &'a mut UnixStream,
+    deadline: Instant,
+}
+
+impl<'a> DeadlineStream<'a> {
+    fn new(stream: &'a mut UnixStream, deadline: Instant) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self { stream, deadline })
+    }
+
+    fn remaining(&self) -> io::Result<rustix::event::Timespec> {
+        let left = self
+            .deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(timed_out)?;
+        rustix::event::Timespec::try_from(left).map_err(|_| timed_out())
+    }
+
+    fn io(
+        &mut self,
+        flags: rustix::event::PollFlags,
+        mut step: impl FnMut(&mut UnixStream) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        loop {
+            let _ = self.remaining()?;
+            match step(self.stream) {
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    let timeout = self.remaining()?;
+                    let mut ready = [rustix::event::PollFd::new(self.stream, flags)];
+                    match rustix::event::poll(&mut ready, Some(&timeout)) {
+                        Ok(0) => return Err(timed_out()),
+                        Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+impl Drop for DeadlineStream<'_> {
+    fn drop(&mut self) {
+        let _ = self.stream.set_nonblocking(false);
+    }
+}
+
+impl Read for DeadlineStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.io(rustix::event::PollFlags::IN, |stream| stream.read(buf))
+    }
+}
+
+impl Write for DeadlineStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.io(rustix::event::PollFlags::OUT, |stream| stream.write(buf))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn read_framed_reply(
+    stream: &mut impl Read,
+    header_bytes: usize,
+    kind: &str,
+    frame_len: impl FnOnce(&[u8]) -> Result<usize, ExchangeError>,
+) -> Result<Vec<u8>, ExchangeError> {
+    let mut bytes = vec![0; header_bytes];
+    stream.read_exact(&mut bytes).map_err(|error| {
+        ExchangeError::NotAnswering(format!("Cannot read Eon {kind} header: {error}"))
     })?;
-    let length = stop::reply_len(&reply).map_err(invalid)?;
-    reply.resize(length, 0);
+    let length = frame_len(&bytes)?;
+    bytes.resize(length, 0);
     stream
-        .read_exact(&mut reply[stop::HEADER_BYTES..])
+        .read_exact(&mut bytes[header_bytes..])
         .map_err(|error| {
-            ExchangeError::NotAnswering(format!("Cannot read complete Eon Stop reply: {error}"))
+            ExchangeError::NotAnswering(format!("Cannot read complete Eon {kind}: {error}"))
         })?;
-    stop::decode_reply(&reply).map_err(invalid)
+    Ok(bytes)
 }
 
 fn invalid_response(error: workspace::Error) -> ExchangeError {
@@ -1113,22 +1197,10 @@ pub fn read_workspace_response(stream: &mut impl Read) -> Result<WorkspaceRespon
 }
 
 fn read_workspace_reply(stream: &mut impl Read) -> Result<WorkspaceResponse, ExchangeError> {
-    let mut response = vec![0; workspace::HEADER_BYTES];
-    stream.read_exact(&mut response).map_err(|error| {
-        ExchangeError::NotAnswering(format!(
-            "Cannot read Eon workspace response header: {error}"
-        ))
+    let bytes = read_framed_reply(stream, workspace::HEADER_BYTES, "workspace response", |h| {
+        workspace::declared_message_len(h).map_err(invalid_response)
     })?;
-    let length = workspace::declared_message_len(&response).map_err(invalid_response)?;
-    response.resize(length, 0);
-    stream
-        .read_exact(&mut response[workspace::HEADER_BYTES..])
-        .map_err(|error| {
-            ExchangeError::NotAnswering(format!(
-                "Cannot read complete Eon workspace response: {error}"
-            ))
-        })?;
-    let response = workspace::decode_response(&response).map_err(invalid_response)?;
+    let response = workspace::decode_response(&bytes).map_err(invalid_response)?;
     if let WorkspaceResponse::Snapshot(snapshot) = &response
         && let Some(tab) = snapshot
             .tabs
@@ -2127,8 +2199,7 @@ pub(crate) mod tests {
 
     #[test]
     fn typed_attachment_is_duplex_and_client_drop_leaves_server_listener() {
-        let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let (socket, listener) = TestSocket::bound();
         let path = socket.path.clone();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -2287,8 +2358,7 @@ pub(crate) mod tests {
 
     #[test]
     fn invalid_server_header_becomes_one_bounded_loss_event() {
-        let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let (socket, listener) = TestSocket::bound();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let _ = read_client(&mut stream);
@@ -2312,8 +2382,7 @@ pub(crate) mod tests {
         use workspace::Direction::{Down, Left, Right, Up};
         use workspace::WorkspaceAction::{CloseTab, Focus, FocusId, Inspect, Move};
 
-        let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let (socket, listener) = TestSocket::bound();
         let snapshot = WorkspaceResponse::Snapshot(workspace_snapshot());
         let mut popup = workspace_snapshot();
         popup.tabs.push(second_workspace_tab());
@@ -2419,8 +2488,7 @@ pub(crate) mod tests {
 
     #[test]
     fn workspace_worker_refreshes_without_a_queued_action() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let first = workspace_snapshot();
         let mut second = first.clone();
         second.active_tab = "t2".into();
@@ -2470,8 +2538,7 @@ pub(crate) mod tests {
                 .contains("without a pane or shown popup")
         );
 
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let (transport, receiver, _subscription) = held_subscription(&socket, &mut eon, &shown);
         let ticket = transport.send(focus_pane()).unwrap();
         let (mut stream, _) = eon.exchange();
@@ -2488,8 +2555,7 @@ pub(crate) mod tests {
 
     #[test]
     fn incompatible_workspace_response_is_rejected_before_model_state() {
-        let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let (socket, listener) = TestSocket::bound();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; workspace::HEADER_BYTES];
@@ -2522,8 +2588,7 @@ pub(crate) mod tests {
 
     #[test]
     fn slow_successful_workspace_action_is_not_reported_as_loss() {
-        let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let (socket, listener) = TestSocket::bound();
         let snapshot = WorkspaceResponse::Snapshot(workspace_snapshot());
         let response = workspace::encode_response(&snapshot).unwrap();
         let server = thread::spawn(move || {
@@ -2619,8 +2684,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_late_answer_reports_slow_before_it_arrives() {
-        let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let (socket, listener) = TestSocket::bound();
         let snapshot = workspace_snapshot();
         let late = snapshot.clone();
         let server = thread::spawn(move || {
@@ -2656,8 +2720,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_request_past_its_timeout_reports_that_eon_is_not_answering() {
-        let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let (socket, listener) = TestSocket::bound();
         let (held, release) = mpsc::channel::<()>();
         let server = thread::spawn(move || {
             // The refresh waits without an answer until Venus gives up.
@@ -2710,15 +2773,81 @@ pub(crate) mod tests {
         );
     }
 
+    fn snapshot_reply() -> Vec<u8> {
+        workspace::encode_response(&WorkspaceResponse::Snapshot(workspace_snapshot())).unwrap()
+    }
+
+    #[test]
+    fn workspace_exchange_obeys_one_total_deadline_across_trickling_reply() {
+        let (socket, listener) = TestSocket::bound();
+        let reply = snapshot_reply();
+        let server = thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept()
+                && let Ok((mut s, _)) = read_workspace_action(stream, None)
+            {
+                thread::sleep(Duration::from_millis(220));
+                if s.write_all(&reply[..workspace::HEADER_BYTES]).is_ok() {
+                    thread::sleep(Duration::from_millis(280));
+                    let _ = s.write_all(&reply[workspace::HEADER_BYTES..]);
+                }
+            }
+        });
+        let waits = quick_waits(Duration::from_millis(400));
+        let res = workspace_exchange(&socket.path, 1, 1, Outgoing::Action(focus_pane()), &waits);
+        server.join().unwrap();
+        let t = timed_out();
+        let want = format!("Cannot read complete Eon workspace response: {t}");
+        assert_eq!(res, Err(ExchangeError::NotAnswering(want)));
+    }
+
+    #[test]
+    fn deadline_stream_write_obeys_total_deadline_under_backpressure() {
+        let ms = Duration::from_millis;
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let _ = rustix::net::sockopt::set_socket_send_buffer_size(&client, 16 * 1024);
+        let peer = thread::spawn(move || {
+            for _ in 0..20 {
+                thread::sleep(ms(30));
+                if !matches!(server.read(&mut [0; 4096]), Ok(1..)) {
+                    break;
+                }
+            }
+        });
+        let started = Instant::now();
+        let err = DeadlineStream::new(&mut client, started + ms(120))
+            .unwrap()
+            .write_all(&vec![b'x'; 1024 * 1024])
+            .unwrap_err();
+        assert!(started.elapsed() < ms(450));
+        drop(client);
+        peer.join().unwrap();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert_eq!(err.raw_os_error(), timed_out().raw_os_error());
+
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let _ = rustix::net::sockopt::set_socket_send_buffer_size(&client, 16 * 1024);
+        let peer = thread::spawn(move || {
+            server.read_exact(&mut [0]).unwrap();
+            thread::sleep(ms(220));
+            if server.read_exact(&mut vec![0; 512 * 1024 - 1]).is_ok() {
+                thread::sleep(ms(280));
+                let _ = server.write_all(&snapshot_reply());
+            }
+        });
+        let payload = vec![b'x'; 512 * 1024];
+        let res = exchange_on_stream(&mut client, &payload, false, Instant::now() + ms(400));
+        drop(client);
+        peer.join().unwrap();
+        let want = format!("Cannot read Eon workspace response header: {}", timed_out());
+        assert_eq!(res, Err(ExchangeError::NotAnswering(want)));
+    }
+
     #[test]
     fn an_invalid_answer_reports_that_eon_is_not_answering() {
-        let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let (socket, listener) = TestSocket::bound();
         let server = thread::spawn(move || {
             let (mut stream, _) = accept_workspace_action(&listener);
-            let mut response =
-                workspace::encode_response(&WorkspaceResponse::Snapshot(workspace_snapshot()))
-                    .unwrap();
+            let mut response = snapshot_reply();
             response[4..6].copy_from_slice(&(workspace::VERSION + 1).to_le_bytes());
             stream.write_all(&response).unwrap();
         });
@@ -2785,8 +2914,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_subscription_that_cannot_start_is_reported_and_refreshes_continue() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let first = workspace_snapshot();
         let mut second = first.clone();
         second.active_tab = "t2".into();
@@ -2836,8 +2964,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_slow_watch_that_cannot_start_is_reported_and_answers_still_arrive() {
-        let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let (socket, listener) = TestSocket::bound();
         let snapshot = workspace_snapshot();
         let answer = WorkspaceResponse::Snapshot(snapshot.clone());
         let server = thread::spawn(move || {
@@ -2928,8 +3055,7 @@ pub(crate) mod tests {
                 detail: failure.detail.clone(),
             },
         ];
-        let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let (socket, listener) = TestSocket::bound();
         let server = thread::spawn(move || {
             for reply in replies {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -2966,8 +3092,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_subscription_event_refreshes_the_workspace_at_once() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let (wakes, receiver) = mpsc::channel();
         // No refresh falls due during the test.
         let transport = WorkspaceTransport::start_with_refresh(
@@ -3011,8 +3136,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_hidden_presented_popup_stops_showing_before_the_refresh_answers() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let (wakes, receiver) = mpsc::channel();
         let transport = WorkspaceTransport::start_with_refresh(
             socket.path.clone(),
@@ -3054,8 +3178,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_hide_event_waits_for_refresh_when_the_popup_is_the_only_visible_terminal() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let mut shown = shown_popup();
         shown.tabs[0].columns.clear();
         shown.tabs[0].selected_pane = None;
@@ -3072,8 +3195,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_answer_begun_before_a_hide_does_not_show_its_popup() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let (transport, receiver, mut subscription) =
             held_subscription(&socket, &mut eon, &shown_popup());
         let ticket = transport.send(focus_pane()).unwrap();
@@ -3099,8 +3221,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refused_action_keeps_the_snapshot_a_hide_patches() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let (transport, receiver, mut subscription) =
             held_subscription(&socket, &mut eon, &shown_popup());
         let ticket = transport.send(focus_pane()).unwrap();
@@ -3134,8 +3255,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_slow_answer_keeps_the_snapshot_a_hide_patches() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let waits = Waits {
             slow: Duration::from_secs(1),
             ..quick_waits(Duration::from_secs(10))
@@ -3170,8 +3290,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_popup_shown_again_is_not_hidden_by_a_late_answer() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let (transport, receiver, mut subscription) =
             held_subscription(&socket, &mut eon, &shown_popup());
         let ticket = transport.send(focus_pane()).unwrap();
@@ -3201,8 +3320,7 @@ pub(crate) mod tests {
 
     #[test]
     fn overflowing_hides_drop_an_answer_that_needs_one_and_refresh() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let (transport, receiver, mut subscription) =
             held_subscription(&socket, &mut eon, &shown_popup());
         let ticket = transport.send(focus_pane()).unwrap();
@@ -3240,8 +3358,7 @@ pub(crate) mod tests {
     /// finds it, with no subscription thread to run first.
     #[test]
     fn a_frame_drawn_after_a_hide_finds_the_hide_applied() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let (transport, _receiver, mut subscription) =
             held_subscription(&socket, &mut eon, &shown_popup());
         let mut popup = PopupTerminal::new();
@@ -3257,8 +3374,7 @@ pub(crate) mod tests {
     /// the window, which `catch_up` hands over before the frame.
     #[test]
     fn a_frame_drawn_after_a_hide_the_thread_read_finds_it_applied() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let (wakes, receiver) = mpsc::channel();
         let transport = WorkspaceTransport::start_with_refresh(
             socket.path.clone(),
@@ -3294,8 +3410,7 @@ pub(crate) mod tests {
     /// answer goes out as it is, and no late hide follows it.
     #[test]
     fn a_late_hide_does_not_undo_a_reopened_popup() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let (transport, receiver, mut subscription) =
             held_subscription(&socket, &mut eon, &workspace_snapshot());
         let ticket = transport.send(focus_pane()).unwrap();
@@ -3330,8 +3445,7 @@ pub(crate) mod tests {
 
     impl PopupTerminal {
         fn new() -> Self {
-            let socket = TestSocket::new();
-            let listener = UnixListener::bind(&socket.path).unwrap();
+            let (socket, listener) = TestSocket::bound();
             let (frames, arrived) = mpsc::channel();
             let orbit = Transport::start(socket.path.clone(), move || {
                 let _ = frames.send(());
@@ -3546,8 +3660,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refused_or_ended_subscription_falls_back_to_polling() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let transport = WorkspaceTransport::start_with_refresh(
             socket.path.clone(),
             Duration::from_millis(10),
@@ -3591,8 +3704,7 @@ pub(crate) mod tests {
 
     #[test]
     fn dropping_the_transport_stops_its_subscription_and_worker() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let transport = WorkspaceTransport::start_with_refresh(
             socket.path.clone(),
             Duration::from_millis(10),
@@ -3663,6 +3775,11 @@ pub(crate) mod tests {
     }
 
     impl FakeEon {
+        fn bound() -> (TestSocket, Self) {
+            let (socket, listener) = TestSocket::bound();
+            (socket, Self::new(listener))
+        }
+
         pub(crate) fn new(listener: UnixListener) -> Self {
             listener.set_nonblocking(true).unwrap();
             Self {
@@ -3792,8 +3909,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fake_eon_times_out_an_accepted_incomplete_request() {
-        let socket = TestSocket::new();
-        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (socket, mut eon) = FakeEon::bound();
         let request = workspace::encode_request(&WorkspaceRequest {
             id: "req-1".into(),
             caller: None,
@@ -3829,45 +3945,17 @@ pub(crate) mod tests {
         deadline: Option<Instant>,
     ) -> io::Result<(UnixStream, WorkspaceAction)> {
         stream.set_nonblocking(false)?;
+        let mut read = |buf: &mut [u8]| match deadline {
+            Some(deadline) => DeadlineStream::new(&mut stream, deadline)?.read_exact(buf),
+            None => stream.read_exact(buf),
+        };
         let mut header = [0; workspace::HEADER_BYTES];
-        read_exact_before(&mut stream, &mut header, deadline)?;
+        read(&mut header)?;
         let length = workspace::declared_message_len(&header).unwrap();
         let mut request = Vec::from(header);
         request.resize(length, 0);
-        read_exact_before(
-            &mut stream,
-            &mut request[workspace::HEADER_BYTES..],
-            deadline,
-        )?;
-        if deadline.is_some() {
-            eon_process::socket::bound_io(&stream, stream.set_read_timeout(None))?;
-        }
+        read(&mut request[workspace::HEADER_BYTES..])?;
         Ok((stream, workspace::decode_request(&request).unwrap().action))
-    }
-
-    fn read_exact_before(
-        stream: &mut UnixStream,
-        mut buf: &mut [u8],
-        deadline: Option<Instant>,
-    ) -> io::Result<()> {
-        let Some(deadline) = deadline else {
-            return stream.read_exact(buf);
-        };
-        while !buf.is_empty() {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|remaining| !remaining.is_zero())
-                .ok_or_else(|| io::Error::from(ErrorKind::TimedOut))?;
-            let timeout = Some(remaining.max(Duration::from_millis(1)));
-            eon_process::socket::bound_io(stream, stream.set_read_timeout(timeout))?;
-            match stream.read(buf) {
-                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
-                Ok(n) => buf = &mut buf[n..],
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn workspace_snapshot() -> Snapshot {
@@ -4086,6 +4174,12 @@ pub(crate) mod tests {
     }
 
     impl TestSocket {
+        fn bound() -> (Self, UnixListener) {
+            let socket = Self::new();
+            let listener = UnixListener::bind(&socket.path).unwrap();
+            (socket, listener)
+        }
+
         /// A socket path in a private directory, short enough for macOS's 104-byte socket
         /// paths under a long `TMPDIR`, as `OrbitPeer::new` makes.
         pub(crate) fn new() -> Self {

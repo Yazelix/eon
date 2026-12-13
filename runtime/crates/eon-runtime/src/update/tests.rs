@@ -730,13 +730,18 @@ fn the_client_refuses_a_reply_to_another_request() {
     assert!(matches!(result, Err(Refusal::Malformed(_))), "{result:?}");
 }
 
+fn swap_socket(lifetime: &Path) -> UnixListener {
+    let swapped = lifetime.join("swap.sock");
+    let listener = UnixListener::bind(&swapped).unwrap();
+    fs::set_permissions(&swapped, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&swapped, lifetime.join(SOCKET)).unwrap();
+    listener
+}
+
 #[test]
 fn the_client_refuses_an_endpoint_swapped_while_it_answered() {
     let result = Fixture::new(|stream, lifetime: &Path| {
-        let swapped = lifetime.join("swap.sock");
-        let _new = UnixListener::bind(&swapped).unwrap();
-        fs::set_permissions(&swapped, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::rename(&swapped, lifetime.join(SOCKET)).unwrap();
+        let _new = swap_socket(lifetime);
         let root = lifetime.parent().unwrap().parent().unwrap().to_owned();
         serve_connection(stream, Instant::now() + LONG, |request| {
             Ok(fixture(request, &root, LIFETIME, std::process::id()))
@@ -816,33 +821,24 @@ fn refused(request: RequestId) -> Vec<u8> {
     .unwrap()
 }
 
+fn assert_busy(result: Result<Inspected, Refusal>) {
+    let busy = matches!(
+        result,
+        Err(Refusal::Refused {
+            code: Code::Busy,
+            ..
+        })
+    );
+    assert!(busy, "{result:?}");
+}
+
 #[test]
 fn the_client_checks_a_refusal_answers_this_request() {
     let result = Fixture::new(replying(|_| refused([0xee; 16]))).inspect();
     assert!(matches!(result, Err(Refusal::Malformed(_))), "{result:?}");
     // All zero: the window could not read the request.
-    let result = Fixture::new(replying(|_| refused([0; 16]))).inspect();
-    assert!(
-        matches!(
-            result,
-            Err(Refusal::Refused {
-                code: Code::Busy,
-                ..
-            })
-        ),
-        "{result:?}"
-    );
-    let result = Fixture::new(replying(refused)).inspect();
-    assert!(
-        matches!(
-            result,
-            Err(Refusal::Refused {
-                code: Code::Busy,
-                ..
-            })
-        ),
-        "{result:?}"
-    );
+    assert_busy(Fixture::new(replying(|_| refused([0; 16]))).inspect());
+    assert_busy(Fixture::new(replying(refused)).inspect());
 }
 
 #[test]
@@ -850,10 +846,7 @@ fn a_refusal_from_a_swapped_endpoint_is_not_this_windows() {
     let result = Fixture::new(|mut stream, lifetime: &Path| {
         let mut request = [0; 28];
         stream.read_exact(&mut request).unwrap();
-        let swapped = lifetime.join("swap.sock");
-        let _new = UnixListener::bind(&swapped).unwrap();
-        fs::set_permissions(&swapped, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::rename(&swapped, lifetime.join(SOCKET)).unwrap();
+        let _new = swap_socket(lifetime);
         let id: RequestId = request[HEADER_BYTES..].try_into().unwrap();
         stream.write_all(&refused(id)).unwrap();
     })
@@ -921,17 +914,43 @@ fn a_reply_from_a_window_that_closed_before_the_request_is_read() {
         Err(Refusal::Version { window: 2, ours: 1 })
     );
     // The approved all-zero ID: the window could not read the request.
-    let result = inspect_early_reply(refused([0; 16]));
-    assert!(
-        matches!(
-            result,
-            Err(Refusal::Refused {
-                code: Code::Busy,
-                ..
-            })
-        ),
-        "{result:?}"
+    assert_busy(inspect_early_reply(refused([0; 16])));
+}
+
+#[test]
+fn a_reply_from_a_window_whose_peer_credentials_vanished_on_close() {
+    let run = |reply: Vec<u8>, swap: bool| {
+        let fixture = Fixture::new(move |mut s, dir| {
+            let _new = swap.then(|| swap_socket(dir));
+            s.write_all(&reply).unwrap();
+        });
+        inspect_with(fixture, &["peer-closed-enotconn"])
+    };
+    assert_eq!(
+        run(raw(2, 130, &[0; 19]), false),
+        Err(Refusal::Version { window: 2, ours: 1 })
     );
+    assert_busy(run(refused([0; 16]), false));
+    assert!(matches!(
+        run(refused([0xee; 16]), false),
+        Err(Refusal::Malformed(_))
+    ));
+    assert_eq!(run(refused([0; 16]), true), Err(Refusal::EndpointChanged));
+    let preflighted = Preflighted {
+        request: [0; 16],
+        caller_origin: None,
+        target_build: LIFETIME.into(),
+        eonw: 48,
+    };
+    for reply in [
+        fixture([0; 16], Path::new("/"), LIFETIME, 1)
+            .encode()
+            .unwrap(),
+        preflighted.encode().unwrap(),
+    ] {
+        let result = run(reply, false);
+        assert!(matches!(result, Err(Refusal::Unavailable(_))), "{result:?}");
+    }
 }
 
 #[test]

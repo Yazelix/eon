@@ -203,6 +203,9 @@ fn peer(stream: &UnixStream) -> io::Result<(libc::pid_t, libc::uid_t)> {
     if fault("peer-unreadable") {
         return Err(io::ErrorKind::NotConnected.into());
     }
+    if fault("peer-closed-enotconn") {
+        return Err(io::Error::from_raw_os_error(libc::ENOTCONN));
+    }
     let (pid, uid) = platform::peer_identity(stream)?;
     Ok((
         pid,
@@ -642,10 +645,29 @@ fn exchange(
     };
     let _ = left()?;
     let mut stream = crate::sessions::connect_unix_stream(&path).map_err(unavailable)?;
-    let (pid, uid) = peer(&stream).map_err(unavailable)?;
-    if uid != effective_uid() {
-        return Err(Refusal::Unsafe("the window's peer is another user".into()));
-    }
+    let pid = match peer(&stream) {
+        Ok((pid, uid)) => {
+            if uid != effective_uid() {
+                return Err(Refusal::Unsafe("the window's peer is another user".into()));
+            }
+            pid
+        }
+        Err(error) if error.raw_os_error() == Some(libc::ENOTCONN) => {
+            match read_reply(&mut stream, deadline) {
+                Err(Refusal::Version { window, ours }) => {
+                    return Err(Refusal::Version { window, ours });
+                }
+                Ok(frame) if eonu::kind_of(&frame, Direction::Reply) == Ok(Kind::Refused) => {
+                    if socket_identity(&path).ok().flatten() != Some(identity) {
+                        return Err(Refusal::EndpointChanged);
+                    }
+                    return Err(decode_refused(&frame, [0; 16]));
+                }
+                _ => return Err(unavailable(error)),
+            }
+        }
+        Err(error) => return Err(unavailable(error)),
+    };
     await_hangup(&stream, "await-close-before-write").map_err(unavailable)?;
     let write_timeout = option(
         stream.set_write_timeout(Some(left()?)),
@@ -665,6 +687,19 @@ fn exchange(
     Ok((frame, pid))
 }
 
+fn decode_refused(frame: &[u8], request: RequestId) -> Refusal {
+    match Refused::decode(frame, Direction::Reply) {
+        Ok(refused) if refused.request == request || refused.request == [0; 16] => {
+            Refusal::Refused {
+                code: refused.code,
+                detail: refused.detail,
+            }
+        }
+        Ok(_) => Refusal::Malformed("the reply answers another request".into()),
+        Err(error) => malformed(&error),
+    }
+}
+
 fn decode_reply<T>(
     frame: &[u8],
     expected: Kind,
@@ -675,17 +710,7 @@ fn decode_reply<T>(
     let another = || Refusal::Malformed("the reply answers another request".into());
     let reply = match eonu::kind_of(frame, Direction::Reply) {
         Ok(kind) if kind == expected => decode(frame),
-        Ok(Kind::Refused) => {
-            let refused =
-                Refused::decode(frame, Direction::Reply).map_err(|error| malformed(&error))?;
-            if refused.request != request && refused.request != [0; 16] {
-                return Err(another());
-            }
-            return Err(Refusal::Refused {
-                code: refused.code,
-                detail: refused.detail,
-            });
-        }
+        Ok(Kind::Refused) => return Err(decode_refused(frame, request)),
         Ok(_) => Err(eonu::Error::Malformed("reply kind")),
         Err(error) => Err(error),
     }

@@ -384,7 +384,11 @@ impl<'fd> Output<'fd> {
     /// would block or was interrupted proves nothing; the next probe asks again.
     fn unread(fd: BorrowedFd<'_>) -> std::io::Result<bool> {
         use rustix::io::Errno;
-        match rustix::net::send(fd, &[], rustix::net::SendFlags::empty()) {
+        #[cfg(target_os = "linux")]
+        let flags = rustix::net::SendFlags::NOSIGNAL;
+        #[cfg(not(target_os = "linux"))]
+        let flags = rustix::net::SendFlags::empty();
+        match rustix::net::send(fd, &[], flags) {
             Ok(_) => Ok(false),
             Err(Errno::PIPE | Errno::CONNRESET | Errno::NOTCONN) => Ok(true),
             Err(Errno::AGAIN | Errno::INTR) => Ok(false),
