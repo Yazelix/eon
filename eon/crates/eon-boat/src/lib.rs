@@ -2891,19 +2891,15 @@ mod tests {
         assert_eq!(seen, [ok, gone_at_control], "{result:?}");
         assert_eq!(clock.now(), Duration::from_secs(CONTROL));
         let pid: i32 = pid.unwrap().trim().parse().unwrap();
-        // The descendant died with its group: gone, or a zombie until its new parent reaps it.
-        // `/proc` is fine here: eon-boat builds only on Linux (`#![cfg(target_os = "linux")]`,
-        // the Rule 12 beta exception). Any other probe error fails the test.
+        // The descendant died with its group: gone, or ended (Z/X) until its new parent reaps it.
+        // Any other probe error fails the test.
         let gone = poll_until("sleep killed", bound, |_| {
-            let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ok(())),
-                Err(e) => return Ok(Err(e.to_string())),
-                Ok(stat) => stat,
-            };
-            let zombie = stat
-                .rsplit_once(')')
-                .is_some_and(|(_, f)| f.starts_with(" Z "));
-            zombie.then_some(Ok(())).ok_or("alive")
+            match eon_process::process_info(u32::try_from(pid).unwrap()) {
+                Ok(None) => Ok(Ok(())),
+                Ok(Some(info)) if info.ended => Ok(Ok(())),
+                Ok(Some(_)) => Err("alive"),
+                Err(e) => Ok(Err(e.to_string())),
+            }
         });
         if !matches!(gone, Ok(Ok(()))) {
             let pid = rustix::process::Pid::from_raw(pid).unwrap();
