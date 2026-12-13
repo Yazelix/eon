@@ -2,10 +2,11 @@
 //! generated bindings own the Wayland wire.
 use super::*;
 use rustix::event::PollFlags;
-use std::{io::ErrorKind::WouldBlock, io::Write, os::fd::AsFd};
+use std::io::{ErrorKind::WouldBlock, Read};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use wayland_client::backend::WaylandError;
 use wayland_client::{
-    Connection, Dispatch, EventQueue, QueueHandle, delegate_noop, event_created_child,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
     protocol::{wl_callback, wl_pointer, wl_registry, wl_seat::WlSeat},
 };
 use wayland_protocols_misc::{
@@ -34,6 +35,10 @@ use wayland_protocols_wlr::{
 /// The compositor resolves the includes; evdev key codes follow.
 const KEYMAP: &str = "xkb_keymap {\n xkb_keycodes { include \"evdev+aliases(qwerty)\" };\n xkb_types { include \"complete\" };\n xkb_compat { include \"complete\" };\n xkb_symbols { include \"pc+us+inet(evdev)\"\n\
     replace key <FK13> { [ XF86Paste ] };\n };\n};\n\0";
+/// The one MIME type the seat tools offer and read.
+pub(crate) const TEXT: &str = "text/plain;charset=utf-8";
+/// A selection read gives up past this size.
+const READ_CAP: usize = 2 << 20;
 
 #[derive(Default)]
 struct Registry {
@@ -48,6 +53,18 @@ struct Registry {
     done: u32,
     unavailable: bool,
     sends: u64,
+    short: u64,
+    offers: [Option<ZwlrDataControlOfferV1>; 2],
+    changes: [u64; 2],
+}
+impl Registry {
+    /// Keeps the newest selection (0) or primary (1) offer and counts the change.
+    fn offer(&mut self, which: usize, id: Option<ZwlrDataControlOfferV1>) {
+        if let Some(old) = std::mem::replace(&mut self.offers[which], id) {
+            old.destroy();
+        }
+        self.changes[which] += 1;
+    }
 }
 impl Dispatch<wl_registry::WlRegistry, ()> for Registry {
     fn event(
@@ -75,7 +92,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Registry {
                     state.methods = Some(registry.bind(name, 1, qh, ()));
                 }
                 "zwlr_data_control_manager_v1" => {
-                    state.clipboard = Some(registry.bind(name, 1, qh, ()));
+                    state.clipboard = Some(registry.bind(name, version.min(2), qh, ()));
                 }
                 "wl_seat" if state.seat.is_none() => {
                     state.seat = Some(registry.bind(name, 1, qh, ()));
@@ -120,15 +137,17 @@ impl Dispatch<ZwpInputMethodV2, ()> for Registry {
 }
 impl Dispatch<ZwlrDataControlDeviceV1, ()> for Registry {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &ZwlrDataControlDeviceV1,
         event: zwlr_data_control_device_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_data_control_device_v1::Event::DataOffer { id } = event {
-            id.destroy();
+        match event {
+            zwlr_data_control_device_v1::Event::Selection { id } => state.offer(0, id),
+            zwlr_data_control_device_v1::Event::PrimarySelection { id } => state.offer(1, id),
+            _ => {}
         }
     }
     event_created_child!(Registry, ZwlrDataControlDeviceV1, [
@@ -145,9 +164,9 @@ impl Dispatch<ZwlrDataControlSourceV1, Vec<u8>> for Registry {
         _: &QueueHandle<Self>,
     ) {
         if let zwlr_data_control_source_v1::Event::Send { fd, .. } = event {
-            let mut file = fs::File::from(fd);
-            if file.write_all(payload).is_ok() {
-                state.sends += 1;
+            match write_bounded(&fd, payload, Instant::now() + Duration::from_secs(5)) {
+                Ok(()) => state.sends += 1,
+                Err(_) => state.short += 1,
             }
         }
     }
@@ -168,11 +187,8 @@ struct Display {
     state: Registry,
 }
 impl Display {
-    fn connect(launch: &Headless) -> Result<Self> {
-        let socket = std::os::unix::net::UnixStream::connect(
-            Path::new(&launch.env["XDG_RUNTIME_DIR"]).join(&launch.env["WAYLAND_DISPLAY"]),
-        )
-        .map_err(error)?;
+    fn connect(socket: &Path) -> Result<Self> {
+        let socket = std::os::unix::net::UnixStream::connect(socket).map_err(error)?;
         let connection = Connection::from_socket(socket).map_err(error)?;
         let queue = connection.new_event_queue();
         connection.display().get_registry(&queue.handle(), ());
@@ -184,26 +200,18 @@ impl Display {
         display.roundtrip()?;
         Ok(display)
     }
-    /// Waits up to `wait` for `flags` on the socket; false on timeout or EINTR.
-    fn poll(&self, flags: PollFlags, wait: Duration) -> Result<bool> {
-        let mut fd = [rustix::event::PollFd::from_borrowed_fd(
-            self.connection.as_fd(),
-            flags,
-        )];
-        let timeout = rustix::event::Timespec::try_from(wait).map_err(error)?;
-        match rustix::event::poll(&mut fd, Some(&timeout)) {
-            Ok(n) => Ok(n > 0),
-            Err(rustix::io::Errno::INTR) => Ok(false),
-            Err(e) => Err(error(std::io::Error::from(e))),
-        }
-    }
     /// Flushes, waiting up to five seconds while the compositor drains a full socket.
     fn flush(&self) -> Result {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
+            suite::interrupt::check()?;
             match self.connection.flush() {
                 Err(WaylandError::Io(e)) if e.kind() == WouldBlock && Instant::now() < deadline => {
-                    self.poll(PollFlags::OUT, Duration::from_millis(100))?
+                    poll(
+                        self.connection.as_fd(),
+                        PollFlags::OUT,
+                        Duration::from_millis(100),
+                    )?
                 }
                 other => return other.map_err(error),
             };
@@ -211,13 +219,14 @@ impl Display {
     }
     /// Dispatches whatever arrives within `wait`.
     fn dispatch(&mut self, wait: Duration) -> Result {
-        suite::interrupt::check()?;
         self.flush()?;
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(error)?;
         match self.queue.prepare_read() {
-            Some(guard) if self.poll(PollFlags::IN, wait)? => guard.read().map_err(error)?,
+            Some(guard) if poll(self.connection.as_fd(), PollFlags::IN, wait)? => {
+                guard.read().map_err(error)?
+            }
             _ => return Ok(()),
         };
         self.queue
@@ -225,17 +234,26 @@ impl Display {
             .map(drop)
             .map_err(error)
     }
+    /// Dispatches until `done` holds; false once `deadline` passes.
+    fn until(&mut self, deadline: Instant, done: impl Fn(&Registry) -> bool) -> Result<bool> {
+        loop {
+            suite::interrupt::check()?;
+            if done(&self.state) {
+                return Ok(true);
+            }
+            let Some(wait) = deadline.checked_duration_since(Instant::now()) else {
+                return Ok(false);
+            };
+            self.dispatch(wait.min(Duration::from_millis(100)))?;
+        }
+    }
     fn roundtrip(&mut self) -> Result {
         self.state.synced = false;
         self.connection.display().sync(&self.queue.handle(), ());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !self.state.synced {
-            if Instant::now() >= deadline {
-                return Err("private Wayland roundtrip exceeded five seconds".into());
-            }
-            self.dispatch(Duration::from_millis(100))?;
+        if self.until(Instant::now() + Duration::from_secs(5), |s| s.synced)? {
+            return Ok(());
         }
-        Ok(())
+        Err("private Wayland roundtrip exceeded five seconds".into())
     }
     fn seat(&self) -> Result<&WlSeat> {
         self.state
@@ -245,29 +263,84 @@ impl Display {
     }
 }
 
-pub(super) struct Pointer {
+/// The private compositor's Wayland socket.
+pub(crate) fn socket(launch: &Headless) -> PathBuf {
+    Path::new(&launch.env["XDG_RUNTIME_DIR"]).join(&launch.env["WAYLAND_DISPLAY"])
+}
+
+/// Waits up to `wait` for `flags` on `fd`; false on timeout or EINTR.
+fn poll(fd: BorrowedFd, flags: PollFlags, wait: Duration) -> Result<bool> {
+    let mut fd = [rustix::event::PollFd::from_borrowed_fd(fd, flags)];
+    let timeout = rustix::event::Timespec::try_from(wait).map_err(error)?;
+    match rustix::event::poll(&mut fd, Some(&timeout)) {
+        Ok(n) => Ok(n > 0),
+        Err(rustix::io::Errno::INTR) => Ok(false),
+        Err(e) => Err(error(std::io::Error::from(e))),
+    }
+}
+
+/// Writes in PIPE_BUF (4096-byte) chunks, each only after POLLOUT, so no
+/// write blocks; gives up once the reader is still stalled at `deadline`.
+fn write_bounded(fd: &OwnedFd, mut bytes: &[u8], deadline: Instant) -> Result {
+    while !bytes.is_empty() {
+        suite::interrupt::check()?;
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if !poll(fd.as_fd(), PollFlags::OUT, wait)? {
+            if wait.is_zero() {
+                return Err("clipboard reader stalled".into());
+            }
+            continue;
+        }
+        let n = rustix::io::write(fd, &bytes[..bytes.len().min(4096)]).map_err(error)?;
+        bytes = &bytes[n..];
+    }
+    Ok(())
+}
+
+pub(crate) struct Pointer {
     display: Display,
     pointer: ZwlrVirtualPointerV1,
 }
 impl Pointer {
-    pub fn new(launch: &Headless, columns: u64, width: u64, height: u64) -> Result<Self> {
-        let mut display = Display::connect(launch)?;
+    /// A pointer that has not moved, so the cursor stays where it was.
+    pub fn new(socket: &Path) -> Result<Self> {
+        let mut display = Display::connect(socket)?;
         let pointer = display
             .state
             .pointers
             .as_ref()
             .ok_or("private Sway lacks virtual pointer protocol")?
             .create_virtual_pointer(None, &display.queue.handle(), ());
-        pointer.motion_absolute(
-            milliseconds(),
-            (width - width / columns / 2) as u32,
-            (height / 2) as u32,
-            width as u32,
-            height as u32,
-        );
-        pointer.frame();
         display.roundtrip()?;
         Ok(Self { display, pointer })
+    }
+    /// A pointer resting over the middle of the last of `columns` columns.
+    pub fn centered(socket: &Path, columns: u64, width: u64, height: u64) -> Result<Self> {
+        let mut pointer = Self::new(socket)?;
+        let (x, y) = (width - width / columns / 2, height / 2);
+        pointer.move_to(x as u32, y as u32, (width as u32, height as u32))?;
+        pointer.roundtrip()?;
+        Ok(pointer)
+    }
+    /// Moves to `(x, y)` on an output of `extent` logical pixels.
+    pub fn move_to(&self, x: u32, y: u32, extent: (u32, u32)) -> Result {
+        self.pointer
+            .motion_absolute(milliseconds(), x, y, extent.0, extent.1);
+        self.pointer.frame();
+        self.display.flush()
+    }
+    pub fn button(&self, code: u32, pressed: bool) -> Result {
+        let state = if pressed {
+            wl_pointer::ButtonState::Pressed
+        } else {
+            wl_pointer::ButtonState::Released
+        };
+        self.pointer.button(milliseconds(), code, state);
+        self.pointer.frame();
+        self.display.flush()
+    }
+    pub fn roundtrip(&mut self) -> Result {
+        self.display.roundtrip()
     }
     pub fn scroll(&self, pixels: bool) -> Result {
         self.pointer.axis_source(if pixels {
@@ -302,13 +375,13 @@ impl Drop for Pointer {
 
 /// A `us` keyboard. Its keys do not move the seat's modifier state, so
 /// modifiers are sent as their own depressed mask.
-pub(super) struct Keyboard {
+pub(crate) struct Keyboard {
     display: Display,
     keyboard: ZwpVirtualKeyboardV1,
 }
 impl Keyboard {
-    pub fn new(launch: &Headless) -> Result<Self> {
-        let mut display = Display::connect(launch)?;
+    pub fn new(socket: &Path) -> Result<Self> {
+        let mut display = Display::connect(socket)?;
         let keyboard = display
             .state
             .keyboards
@@ -349,13 +422,13 @@ impl Drop for Keyboard {
 
 /// A bounded input method that answers with empty commits, as P0's busy
 /// agent pane's echo did.
-pub(super) struct Echo {
+pub(crate) struct Echo {
     display: Display,
     method: ZwpInputMethodV2,
 }
 impl Echo {
-    pub fn new(launch: &Headless) -> Result<Self> {
-        let mut display = Display::connect(launch)?;
+    pub fn new(socket: &Path) -> Result<Self> {
+        let mut display = Display::connect(socket)?;
         let method = display
             .state
             .methods
@@ -364,6 +437,13 @@ impl Echo {
             .get_input_method(display.seat()?, &display.queue.handle(), ());
         display.roundtrip()?;
         Ok(Self { display, method })
+    }
+    /// Waits until the compositor activates this input method; false at `deadline`.
+    pub fn wait_active(&mut self, deadline: Instant) -> Result<bool> {
+        let settled = self
+            .display
+            .until(deadline, |s| s.active || s.unavailable)?;
+        Ok(settled && self.active()?)
     }
     pub fn active(&mut self) -> Result<bool> {
         self.display.dispatch(Duration::ZERO)?;
@@ -377,15 +457,17 @@ impl Echo {
     pub fn burst(&mut self, count: u32, interval: Duration) -> Result {
         for _ in 0..count {
             let seen = self.display.state.done;
-            let until = Instant::now() + interval;
-            while self.display.state.done == seen {
-                let Some(wait) = until.checked_duration_since(Instant::now()) else {
-                    break;
-                };
-                self.display.dispatch(wait)?;
-            }
+            self.display
+                .until(Instant::now() + interval, |s| s.done != seen)?;
             self.method.commit(self.display.state.done);
         }
+        self.display.roundtrip()
+    }
+    /// Shows `text` as preedit until the next commit.
+    pub fn preedit(&mut self, text: &str) -> Result {
+        self.method
+            .set_preedit_string(text.into(), 0, text.len() as i32);
+        self.method.commit(self.display.state.done);
         self.display.roundtrip()
     }
     /// Sends a preedit, then a commit; returns once the compositor has both.
@@ -407,14 +489,14 @@ impl Drop for Echo {
 }
 
 /// A private Wayland selection owner serving plain text via data-control.
-pub(super) struct Clipboard {
+pub(crate) struct Clipboard {
     display: Display,
     device: ZwlrDataControlDeviceV1,
     source: Option<ZwlrDataControlSourceV1>,
 }
 impl Clipboard {
-    pub fn new(launch: &Headless) -> Result<Self> {
-        let mut display = Display::connect(launch)?;
+    pub fn new(socket: &Path) -> Result<Self> {
+        let mut display = Display::connect(socket)?;
         let device = display
             .state
             .clipboard
@@ -428,26 +510,81 @@ impl Clipboard {
             source: None,
         })
     }
-    pub fn set(&mut self, text: &str) -> Result {
+    pub fn set(&mut self, mime: &str, bytes: &[u8]) -> Result {
         let source = self
             .display
             .state
             .clipboard
             .as_ref()
             .ok_or("private compositor lacks data-control protocol")?
-            .create_data_source(&self.display.queue.handle(), text.as_bytes().to_vec());
-        source.offer("text/plain;charset=utf-8".into());
+            .create_data_source(&self.display.queue.handle(), bytes.to_vec());
+        source.offer(mime.into());
         self.device.set_selection(Some(&source));
         if let Some(old) = self.source.replace(source) {
             old.destroy();
         }
         self.display.roundtrip()
     }
-    pub fn pump(&mut self) -> Result {
-        self.display.dispatch(Duration::ZERO)
+    pub fn pump(&mut self, wait: Duration) -> Result {
+        self.display.dispatch(wait)
     }
     pub fn sends(&self) -> u64 {
         self.display.state.sends
+    }
+    /// Requests whose reader closed early or stalled.
+    pub fn short(&self) -> u64 {
+        self.display.state.short
+    }
+    /// Answers requests until `n` have ended; false at `deadline`.
+    pub fn answered(&mut self, n: u64, deadline: Instant) -> Result<bool> {
+        self.display.until(deadline, |s| s.sends + s.short >= n)
+    }
+    /// Reads the current selection (primary when `primary`), then each later
+    /// one, as text until one passes `want`; `None` at `deadline`.
+    pub fn read(
+        &mut self,
+        primary: bool,
+        deadline: Instant,
+        want: impl Fn(&[u8]) -> bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let which = usize::from(primary);
+        if primary && self.device.version() < 2 {
+            return Err("private compositor lacks data-control v2 (primary selection)".into());
+        }
+        let mut seen = 0;
+        loop {
+            if !self.display.until(deadline, |s| s.changes[which] > seen)? {
+                return Ok(None);
+            }
+            seen = self.display.state.changes[which];
+            let Some(offer) = &self.display.state.offers[which] else {
+                continue;
+            };
+            let (mut reader, writer) = std::io::pipe().map_err(error)?;
+            offer.receive(TEXT.into(), writer.as_fd());
+            self.display.flush()?;
+            drop(writer);
+            let mut text = Vec::new();
+            let mut chunk = [0; 4096];
+            loop {
+                suite::interrupt::check()?;
+                let wait = deadline.saturating_duration_since(Instant::now());
+                if wait.is_zero() {
+                    return Ok(None);
+                }
+                if !poll(reader.as_fd(), PollFlags::IN, wait)? {
+                    continue;
+                }
+                match reader.read(&mut chunk).map_err(error)? {
+                    0 => break,
+                    n if text.len() + n > READ_CAP => return Err("selection exceeds 2 MiB".into()),
+                    n => text.extend_from_slice(&chunk[..n]),
+                }
+            }
+            if want(&text) {
+                return Ok(Some(text));
+            }
+        }
     }
 }
 impl Drop for Clipboard {
@@ -462,4 +599,21 @@ impl Drop for Clipboard {
 
 fn milliseconds() -> u32 {
     (environment::monotonic_ns() / 1_000_000) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_or_closed_reader_ends_a_send_as_short() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let writer = OwnedFd::from(writer);
+        // A reader that never reads fills the pipe; the passed deadline ends the write.
+        let stalled = write_bounded(&writer, &[0; 1 << 20], Instant::now());
+        assert!(stalled.unwrap_err().contains("stalled"));
+        drop(reader);
+        let closed = write_bounded(&writer, b"x", Instant::now());
+        assert!(!closed.unwrap_err().contains("stalled"));
+    }
 }

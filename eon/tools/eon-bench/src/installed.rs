@@ -442,6 +442,13 @@ fn inside(eon: &Path, configured: bool, driver: &[String]) -> Result<i32> {
         if cancelled() {
             return Err("interrupted".into());
         }
+        // The headless seat starts empty, and a keyboard that joins after Venus loses its first keys.
+        #[cfg(target_os = "linux")]
+        let _primer = {
+            use crate::frames::seat;
+            let socket = seat::socket(&launch);
+            (seat::Keyboard::new(&socket)?, seat::Pointer::new(&socket)?)
+        };
         launch.start_eon_with(&["--dir", "/tmp/p/home", "--no-anima"])?;
         let (window, pane) = readiness(&mut launch, configured, until)?;
         let path = format!("{}:{}", eon.parent().unwrap().display(), launch.env["PATH"]);

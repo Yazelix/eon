@@ -500,8 +500,8 @@ impl Session {
             .and_then(Value::as_u64)
             .ok_or("candidate lacks selected terminal revision")?;
         let pointer = if cell.scroll() {
-            Some(seat::Pointer::new(
-                launch,
+            Some(seat::Pointer::centered(
+                &seat::socket(launch),
                 cell.columns,
                 cell.width,
                 cell.height,

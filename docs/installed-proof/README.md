@@ -22,7 +22,7 @@ BENCH=$(readlink -f "$WORK/pkg-1")
 
 Expected evidence in `$WORK/7.5.8-smoke-evidence/`: `meta.txt`, `transcript.txt`, `base-t1.png`, `7.5.8-smoke-t2.png`, and `outer-exit.txt` (`outer_exit=0`, `harness_exit=0`, `driver_exit=0`, `timed_out=false`, `interrupted=false`). Future drivers that test the user's configured shell pass `--configured-shell` before `--`; `7.5.8-smoke.sh` omits it because it waits on the harness default `EON-proof>` prompt.
 
-- **Driver staging:** `DRIVER` must be an absolute path visible inside the namespace (`eon-bench installed` exits `2` on relative paths or invalid arguments). Packaged drivers live in `$BENCH/share/eon-bench/proof/` with Nix-pinned Bash shebangs (currently `7.5.8-smoke.sh`).
+- **Driver staging:** `DRIVER` must be an absolute path visible inside the namespace (`eon-bench installed` exits `2` on relative paths or invalid arguments). Packaged drivers live in `$BENCH/share/eon-bench/proof/` with Nix-pinned Bash shebangs.
 - **Evidence, mode observation & deadline:** `--evidence DIR` requires an existing parent directory, refuses preexisting or scratch-nested paths (exit `2`), moves only regular files (excluding `outer-exit.txt`) from `$SCRATCH/out` into `DIR` after the inner harness confirms driver reap, and writes `outer-exit.txt` (`outer_exit`, `harness_exit`, `driver_exit`, `timed_out`, `interrupted`, optional `error`) on every post-`DIR` path. `--timeout SECS` triggers cancellation (`cancel` -> `SIGHUP` -> scoped `Stop`, up to 60 s outer teardown grace) and exits `124`. Scratch is removed only after a fully green run with confirmed driver reap; any other outcome retains `$SCRATCH` as diagnostic evidence. Drivers run foreground tools with `timeout --foreground -k 0.2s`, trap `HUP` to exit `129` (completing any cleanup within the harness's 2 s HUP grace), and drivers that verify `1280×800` scale-1 output mode without a PNG capture save `swaymsg -t get_outputs > /tmp/p/out/outputs.json`.
 - **Secondary private roots (`secondary-root-helper`):** Never stop `EON_BENCH_WINDOW` inside a driver. Destructive, restart, or custom-config checks require a dedicated secondary-root helper (`needs-new-capability`: `secondary-root-helper`) that validates a strict secondary name pattern, creates a fresh short root under `/tmp/p/` (`0700`, `sun_path <= 107 B`), records the real candidate PID, runs checked Stop + bounded wait with separate forced cleanup (no fixed `sleep`), and provides Rust readiness and restart/rename verifiers.
 - **Concurrency:** At most 3 parallel roots when `MemAvailable >= 8 GiB` (~450–700 MiB RSS each), each with distinct `--scratch` and `--evidence`.
@@ -42,6 +42,20 @@ Use `eonbase` as the app ID when selecting that client. For a full-size Eon capt
 Available regions are `header`, `body`, `sidebar`, `center`, `bottom`, `notice-top`, and `notice-bottom`. The sidebar band requires room for the sidebar and the adjacent content in the default layout.
 The threshold counts changed pixels. Append `RRGGBB TOL` to count only newly matching pixels within the inclusive per-channel tolerance. Save stdout as a flat JSON file alongside the baseline and full PNG. If the helper fails, the JSON holds the last measured counts, or `null` if no sample completed. Exit `0` means the predicate passed, `124` means the capture wait reached its deadline, and `1` reports a setup or tool error.
 For change-only evidence, configure `[bar] widgets` to omit the clock and any polling telemetry unrelated to the action. A change marks capture readiness for visual review.
+
+## Virtual seat and clipboard
+
+Inside the Linux installed driver, run `eon-bench proof-helper focus-pid "$EON_BENCH_PID" eon` before sending input. Use `eon-bench proof-helper seat` with one of these verbs.
+
+| Verb | Action |
+| --- | --- |
+| `key CHORD...` | Tap lowercase letters, digits, or unshifted punctuation on a US layout. Named keys are `Escape`, `BackSpace`, `Tab`, `Return`, `space`, `F6`, `Up`, `Down`, `Left`, `Right`, and `XF86Paste`. Join modifiers `ctrl`, `shift`, `alt`, and `super` with `+`, as in `ctrl+shift+v`. The last chord stays down across nested verbs and can repeat if the hold outlasts the repeat delay. |
+| `pointer STEP...` | Move to `X,Y` on the 1280×800 output, press or release the left button with `down` or `up`, `click`, or `scroll` up one step. A button left down stays held across nested verbs and releases on exit. |
+| `ime PREEDIT COMMIT` | Hold the preedit across nested verbs, then commit text. Empty strings omit text for that phase. |
+| `serve MIME FILE SENDS` | Own the regular selection until nested verbs succeed and the given number of requests complete. Prints `sends=N short=M` and signals a short transfer with exit `1`. |
+| `clip-read [--primary] OUT [SUBSTR]` | Save `text/plain;charset=utf-8` selection bytes to OUT after the optional substring matches. |
+
+Append `-- VERB ARGS` for each nested proof-helper call, such as `seat key x -- wait-pane "$EON_BENCH_WINDOW" "$EON_BENCH_PANE" xxxxxxxx`. Waiting for a selection match, requested send count, or IME activation returns `124` at its deadline. Run the packaged `seat-smoke.sh REV ARTIFACT` driver with `--timeout 240` to collect bounded red and green evidence.
 
 ## Check Status Labels
 

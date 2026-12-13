@@ -162,7 +162,7 @@ impl<'a> Nested<'a> {
         if display(&runtime, "")?.as_ref() != Some(&parent) {
             return Err("missing private Sway socket".into());
         }
-        let keyboard = seat::Keyboard::new(launch)?;
+        let keyboard = seat::Keyboard::new(&seat::socket(launch))?;
         let config = launch.out.join("hyprland.lua");
         fs::write(
             &config,

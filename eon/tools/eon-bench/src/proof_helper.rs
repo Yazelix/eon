@@ -16,6 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
+mod input;
+
 type Result<T> = std::result::Result<T, String>;
 
 const CAPTURE_LIMIT: Duration = Duration::from_secs(10);
@@ -23,7 +26,10 @@ const PANE_CALL_LIMIT: Duration = Duration::from_secs(5);
 const USAGE: &str = "\
 usage: eon-bench proof-helper capture-wait OUT BASELINE [FOCUS_JSON REGION MIN [RRGGBB TOL]]
        eon-bench proof-helper focus-pid PID APP_ID
-       eon-bench proof-helper wait-pane WINDOW PANE SUBSTR";
+       eon-bench proof-helper wait-pane WINDOW PANE SUBSTR
+       eon-bench proof-helper seat (Linux only; each -- VERB runs while the input is held)
+         key CHORD... | pointer (X,Y|down|up|click|scroll)... | ime PREEDIT COMMIT [-- VERB...]...
+         serve MIME FILE SENDS [-- VERB...]... | clip-read [--primary] OUT [SUBSTR]";
 
 struct PrivateTemp(PathBuf);
 
@@ -54,6 +60,8 @@ pub fn run(args: &[String]) -> Result<i32> {
         }
         [sub, pid, app] if sub == "focus-pid" => focus_pid(pid, app),
         [sub, window, pane, needle] if sub == "wait-pane" => wait_pane(window, pane, needle),
+        #[cfg(target_os = "linux")]
+        [sub, rest @ ..] if sub == "seat" => input::run(rest),
         _ => {
             eprintln!("{USAGE}");
             Ok(2)

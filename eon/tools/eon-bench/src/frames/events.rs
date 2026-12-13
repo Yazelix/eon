@@ -647,7 +647,7 @@ fn drive<'a>(
     let nested = state.as_ref();
     // The headless seat has no keyboard until this one joins; without it Venus
     // gets no wl_keyboard and no text input.
-    let mut keyboard = seat::Keyboard::new(launch)?;
+    let mut keyboard = seat::Keyboard::new(&seat::socket(launch))?;
     launch.start_eon()?;
     let dispatch = |launch: &Headless, sway: &str, hypr: &str| match nested {
         Some(nested) => nested.dispatch(launch, deadline, hypr),
@@ -688,7 +688,7 @@ fn drive<'a>(
     )?;
     let mut echo = None;
     if ECHO_FIXTURES.contains(&fixture) {
-        echo = Some(seat::Echo::new(launch)?);
+        echo = Some(seat::Echo::new(&seat::socket(launch))?);
     } else {
         let profile = dir.join("fcitx/fcitx5");
         fs::create_dir_all(&profile).map_err(error)?;
@@ -845,7 +845,12 @@ fn drive<'a>(
         }
         "seat-capability" => {
             let output = launch.output_size;
-            drop(seat::Pointer::new(launch, 1, output.width, output.height)?);
+            drop(seat::Pointer::centered(
+                &seat::socket(launch),
+                1,
+                output.width,
+                output.height,
+            )?);
             wait(deadline, "a released pointer", || {
                 Ok(log()?
                     .between(start, usize::MAX)
@@ -918,7 +923,7 @@ fn drive_key_dispatch(
     events: &mut Vec<response::Event>,
     deadline: Instant,
 ) -> Result<(Vec<usize>, KeyDispatch)> {
-    let mut cb = seat::Clipboard::new(launch)?;
+    let mut cb = seat::Clipboard::new(&seat::socket(launch))?;
     let bytes_path = worker.join("bytes");
     let log = || Log::read(log_path);
     let size = || {
@@ -941,7 +946,7 @@ fn drive_key_dispatch(
         ) -> Result {
             wait(self.deadline, what, || {
                 self.collector.drain(self.ev)?;
-                self.cb.pump()?;
+                self.cb.pump(Duration::ZERO)?;
                 ok(self.ev)
             })
         }
@@ -995,7 +1000,7 @@ fn drive_key_dispatch(
     let step3_end = p.ev.len();
     for (text, chord) in [("EONPASTE1", false), ("EONPASTE2", true)] {
         let before_ends = venus_events(p.ev, "paste_end", None).count();
-        p.cb.set(text)?;
+        p.cb.set(seat::TEXT, text.as_bytes())?;
         let from = size()?;
         let key = if chord {
             kb.key(KEY_LEFTCTRL, true)?;
@@ -1048,7 +1053,7 @@ fn drive_key_dispatch(
         })?;
     }
     let before_fence = venus_events(p.ev, "paste_begin", None).count();
-    p.cb.set("EONFENCE")?;
+    p.cb.set(seat::TEXT, b"EONFENCE")?;
     let (s4c, fence_start) = (size()?, p.ev.len());
     kb.tap(KEY_F13)?;
     p.until("fresh paste fence", |ev| {

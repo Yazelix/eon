@@ -25,7 +25,7 @@ pub mod events;
 #[cfg(target_os = "linux")]
 mod native;
 #[cfg(target_os = "linux")]
-mod seat;
+pub(crate) mod seat;
 #[cfg(target_os = "linux")]
 pub use native::workload;
 type Result<T = ()> = std::result::Result<T, String>;
