@@ -261,8 +261,7 @@ pub(super) fn import(
                 base: target.base,
                 root: target.root,
             }
-            .window()
-            .map(str::to_owned),
+            .window_id(),
             running: Some(running),
             component_generation: target.generation.to_owned(),
             created_build: header.created_build,

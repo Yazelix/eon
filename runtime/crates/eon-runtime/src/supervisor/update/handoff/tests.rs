@@ -785,12 +785,9 @@ echo '{{}}'
         }
     }
 
-    fn send(&self, bytes: &[u8]) -> UnixStream {
-        let mut stream = UnixStream::connect(self.path(update::SOCKET)).unwrap_or_else(|error| {
-            panic!(
-                "cannot connect to Update fixture: {error}\n{}",
-                self.transcript()
-            )
+    fn send(&self, socket: &str, bytes: &[u8]) -> UnixStream {
+        let mut stream = UnixStream::connect(self.path(socket)).unwrap_or_else(|error| {
+            panic!("cannot connect to {socket}: {error}\n{}", self.transcript())
         });
         stream.set_read_timeout(Some(START)).unwrap();
         stream.write_all(bytes).unwrap();
@@ -807,14 +804,15 @@ echo '{{}}'
 
     fn inspect(&self) -> Inspected {
         let request = Inspect { request: [99; 16] };
-        Inspected::decode(&self.read(self.send(&request.encode().unwrap()))).unwrap()
+        Inspected::decode(&self.read(self.send(update::SOCKET, &request.encode().unwrap())))
+            .unwrap()
     }
 
     fn preflight(&self, request: &Preflight) -> Preflighted {
         let deadline = Instant::now() + START;
         let request = request.encode().unwrap();
         loop {
-            let bytes = self.read(self.send(&request));
+            let bytes = self.read(self.send(update::SOCKET, &request));
             if let Ok(reply) = Preflighted::decode(&bytes) {
                 return reply;
             }
@@ -829,7 +827,7 @@ echo '{{}}'
     }
 
     fn commit(&self, request: &Preflight) -> UnixStream {
-        self.send(&request.encode_commit().unwrap())
+        self.send(update::SOCKET, &request.encode_commit().unwrap())
     }
 
     fn record(&self, terminal: usize) -> PathBuf {
@@ -993,6 +991,10 @@ fn update_keeps_exact_resources_and_reaps_the_exiting_host() {
 }
 
 fn update_exact_resources(parent: Option<&str>) {
+    use eon_workspace_protocol::v52::{
+        Action, HEADER_BYTES, Request, Response, SubscriptionMessage, WorkspaceAction,
+        declared_message_len, decode_response, decode_subscription_message, encode_request,
+    };
     let mut fixture = Fixture::start_with_display(None, true, false, None, parent);
     let namespace = Namespace {
         base: &fixture.base,
@@ -1014,7 +1016,7 @@ fn update_exact_resources(parent: Option<&str>) {
         prepare_runtime(&alternate).unwrap();
         let request = fixture.request(11);
         for message in [request.encode().unwrap(), request.encode_commit().unwrap()] {
-            let reply = fixture.refused(&fixture.read(fixture.send(&message)));
+            let reply = fixture.refused(&fixture.read(fixture.send(update::SOCKET, &message)));
             assert_eq!(reply.code, Code::TargetRefused);
             assert!(reply.detail.contains("both"));
         }
@@ -1091,6 +1093,37 @@ fn update_exact_resources(parent: Option<&str>) {
     );
     assert!(fixture.root.join("verified-child").exists());
     assert!(NamespaceLock::try_acquire(namespace).unwrap().is_some());
+    // The updated window answers EONW v52 under the typed ID a fresh start
+    // gives it (EON-C23); its notices and Stop hints read the same ID.
+    let expected = parent.map(|_| "w-abcdef01");
+    let control = |action| {
+        let request = Request {
+            id: "typed".into(),
+            caller: None,
+            action,
+        };
+        fixture.send("eon.sock", &encode_request(&request).unwrap())
+    };
+    let inspected =
+        decode_response(&fixture.read(control(Action::Workspace(WorkspaceAction::Inspect))));
+    let Ok(Response::Snapshot(snapshot)) = inspected else {
+        panic!("{inspected:?}\n{}", fixture.transcript());
+    };
+    assert_eq!(snapshot.running.unwrap().this.window.as_deref(), expected);
+    let mut stream = control(Action::Subscribe {
+        filter: Default::default(),
+        after: None,
+    });
+    let mut message = vec![0; HEADER_BYTES];
+    stream.read_exact(&mut message).unwrap();
+    message.resize(declared_message_len(&message).unwrap(), 0);
+    stream.read_exact(&mut message[HEADER_BYTES..]).unwrap();
+    let subscribed = decode_subscription_message(&message);
+    let Ok(SubscriptionMessage::Subscribed(subscribed)) = subscribed else {
+        panic!("{subscribed:?}\n{}", fixture.transcript());
+    };
+    assert_eq!(subscribed.window.as_deref(), expected);
+    drop(stream);
     until("exact host reap", || {
         platform::process(ending.process_id).unwrap().is_none()
     });
@@ -1448,12 +1481,7 @@ fn update_drains_a_held_lease_and_leaves_queued_clients_to_their_owner() {
             },
         )
     };
-    let send = |bytes: &[u8]| {
-        let mut stream = UnixStream::connect(fixture.path("eon.sock")).unwrap();
-        stream.set_read_timeout(Some(START)).unwrap();
-        stream.write_all(bytes).unwrap();
-        stream
-    };
+    let send = |bytes: &[u8]| fixture.send("eon.sock", bytes);
     let snapshot = |stream| match decode_response(&fixture.read(stream)).unwrap() {
         Response::Snapshot(snapshot) => snapshot,
         other => panic!("{other:?}\n{}", fixture.transcript()),
