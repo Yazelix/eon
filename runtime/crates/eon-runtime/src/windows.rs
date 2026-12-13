@@ -804,10 +804,12 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
                 let record = &window.record;
                 // A damaged entry's ID is its raw name.
                 let id = window.short_id.escape_debug().to_string();
-                let command = if record.stop.available {
-                    format!("eon window stop {id}")
-                } else {
+                let command = if !record.stop.available {
                     format!("cannot stop: {}", terminal_text(&record.stop.reason))
+                } else if window.root != base && valid_generation(&record.id) {
+                    format!("eon window stop {} --generation {}", window.id, record.id)
+                } else {
+                    format!("eon window stop {id}")
                 };
                 let terminals = record.terminal_count("unknown");
                 detail.push_str(&format!(
@@ -1065,10 +1067,28 @@ pub(super) fn reload_window(
     }
 }
 
-/// `eon window stop ID`: Stop of the selected window's running generations,
-/// asking first in human mode (EON-C23).
-pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Result<i32, Error> {
+fn generation_argument(value: &OsStr) -> Result<&str, Error> {
+    value
+        .to_str()
+        .filter(|value| valid_generation(value))
+        .ok_or_else(|| {
+            Error::usage(format!(
+                "invalid generation {value:?}; expected g1- followed by 32 lowercase hex digits"
+            ))
+        })
+}
+
+/// `eon window stop ID [--generation GEN]`: Stop of the selected window's
+/// running generations, or only `generation` when given, asking first in human
+/// mode (EON-C23).
+pub(super) fn stop_window(
+    inputs: &Inputs,
+    argument: &OsStr,
+    generation: Option<&OsStr>,
+    json: bool,
+) -> Result<i32, Error> {
     let argument = window_id_argument(argument)?;
+    let requested = generation.map(generation_argument).transpose()?;
     let base = base_runtime_directory("eon");
     let inspection = InventoryInspection::workspace(None);
     let (window, shown) = match select_window(inputs, &base, argument, inspection) {
@@ -1084,15 +1104,30 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
         Err(failure) => return Ok(report_failure(&failure, json)?),
     };
     // `default` and another build's window each name one generation, which
-    // is stopped without listing its namespace.
-    let (id, root, exact) = match window {
-        Window::Default(generation) => (DEFAULT_WINDOW.to_owned(), base.clone(), Some(generation)),
-        Window::Other(generation) => (
-            canonical_window_id(None, &generation),
-            base.clone(),
-            Some(generation),
-        ),
-        Window::Independent { id, root } => (format!("w-{id}"), root, None),
+    // is stopped without listing its namespace. `--generation` narrows an
+    // independent window to that exact lifetime as well.
+    let (id, root, exact, mismatched) = match window {
+        Window::Default(selected) => {
+            let mismatched = requested.is_some_and(|generation| generation != selected);
+            (
+                DEFAULT_WINDOW.to_owned(),
+                base.clone(),
+                Some(selected),
+                mismatched,
+            )
+        }
+        Window::Other(selected) => {
+            let mismatched = requested.is_some_and(|generation| generation != selected);
+            (
+                canonical_window_id(None, &selected),
+                base.clone(),
+                Some(selected),
+                mismatched,
+            )
+        }
+        Window::Independent { id, root } => {
+            (format!("w-{id}"), root, requested.map(str::to_owned), false)
+        }
     };
     // Scripts keep full IDs; people read the IDs `eon window ls` shows.
     let label: &str = if json { &id } else { &shown };
@@ -1107,8 +1142,10 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
             return stop_generations(inputs, namespace, json, &ask, implicit);
         };
         // Inspected before the array opens, so a failure is reported in its
-        // place. A window that has ended stops nothing.
-        let running = generation_running(inputs, namespace, generation)?;
+        // place. Run safety and inventory checks before reporting a generation
+        // mismatch (EON-C23). An unbound window that has ended stops nothing; a
+        // generation-bound request refuses when that lifetime is not running.
+        let running = generation_running(inputs, namespace, generation)? && !mismatched;
         if json {
             write_stdout("[")?;
         }
@@ -1122,6 +1159,14 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
                         json,
                     )
                 },
+            )?
+        } else if let Some(requested) = requested {
+            report_failure(
+                &failure(
+                    "unknown-generation",
+                    format!("window {label} does not run generation {requested}"),
+                ),
+                json,
             )?
         } else {
             0
@@ -1152,7 +1197,7 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
 }
 
 /// The windows a bulk Stop selects.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Bulk {
     /// `eon window stop previous`: those another Eon build started.
     Previous,

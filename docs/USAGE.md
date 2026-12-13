@@ -441,13 +441,16 @@ To inspect or stop work explicitly:
 
 ```sh
 eon window ls
-eon window stop ID
+eon window stop ID [--generation GEN]
 eon window stop previous
 eon window stop all
 ```
 
 `eon window stop` shows each window's live terminal identities and asks for
-confirmation, naming the window by the ID `eon window ls` shows. `previous`
+confirmation, naming the window by the ID `eon window ls` shows. Pass
+`--generation GEN` with a full typed window ID from `eon window ls --json` to
+stop only that exact lifetime without stopping siblings started in the same
+namespace. `previous`
 stops every window that another Eon build started, as after an upgrade, and
 `all` stops every window, the default one included. Detaching a window keeps
 its terminals; stopping it ends them. To end the window you are in, run
@@ -1308,7 +1311,7 @@ line points agents to `eon --skill`.
 | `eon window new [--dir DIR] [--no-anima]` | Open an independent Eon window and print its window ID; `--dir` and `--no-anima` as for `eon` |
 | `eon window ls [--json]` | List every running window, the default window first: its ID (shortest unique prefix in text), name, Eon version, start time, live terminals (`-` when `state` is not `live`) and whether this `eon` controls it directly. Each window this `eon` cannot stop gets a line saying why. JSON adds `id`, `default`, `current`, `generation`, `state`, `busy`, `attach`, `stop` and `executable`, with `terminals` and `terminal_inventory` `null` when `state` is not `live` |
 | `eon window attach [ID]` | Present a window after detach (no ID: `w-default`), through its active controlling Eon build when needed |
-| `eon window stop ID [--json]` | Stop only the selected window's terminals; `--json` prints `{"schema_version": 1, "windows": [{"window": ID, "results": [...]}]}` |
+| `eon window stop ID [--generation GEN] [--json]` | Stop only the selected window's terminals, or only lifetime `GEN` when `--generation` is given. `--json` prints `{"schema_version": 1, "windows": [{"window": ID, "results": [...]}]}` |
 | `eon window stop previous [--json]` | Attempt Stop in every running window that another Eon build started, in either namespace, the caller's window last |
 | `eon window stop all [--json]` | Attempt Stop in every running window, the default one included, the caller's window last |
 | `eon quit [--json]` | Quit the window of the calling terminal, stopping its terminals; it asks first only while another terminal of the window runs something other than its idle shell, and names those terminals (Files and Git count as idle; an Agent popup follows the same busy rule as pane close); outside Eon, quit the sole full-Eon window, list multiple windows, or refuse when a peer's product is unknown |

@@ -91,15 +91,16 @@ those integrations.
   Escape or a press outside closes the menu without activating what is behind
   it. Longer lists scroll; accessible buttons retain their target identities
   as windows appear or disappear. Detach keeps the window's terminals running.
-  This window's Quit uses the existing busy-terminal prompt; another window's
-  Quit always confirms its name, ID and count before `eon window stop ID`.
-  ID and count have their own confirmation rows; only the name is clipped.
-  Independent namespaces with several generations, this window, or unknown
-  scope are refused with the CLI commands to inspect and stop the namespace.
-  An ended target dismisses its prompt; failures appear as a local notice.
-  `eon window ls` reads the inventory, `eon quit` quits the caller's window,
-  and `eon window stop ID` quits an addressed window. Detach and opening this
-  native menu are local view actions.
+  This window's Quit uses the existing busy-terminal prompt. Another window's
+  Quit always confirms its name, ID and count before running
+  `eon window stop ID --generation GEN --json` with the full typed ID and exact
+  confirmed generation, so only that generation stops and any sibling started
+  in the same namespace keeps running. ID and count have their own confirmation
+  rows, and only the name is clipped. An ended target dismisses its prompt, and
+  failures appear as a local notice. `eon window ls` reads the inventory,
+  `eon quit` quits the caller's window, and `eon window stop ID [--generation GEN]`
+  quits an addressed window or exact lifetime. Detach and opening this native
+  menu are local view actions.
 - New tab sits beside the last tab and pins to the tab-region edge when tabs
   overflow. Shortcut help, a plain `?`, then Close stay at the right. New tab,
   help and Close share their hover, pressed and mint keyboard-focus treatment;

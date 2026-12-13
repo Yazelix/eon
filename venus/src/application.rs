@@ -468,6 +468,24 @@ fn run_new_window(executable: &WindowCommand) -> std::result::Result<(), String>
     run_window_command(executable, &["window", "new"], "open a new Eon window").map(|_| ())
 }
 
+fn window_command_error(action: &str, output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let detail = if stderr.trim().is_empty() {
+        stdout.trim()
+    } else {
+        stderr.trim()
+    };
+    format!(
+        "Cannot {action}: {}",
+        if detail.is_empty() {
+            output.status.to_string()
+        } else {
+            detail.chars().take(500).collect()
+        }
+    )
+}
+
 fn run_window_command(
     executable: &WindowCommand,
     args: &[&str],
@@ -482,21 +500,7 @@ fn run_window_command(
     if output.status.success() {
         Ok(output.stdout)
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if stderr.trim().is_empty() {
-            stdout.trim()
-        } else {
-            stderr.trim()
-        };
-        Err(format!(
-            "Cannot {action}: {}",
-            if detail.is_empty() {
-                output.status.to_string()
-            } else {
-                detail.chars().take(500).collect()
-            }
-        ))
+        Err(window_command_error(action, &output))
     }
 }
 
@@ -5041,7 +5045,7 @@ impl Application {
         let Some(snapshot) = self.workspace_model.snapshot().cloned() else {
             return;
         };
-        if let Err(failure) = peer_quit_id(&snapshot, &action) {
+        if let Err(failure) = peer_quit_target(&snapshot, &action) {
             self.terminal
                 .model
                 .set_venus_notice(LocalNoticeSource::Input, failure);
@@ -8973,42 +8977,37 @@ fn peer_window<'a>(
         .find(|window| WindowMenuAction::peer(window) == *action)
 }
 
-fn peer_quit_id<'a>(
-    snapshot: &eon_workspace_protocol::v52::Snapshot,
+fn peer_quit_target<'a>(
+    snapshot: &'a eon_workspace_protocol::v52::Snapshot,
     action: &'a WindowMenuAction,
-) -> std::result::Result<&'a str, String> {
+) -> std::result::Result<(&'a str, &'a str), String> {
     let Some(peer) = peer_window(snapshot, action) else {
         return Err("Cannot quit that window: its confirmed generation is no longer listed. Use eon window ls.".into());
     };
     let WindowMenuAction::QuitOther { id, .. } = action else {
         unreachable!("peer_window only matches peer actions")
     };
-    if peer.window.is_some() {
-        let running = snapshot
-            .running
-            .as_ref()
-            .expect("peer has a running summary");
-        // The CLI stops an independent namespace in full, not only the confirmed generation.
-        let reason = if running.this.window == peer.window {
-            Some("its namespace includes this window")
-        } else if running.others.as_ref().is_some_and(|others| {
-            others
-                .iter()
-                .any(|other| other.window == peer.window && other.generation != peer.generation)
-        }) {
-            Some("its namespace has more than one generation")
-        } else if running.omitted > 0 {
-            Some("the omitted windows leave its namespace scope unknown")
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            return Err(format!(
-                "Cannot quit only that window: {reason}. Inspect with eon window ls; eon window stop {id} stops the whole namespace."
-            ));
-        }
+    if snapshot.running.as_ref().is_some_and(|running| {
+        running.this.window == peer.window && running.this.generation == peer.generation
+    }) {
+        return Err("Cannot quit this window as another window. Use Quit on this window.".into());
     }
-    Ok(id)
+    Ok((id, &peer.generation))
+}
+
+fn peer_stop_json_error(stdout: &[u8]) -> Option<(String, String)> {
+    let body: serde_json::Value = serde_json::from_slice(stdout).ok()?;
+    let error = body.get("error").or_else(|| {
+        body.get("windows")?
+            .as_array()?
+            .iter()
+            .filter_map(|window| window.get("results")?.as_array())
+            .flatten()
+            .find_map(|item| item.get("error"))
+    })?;
+    let code = error.get("code")?.as_str()?.to_owned();
+    let detail = error.get("detail")?.as_str()?.trim().to_owned();
+    (!detail.is_empty()).then_some((code, detail))
 }
 
 fn stop_other_window(
@@ -9016,42 +9015,27 @@ fn stop_other_window(
     snapshot: &eon_workspace_protocol::v52::Snapshot,
     action: &WindowMenuAction,
 ) -> std::result::Result<(), String> {
-    let id = peer_quit_id(snapshot, action)?;
-    let peer = peer_window(snapshot, action).expect("peer_quit_id validated the target");
-    let refuse = || {
-        format!(
-            "Cannot quit that window: the fresh inventory cannot verify exactly its confirmed generation. Inspect with eon window ls before using eon window stop {id}."
-        )
-    };
-    let inventory = run_window_command(
-        executable,
-        &["window", "ls", "--json"],
-        "inspect running Eon windows",
-    )
-    .map_err(|error| format!("{} {error}", refuse()))?;
-    let inventory: serde_json::Value = serde_json::from_slice(&inventory).map_err(|_| refuse())?;
-    let windows = inventory["windows"].as_array().ok_or_else(refuse)?;
-    let mut matching = 0;
-    for window in windows {
-        let listed_id = window["id"].as_str().ok_or_else(refuse)?;
-        let generation = window["generation"].as_str().ok_or_else(refuse)?;
-        if listed_id == id {
-            matching += 1;
-            if generation != peer.generation {
-                return Err(refuse());
-            }
-        }
+    let (id, generation) = peer_quit_target(snapshot, action)?;
+    let output = executable
+        .command()?
+        .args(["window", "stop", id, "--generation", generation, "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("Cannot quit another Eon window: {error}"))?;
+    if output.status.success() {
+        return Ok(());
     }
-    if matching != 1 {
-        return Err(refuse());
+    if let Some((code, detail)) = peer_stop_json_error(&output.stdout) {
+        let detail: String = detail.chars().take(500).collect();
+        return Err(
+            if matches!(code.as_str(), "unknown-generation" | "unknown-window") {
+                format!("Cannot quit that window: {detail}. Inspect with eon window ls.")
+            } else {
+                format!("Cannot quit another Eon window: {detail}")
+            },
+        );
     }
-    // shortcut: read and Stop are not atomic; use generation-bound CLI Stop when available.
-    run_window_command(
-        executable,
-        &["window", "stop", id, "--json"],
-        "quit another Eon window",
-    )
-    .map(|_| ())
+    Err(window_command_error("quit another Eon window", &output))
 }
 
 fn sends_workspace_shortcut(action: &WorkspaceAction, state: ElementState, repeat: bool) -> bool {

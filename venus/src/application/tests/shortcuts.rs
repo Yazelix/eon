@@ -336,10 +336,24 @@ fn rapid_sessions_key_confirms_the_exact_picker_before_its_first_paint() {
     }
 }
 
+const PEER_GEN_A: &str = "g1-11111111111111111111111111111111";
+
+fn native_cmd(script: &TestScript) -> WindowCommand {
+    WindowCommand::new(script.0.clone(), [])
+}
+
+fn peer_quit_fixture() -> (Snapshot, workspace::WindowEntry, WindowMenuAction) {
+    let mut snapshot = super::chrome::quit_snapshot();
+    let mut window = snapshot.running.as_ref().unwrap().this.clone();
+    window.window = Some("w-01234567".into());
+    window.generation = PEER_GEN_A.into();
+    snapshot.running.as_mut().unwrap().others = Some(vec![window.clone()]);
+    let action = WindowMenuAction::peer(&window);
+    (snapshot, window, action)
+}
+
 #[test]
 fn new_window_shortcut_invokes_the_supplied_eon_command() {
-    let native = |script: &TestScript| WindowCommand::new(script.0.clone(), []);
-
     let shortcut = native_key_shortcut_for(
         NativePlatform::Linux,
         PhysicalKey::Code(KeyCode::KeyN),
@@ -364,120 +378,123 @@ fn new_window_shortcut_invokes_the_supplied_eon_command() {
         "failing",
         "#!/bin/sh\nprintf '%s|%s' \"$1\" \"$2\" >&2\nexit 7\n",
     );
-    let error = run_new_window(&native(&failing)).unwrap_err();
+    let error = run_new_window(&native_cmd(&failing)).unwrap_err();
     assert!(error.contains("window|new"), "{error}");
-    let peer = script(
-        "peer",
-        "#!/bin/sh\nif [ \"$#|$1|$2|$3\" = '3|window|ls|--json' ]; then printf '%s' '{\"windows\":[{\"id\":\"w-01234567\",\"generation\":\"g1-11111111111111111111111111111111\"},{\"id\":\"w-g1-11111111111111111111111111111111\",\"generation\":\"g1-11111111111111111111111111111111\"}]}'; exit 0; fi\nprintf '%s|%s|%s|%s' \"$1\" \"$2\" \"$3\" \"$4\" >&2\nexit 7\n",
-    );
-    let mut snapshot = super::chrome::quit_snapshot();
-    let mut window = snapshot.running.as_ref().unwrap().this.clone();
-    window.window = Some("w-01234567".into());
-    window.generation = "g1-11111111111111111111111111111111".into();
-    snapshot.running.as_mut().unwrap().others = Some(vec![window.clone()]);
-    let action = WindowMenuAction::peer(&window);
-    let error = stop_other_window(&native(&peer), &snapshot, &action).unwrap_err();
-    assert!(error.contains("window|stop|w-01234567|--json"), "{error}");
-    // The menu snapshot stays unchanged while the CLI inventory changes.
-    for (name, inventory) in [
-        (
-            "fresh-multiple",
-            r#"{"windows":[{"id":"w-01234567","generation":"g1-11111111111111111111111111111111"},{"id":"w-01234567","generation":"g1-22222222222222222222222222222222"}]}"#,
-        ),
-        (
-            "fresh-replacement",
-            r#"{"windows":[{"id":"w-01234567","generation":"g1-22222222222222222222222222222222"}]}"#,
-        ),
-        ("fresh-absent", r#"{"windows":[]}"#),
-        ("fresh-malformed", "not JSON"),
-        (
-            "fresh-missing-generation",
-            r#"{"windows":[{"id":"w-01234567"}]}"#,
-        ),
-    ] {
-        let fresh = script(
-            name,
-            &format!(
-                "#!/bin/sh\nif [ \"$#|$1|$2|$3\" = '3|window|ls|--json' ]; then printf '%s' '{inventory}'; exit 0; fi\nprintf '%s' 'STOP RAN' >&2\nexit 7\n"
-            ),
-        );
-        let error = stop_other_window(&native(&fresh), &snapshot, &action).unwrap_err();
-        assert!(
-            error.contains("fresh inventory") && error.contains("eon window ls"),
-            "{error}"
-        );
-    }
-    let error = stop_other_window(&native(&failing), &snapshot, &action).unwrap_err();
-    assert!(
-        error.contains("fresh inventory") && error.contains("window|ls"),
-        "{error}"
-    );
-    // The same namespace has another generation: no broader CLI dispatch is allowed.
-    let mut replacement = window.clone();
-    replacement.generation = "g1-22222222222222222222222222222222".into();
-    snapshot
-        .running
-        .as_mut()
-        .unwrap()
-        .others
-        .as_mut()
-        .unwrap()
-        .push(replacement);
-    let error = stop_other_window(&native(&peer), &snapshot, &action).unwrap_err();
-    assert!(
-        error.contains("more than one generation") && error.contains("eon window stop w-01234567"),
-        "{error}"
-    );
-    snapshot
-        .running
-        .as_mut()
-        .unwrap()
-        .others
-        .as_mut()
-        .unwrap()
-        .truncate(1);
-    snapshot.running.as_mut().unwrap().this.window = window.window.clone();
-    assert!(
-        stop_other_window(&native(&peer), &snapshot, &action)
-            .unwrap_err()
-            .contains("includes this window")
-    );
-    snapshot.running.as_mut().unwrap().this.window = None;
-    snapshot.running.as_mut().unwrap().omitted = 1;
-    assert!(
-        stop_other_window(&native(&peer), &snapshot, &action)
-            .unwrap_err()
-            .contains("scope unknown")
-    );
-    snapshot.running.as_mut().unwrap().omitted = 0;
-    // A default-namespace peer is addressed by the full CLI generation ID, never default.
-    window.window = None;
-    snapshot.running.as_mut().unwrap().others = Some(vec![window.clone()]);
-    let action = WindowMenuAction::peer(&window);
-    let error = stop_other_window(&native(&peer), &snapshot, &action).unwrap_err();
-    assert!(
-        error.contains("window|stop|w-g1-11111111111111111111111111111111|--json"),
-        "{error}"
-    );
-    snapshot.running.as_mut().unwrap().others.as_mut().unwrap()[0]
-        .generation
-        .push('2');
-    assert!(
-        stop_other_window(&native(&peer), &snapshot, &action)
-            .unwrap_err()
-            .contains("confirmed generation")
-    );
     let json_failure = script(
         "json-failure",
         "#!/bin/sh\nprintf '%s' '{\"error\":{\"code\":\"stop-failed\",\"detail\":\"the supervisor refused Stop\"}}'\nexit 1\n",
     );
     assert!(
-        run_new_window(&native(&json_failure))
+        run_new_window(&native_cmd(&json_failure))
             .unwrap_err()
             .contains("the supervisor refused Stop")
     );
     let succeeding = script("succeeding", "#!/bin/sh\nexit 0\n");
-    assert_eq!(run_new_window(&native(&succeeding)), Ok(()));
+    assert_eq!(run_new_window(&native_cmd(&succeeding)), Ok(()));
+}
+
+#[test]
+fn peer_quit_dispatches_generation_bound_stop() {
+    let (mut snapshot, mut window, action) = peer_quit_fixture();
+    let peer = script(
+        "peer",
+        "#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" >&2\nexit 7\n",
+    );
+    // Answers `window ls --json` so edge reaches `window stop` and fails for
+    // omitting `--generation` (which would stop a concurrent sibling).
+    let race_peer = script(
+        "race-peer",
+        &format!(
+            "#!/bin/sh\nif [ \"$#|$1|$2|$3\" = '3|window|ls|--json' ]; then printf '%s' '{{\"windows\":[{{\"id\":\"w-01234567\",\"generation\":\"{PEER_GEN_A}\"}}]}}'; exit 0; fi\nif [ \"$#|$1|$2|$3|$4|$5|$6\" = '6|window|stop|w-01234567|--generation|{PEER_GEN_A}|--json' ]; then exit 0; fi\nprintf 'unbound stop would hit sibling: %s' \"$*\" >&2\nexit 9\n"
+        ),
+    );
+    assert_eq!(
+        stop_other_window(&native_cmd(&race_peer), &snapshot, &action),
+        Ok(())
+    );
+    let stop_err = |snapshot: &Snapshot, action: &WindowMenuAction| {
+        stop_other_window(&native_cmd(&peer), snapshot, action).unwrap_err()
+    };
+    let expected_args = format!("window|stop|w-01234567|--generation|{PEER_GEN_A}|--json");
+    assert!(stop_err(&snapshot, &action).contains(&expected_args));
+
+    // Sibling generations, same independent namespace as this window, and omitted
+    // peers still dispatch the exact generation-bound Stop without listing first.
+    let mut sibling = window.clone();
+    sibling.generation = "g1-22222222222222222222222222222222".into();
+    let running = snapshot.running.as_mut().unwrap();
+    running.others.as_mut().unwrap().push(sibling);
+    running.this.window = window.window.clone();
+    running.omitted = 1;
+    assert!(stop_err(&snapshot, &action).contains(&expected_args));
+
+    // Self-target compares the full `(window, generation)` pair: same generation in
+    // another namespace is allowed, while matching both fields refuses before exec.
+    let running = snapshot.running.as_mut().unwrap();
+    running.this.window = Some("w-99999999".into());
+    running.this.generation = PEER_GEN_A.into();
+    assert!(stop_err(&snapshot, &action).contains(&expected_args));
+    snapshot.running.as_mut().unwrap().this.window = window.window.clone();
+    assert!(stop_err(&snapshot, &action).contains("this window"));
+
+    // A default-namespace peer passes its full typed lifetime ID and `--generation`,
+    // and a stale confirmation refuses before exec.
+    let running = snapshot.running.as_mut().unwrap();
+    running.this.window = None;
+    running.this.generation = "g1-00000000000000000000000000000007".into();
+    running.omitted = 0;
+    window.window = None;
+    running.others = Some(vec![window.clone()]);
+    let action = WindowMenuAction::peer(&window);
+    assert!(stop_err(&snapshot, &action).contains(&format!(
+        "window|stop|w-{PEER_GEN_A}|--generation|{PEER_GEN_A}|--json"
+    )));
+    snapshot.running.as_mut().unwrap().others.as_mut().unwrap()[0]
+        .generation
+        .push('2');
+    assert!(stop_err(&snapshot, &action).contains("confirmed generation"));
+}
+
+#[test]
+fn peer_quit_surfaces_structured_cli_notices() {
+    let (snapshot, _, action) = peer_quit_fixture();
+    for (name, stdout, expected) in [
+        (
+            "gone-item",
+            r#"{"schema_version":1,"windows":[{"window":"w-01234567","results":[{"error":{"code":"unknown-generation","detail":"window w-01234567 does not run generation g1-1111"}}]}]}"#,
+            "Cannot quit that window: window w-01234567 does not run generation g1-1111. Inspect with eon window ls.",
+        ),
+        (
+            "gone-top",
+            r#"{"schema_version":1,"error":{"code":"unknown-window","detail":"window w-01234567 was not found"}}"#,
+            "Cannot quit that window: window w-01234567 was not found. Inspect with eon window ls.",
+        ),
+        (
+            "stop-failed-item",
+            r#"{"schema_version":1,"windows":[{"window":"w-01234567","results":[{"error":{"code":"stop-failed","detail":"namespace is unsafe"}}]}]}"#,
+            "Cannot quit another Eon window: namespace is unsafe",
+        ),
+    ] {
+        let refused = script(
+            name,
+            &format!("#!/bin/sh\nprintf '%s' '{stdout}'\nprintf 'cleanup stderr' >&2\nexit 3\n"),
+        );
+        assert_eq!(
+            stop_other_window(&native_cmd(&refused), &snapshot, &action).unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn peer_quit_fails_closed_against_older_launcher() {
+    let (snapshot, _, action) = peer_quit_fixture();
+    let older_launcher = script(
+        "older-launcher",
+        "#!/bin/sh\nif [ \"$4\" = '--generation' ]; then printf '%s' 'usage: eon window stop ID [--json]' >&2; exit 2; fi\nprintf '%s' 'STOP RAN' >&2\nexit 0\n",
+    );
+    let error = stop_other_window(&native_cmd(&older_launcher), &snapshot, &action).unwrap_err();
+    assert!(error.contains("usage: eon window stop"), "{error}");
 }
 
 #[test]

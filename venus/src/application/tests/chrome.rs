@@ -1659,7 +1659,7 @@ fn window_menu_navigation_keeps_peer_identity_and_rejects_ended_targets() {
     );
     let mut snapshot = quit_snapshot();
     let mut peer = snapshot.running.as_ref().unwrap().this.clone();
-    peer.window = Some("12345678".into());
+    peer.window = Some("w-12345678".into());
     peer.generation = "g1-11111111111111111111111111111111".into();
     let action = WindowMenuAction::peer(&peer);
     snapshot.running.as_mut().unwrap().others = Some(vec![peer]);

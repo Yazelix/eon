@@ -16344,9 +16344,12 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
         .unwrap()
         .to_owned();
     let shown = row["window ".len()..].split(' ').next().unwrap();
+    let first_id = first_generation.file_name().unwrap().to_str().unwrap();
     assert!(first.starts_with(shown) && shown.len() >= 4, "{row}");
     assert!(
-        row.ends_with(&format!("; eon window stop {shown}")),
+        row.ends_with(&format!(
+            "; eon window stop {first} --generation {first_id}"
+        )),
         "{row}"
     );
     assert!(
@@ -16423,6 +16426,8 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
     // Every window keeps its row past the EONW detail limit, by the ID
     // `eon window ls` shows.
     for id in &others {
+        let generation = generation_runtime(&runtime.join("w").join(&id[2..]));
+        let gen_id = generation.file_name().unwrap().to_str().unwrap();
         assert!(
             detail.lines().any(|line| {
                 line.strip_prefix("window ")
@@ -16430,12 +16435,13 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
                     .is_some_and(|(shown, _)| {
                         id.starts_with(shown)
                             && shown.len() >= 4
-                            && line.ends_with(&format!("; eon window stop {shown}"))
+                            && line
+                                .ends_with(&format!("; eon window stop {id} --generation {gen_id}"))
                     })
             }),
             "{id}: {detail}"
         );
-        assert!(generation_runtime(&runtime.join("w").join(&id[2..])).exists());
+        assert!(generation.exists());
     }
     assert!(detail.contains("eon quit --all"), "{detail}");
     assert!(
@@ -18096,6 +18102,250 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     );
     drop(silent);
     fs::remove_dir_all(root).unwrap();
+}
+
+const GEN_STOP_DEF: &str = "g1-00000000000000000000000000000001";
+const GEN_STOP_A: &str = "g1-11111111111111111111111111111111";
+const GEN_STOP_B: &str = "g1-22222222222222222222222222222222";
+
+struct GenerationStopFixture {
+    root: PathBuf,
+    stops: Arc<Mutex<Vec<String>>>,
+    servers: Vec<std::thread::JoinHandle<()>>,
+}
+
+fn mkdir_700(path: &Path) {
+    fs::create_dir(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+impl GenerationStopFixture {
+    fn new(defaults: &[&str], windows: &[&str]) -> Self {
+        let root = short_window("zg");
+        let runtime = root.join("r");
+        let w = runtime.join("w");
+        mkdir_700(&runtime);
+        mkdir_700(&w);
+        let window_dir = w.join("01234567");
+        let stops = Arc::new(Mutex::new(Vec::new()));
+        let mut servers = Vec::new();
+        for (dir, list) in [(&runtime, defaults), (&window_dir, windows)] {
+            for generation in list {
+                servers.push(owning_supervisor(dir, generation, None, &stops));
+            }
+        }
+        Self {
+            root,
+            stops,
+            servers,
+        }
+    }
+
+    fn window_dir(&self) -> PathBuf {
+        self.root.join("r/w/01234567")
+    }
+
+    fn spawn_window(&self, generation: &str) -> std::thread::JoinHandle<()> {
+        owning_supervisor(&self.window_dir(), generation, None, &self.stops)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = window_command(&self.root);
+        command
+            .env_remove("EON_WINDOW_RUNTIME_DIR")
+            .env_remove("EON_TERMINAL")
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command().args(args).output().unwrap()
+    }
+
+    fn expect_item_err(&self, id: &str, generation: &str, status: i32, expected: &str) -> String {
+        let out = self.run(&["window", "stop", id, "--generation", generation, "--json"]);
+        assert_eq!(out.status.code(), Some(status), "{out:?}");
+        let err = &collection(&out, "windows")[0]["results"][0]["error"];
+        assert_eq!(err["code"], expected, "{out:?}");
+        err["detail"].as_str().unwrap().to_owned()
+    }
+
+    fn expect_top_err(&self, id: &str, generation: &str, status: i32, expected: &str) {
+        let out = self.run(&["window", "stop", id, "--generation", generation, "--json"]);
+        assert_eq!(out.status.code(), Some(status), "{out:?}");
+        let body: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(body["error"]["code"], expected, "{out:?}");
+    }
+
+    fn listed_gens(&self) -> Vec<String> {
+        let listed = self.run(&["window", "ls", "--json"]);
+        assert!(listed.status.success(), "{listed:?}");
+        collection(&listed, "windows")
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] == "w-01234567")
+            .map(|row| row["generation"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+impl Drop for GenerationStopFixture {
+    fn drop(&mut self) {
+        let cleanup = self.run(&["window", "stop", "all", "--json"]);
+        for server in self.servers.drain(..) {
+            let _ = server.join();
+        }
+        let _ = fs::remove_dir_all(&self.root);
+        if !std::thread::panicking() {
+            assert!(cleanup.status.success(), "{cleanup:?}");
+        }
+    }
+}
+
+/// Generation-bound Stop targets only the confirmed lifetime and leaves newly
+/// started siblings running in both JSON advice and human-confirmation flows.
+#[test]
+fn independent_window_generation_stop_ignores_concurrent_generation() {
+    let mut fixture = GenerationStopFixture::new(&[GEN_STOP_DEF], &[]);
+    let server_a = fixture.spawn_window(GEN_STOP_A);
+
+    // Outside-Eon `eon quit` advises full ID + `--generation`; sibling gen_b
+    // starts before the advised command runs and must stay live. Check stops
+    // before the advice text so this test fails for the race on edge.
+    assert_eq!(fixture.listed_gens(), [GEN_STOP_A]);
+    let quit = fixture.run(&["quit", "--json"]);
+    assert_eq!(quit.status.code(), Some(1), "{quit:?}");
+    let body: serde_json::Value = serde_json::from_slice(&quit.stdout).unwrap();
+    let advised: Vec<&str> = body["error"]["detail"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find(|line| line.starts_with("window w-0123"))
+        .unwrap()
+        .split_once("; eon ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect();
+    let server_b = fixture.spawn_window(GEN_STOP_B);
+    fixture.servers.push(server_b);
+    assert_eq!(fixture.listed_gens(), [GEN_STOP_A, GEN_STOP_B]);
+    let mut args = advised.clone();
+    args.push("--json");
+    let stopped = fixture.run(&args);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    assert_eq!(
+        *fixture.stops.lock().unwrap(),
+        [GEN_STOP_A],
+        "advised `{advised:?}` stopped sibling gen_b too"
+    );
+    assert_eq!(
+        advised,
+        ["window", "stop", "w-01234567", "--generation", GEN_STOP_A]
+    );
+    let item = &collection(&stopped, "windows")[0];
+    assert_eq!(item["window"], "w-01234567");
+    assert_eq!(item["results"].as_array().unwrap().len(), 1);
+    assert_eq!(item["results"][0]["stopped"]["generation"], GEN_STOP_A);
+    server_a.join().unwrap();
+    assert_eq!(fixture.listed_gens(), [GEN_STOP_B]);
+
+    // Human-mode confirmation and prefix selector stop only the named lifetime.
+    let gen_c = "g1-33333333333333333333333333333333";
+    let server_c = fixture.spawn_window(gen_c);
+    let mut human = fixture
+        .command()
+        .args(["window", "stop", "w-0123", "--generation", gen_c])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    human.stdin.as_mut().unwrap().write_all(b"y\n").unwrap();
+    let human = human.wait_with_output().unwrap();
+    assert_eq!(human.status.code(), Some(0), "{human:?}");
+    server_c.join().unwrap();
+    assert_eq!(*fixture.stops.lock().unwrap(), [GEN_STOP_A, gen_c]);
+    assert_eq!(fixture.listed_gens(), [GEN_STOP_B]);
+}
+
+#[test]
+fn window_stop_generation_syntax_refusals() {
+    let fixture = GenerationStopFixture::new(&[], &[GEN_STOP_B]);
+    for (id, generation) in [
+        ("w-01234567", "g1-BAD"),
+        ("w-01234567", "g1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        ("previous", GEN_STOP_B),
+        ("all", GEN_STOP_B),
+    ] {
+        fixture.expect_top_err(id, generation, 2, "invalid-arguments");
+    }
+    assert!(fixture.stops.lock().unwrap().is_empty());
+}
+
+#[test]
+fn window_stop_generation_selector_refusals() {
+    let other_def = "g1-00000000000000000000000000000002";
+    let missing = "g1-44444444444444444444444444444444";
+    let mut fixture = GenerationStopFixture::new(&[GEN_STOP_DEF], &[GEN_STOP_B]);
+
+    // Absent and retained-dead lifetimes refuse with `unknown-generation` (exit 3)
+    // in both JSON and human mode while leaving live siblings untouched.
+    let dead_dir = generation_parent(&fixture.window_dir()).join(missing);
+    mkdir_700(&dead_dir);
+    fs::write(dead_dir.join("retained"), b"").unwrap();
+    for absent in [GEN_STOP_A, missing] {
+        let detail = fixture.expect_item_err("w-01234567", absent, 3, "unknown-generation");
+        assert!(detail.contains(absent), "{detail}");
+    }
+    let human_missing = fixture.run(&["window", "stop", "w-01234567", "--generation", missing]);
+    assert_eq!(human_missing.status.code(), Some(3), "{human_missing:?}");
+    assert!(
+        String::from_utf8_lossy(&human_missing.stderr).contains("unknown-generation"),
+        "{human_missing:?}"
+    );
+    assert!(dead_dir.join("retained").exists());
+    fs::remove_dir_all(&dead_dir).unwrap();
+
+    // Default (`w-default`, `w-<def>`) and `Window::Other` (`w-<other>`) mismatches.
+    let full_default = format!("w-{GEN_STOP_DEF}");
+    for selector in ["w-default", full_default.as_str()] {
+        fixture.expect_item_err(selector, GEN_STOP_B, 3, "unknown-generation");
+    }
+    let other = owning_supervisor(&fixture.root.join("r"), other_def, None, &fixture.stops);
+    fixture.servers.push(other);
+    let full_other = format!("w-{other_def}");
+    fixture.expect_item_err(&full_other, GEN_STOP_B, 3, "unknown-generation");
+
+    // Missing window selector keeps top-level `unknown-window` (exit 3).
+    fixture.expect_top_err("w-deadbeef", GEN_STOP_B, 3, "unknown-window");
+    assert!(fixture.stops.lock().unwrap().is_empty());
+}
+
+#[test]
+fn window_stop_generation_layout_refusals() {
+    let fixture = GenerationStopFixture::new(&[GEN_STOP_DEF], &[GEN_STOP_B]);
+
+    // Unexpected `g/` beside default `generations/` fails `stop-failed`/1
+    // before reporting a generation mismatch (EON-C23).
+    let stray = fixture.root.join("r/g");
+    mkdir_700(&stray);
+    fixture.expect_item_err(&format!("w-{GEN_STOP_DEF}"), GEN_STOP_B, 1, "stop-failed");
+    fs::remove_dir(&stray).unwrap();
+
+    // Dual-layout independent namespace (`g/` + `generations/`) fails closed
+    // (`stop-failed`, exit 1 in `results[]`) and sends no Stop.
+    let window_dir = fixture.window_dir();
+    let dual = window_dir.join(if generation_parent(&window_dir).ends_with("g") {
+        "generations"
+    } else {
+        "g"
+    });
+    mkdir_700(&dual);
+    fixture.expect_item_err("w-01234567", GEN_STOP_B, 1, "stop-failed");
+    assert!(fixture.stops.lock().unwrap().is_empty());
+    fs::remove_dir(&dual).unwrap();
 }
 
 /// Default and independent windows admit and reattach the same client. An old

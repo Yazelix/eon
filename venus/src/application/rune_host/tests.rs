@@ -2420,10 +2420,8 @@ pub(in crate::application) fn peer_quit_after_first_present(action: WindowMenuAc
     let generation = "g1-11111111111111111111111111111111";
     let peer = set_menu_peer(&mut rt.state, generation, 1);
     assert_eq!(peer, action);
-    let body = format!(
-        "#!/bin/sh\nif [ \"$*\" = 'window ls --json' ]; then\n  printf '%s\\n' '{{\"windows\":[{{\"id\":\"12345678\",\"generation\":\"{generation}\"}}]}}'\nelse\n  printf '%s\\n' \"$*\" >&2\n  exit 1\nfi\n"
-    );
-    let executable = script("peer-quit", &body);
+    let body = "#!/bin/sh\nprintf '%s\\n' \"$*\" >&2\nexit 1\n";
+    let executable = script("peer-quit", body);
     rt.state.app.new_window_executable = Some(WindowCommand::new(executable.0.clone(), []));
     let (send, receive) = mpsc::channel();
     rt.state.app.events = EventSink(Arc::new(move |event| send.send(event).is_ok()));
@@ -2449,8 +2447,10 @@ pub(in crate::application) fn peer_quit_after_first_present(action: WindowMenuAc
     dialog_enter(&mut rt.state.app);
     assert!(rt.state.app.close_prompt.is_none());
     let event = receive.recv_timeout(PEER_TIMEOUT).unwrap();
+    let expected = format!("window stop w-12345678 --generation {generation} --json");
     assert!(
-        matches!(&event, UserEvent::WindowCommandFailed(detail) if detail.ends_with("window stop 12345678 --json"))
+        matches!(&event, UserEvent::WindowCommandFailed(detail) if detail.ends_with(&expected)),
+        "{event:?}"
     );
     rt.state.user_event(event, &mut Tx::default());
     assert!(rt.state.app.terminal.model.notice().is_some());
@@ -2547,13 +2547,13 @@ fn set_menu_peer(host: &mut Host, generation: &str, count: usize) -> WindowMenuA
     let mut snapshot = host.app.workspace_model.snapshot().unwrap().clone();
     let running = snapshot.running.as_mut().unwrap();
     let mut peer = running.this.clone();
-    peer.window = Some("12345678".into());
+    peer.window = Some("w-12345678".into());
     peer.generation = generation.into();
     let action = WindowMenuAction::peer(&peer);
     let mut peers = vec![peer.clone()];
     peers.extend(
         (1..count).map(|i| eon_workspace_protocol::v52::WindowEntry {
-            window: Some(format!("{i:08x}")),
+            window: Some(format!("w-{i:08x}")),
             generation: format!("g1-{i:032x}"),
             ..peer.clone()
         }),

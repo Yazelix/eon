@@ -978,6 +978,56 @@ fn bulk(which: &OsString) -> windows::Bulk {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum WindowStopTarget<'a> {
+    Bulk(windows::Bulk),
+    Window(&'a OsStr),
+}
+
+#[derive(Debug, PartialEq)]
+struct WindowStop<'a> {
+    target: WindowStopTarget<'a>,
+    generation: Option<&'a OsStr>,
+    json: bool,
+}
+
+fn parse_window_stop_arguments(arguments: &[OsString]) -> Result<WindowStop<'_>, Error> {
+    let (mut target, mut generation, mut json) = (None, None, false);
+    let mut rest = arguments;
+    while let Some((first, tail)) = rest.split_first() {
+        if first == "--json" && !json {
+            json = true;
+            rest = tail;
+        } else if first == "--generation" && generation.is_none() {
+            let [value, after @ ..] = tail else {
+                return Err(Error::usage(EON_USAGE));
+            };
+            generation = Some(value.as_os_str());
+            rest = after;
+        } else if target.is_none() && !first.as_bytes().starts_with(b"-") {
+            target = Some(if first == "previous" || first == "all" {
+                WindowStopTarget::Bulk(bulk(first))
+            } else {
+                WindowStopTarget::Window(first.as_os_str())
+            });
+            rest = tail;
+        } else {
+            return Err(Error::usage(EON_USAGE));
+        }
+    }
+    let Some(target) = target else {
+        return Err(Error::usage(EON_USAGE));
+    };
+    if matches!(target, WindowStopTarget::Bulk(_)) && generation.is_some() {
+        return Err(Error::usage(EON_USAGE));
+    }
+    Ok(WindowStop {
+        target,
+        generation,
+        json,
+    })
+}
+
 fn execute(inputs: &Inputs, arguments: Vec<OsString>) -> Result<i32, Error> {
     if let Some(result) = command_help(inputs.version, &arguments) {
         return result;
@@ -1056,28 +1106,19 @@ fn execute(inputs: &Inputs, arguments: Vec<OsString>) -> Result<i32, Error> {
         {
             Ok(windows::reload_window(inputs, id, true, &arguments)?)
         }
-        [command, action, which]
-            if command == "window"
-                && action == "stop"
-                && (which == "previous" || which == "all") =>
-        {
-            Ok(windows::stop_windows(inputs, bulk(which), false)?)
-        }
-        [command, action, which, flag]
-            if command == "window"
-                && action == "stop"
-                && (which == "previous" || which == "all")
-                && flag == "--json" =>
-        {
-            Ok(windows::stop_windows(inputs, bulk(which), true)?)
-        }
-        [command, action, id] if command == "window" && action == "stop" => {
-            Ok(windows::stop_window(inputs, id, false)?)
-        }
-        [command, action, id, flag]
-            if command == "window" && action == "stop" && flag == "--json" =>
-        {
-            Ok(windows::stop_window(inputs, id, true)?)
+        [command, action, rest @ ..] if command == "window" && action == "stop" => {
+            let stop = parse_window_stop_arguments(rest)?;
+            match stop.target {
+                WindowStopTarget::Bulk(which) => {
+                    Ok(windows::stop_windows(inputs, which, stop.json)?)
+                }
+                WindowStopTarget::Window(id) => Ok(windows::stop_window(
+                    inputs,
+                    id,
+                    stop.generation,
+                    stop.json,
+                )?),
+            }
         }
         [command, child @ ..] if command == "anima" => {
             super::diagnostics::bench_trace("exec", "anima");
@@ -1418,7 +1459,11 @@ const HELP_SECTIONS: &[(&str, &[HelpRow])] = &[
         ("window new", "Open an independent window", "[--dir DIR] [--no-anima]"),
         ("window attach", "Reopen a window", "[ID]"),
         ("window reload", "Reload config and Venus in a focused window", "ID [--json]"),
-        ("window stop", "Stop windows and their terminals", "ID|previous|all [--json]"),
+        (
+            "window stop", "Stop windows and their terminals",
+            "ID [--generation GEN] [--json]
+window stop previous|all [--json]",
+        ),
         ("quit", "Quit this window or all full-Eon windows", "[--all] [--json]"),
     ]),
     ("Sessions", &[
@@ -1535,8 +1580,10 @@ Attach defaults to w-default. Alt+Shift+D detaches. Closing the window or
 running eon quit stops its terminals."),
     (&["window ls"], "window ls shows IDs, names, versions, start times, live terminal counts and
 whether the window is compatible or not. Example: eon window ls --json"),
-    (&["window stop"], "Use previous for windows started by another build or all for every window.
-Bulk Stop reports peers whose product is unknown and continues."),
+    (&["window stop"], "Use --generation GEN (g1- and 32 lowercase hex digits) with a full window ID
+to stop only one confirmed lifetime. Use previous for windows started by
+another build or all for every window. Bulk Stop reports peers whose product
+is unknown and continues."),
     (&["quit"], "Quit targets the caller's window. Outside Eon it targets the only full-Eon
 window, lists choices when several run, or refuses if a peer's product is
 unknown. It asks about other busy terminals. --all attempts each identified
@@ -4950,6 +4997,13 @@ mod tests {
             ("eon", "--window w1 events --session --json", false),
             ("eon", "window stop --dir --json", true),
             ("eon", "window stop --json", true),
+            ("eon", "window stop w-01234567 --generation --json", false),
+            (
+                "eon",
+                "window stop w-01234567 --generation g1-bad --json",
+                true,
+            ),
+            ("eon", "window stop all --generation g1-1111 --json", true),
             ("eon", "tab create --dir -- --json", false),
             ("eon", "pane create --tab -- --json", false),
             ("eon", "run --dir -- --json", false),
@@ -5000,6 +5054,61 @@ mod tests {
         ] {
             let arguments: Vec<OsString> = words.split(' ').map(Into::into).collect();
             assert_eq!(wants_json_error(product, &arguments), json, "{words}");
+        }
+    }
+
+    #[test]
+    fn parse_window_stop_arguments_accepts_generation_flag_for_single_window_only() {
+        let g = "g1-11111111111111111111111111111111";
+        let parse = |words: &str| {
+            let owned: Vec<OsString> = words
+                .split_whitespace()
+                .map(|word| OsString::from(if word == "$G" { g } else { word }))
+                .collect();
+            parse_window_stop_arguments(&owned).map(|stop| {
+                let target = match stop.target {
+                    WindowStopTarget::Bulk(windows::Bulk::Previous) => "previous".into(),
+                    WindowStopTarget::Bulk(windows::Bulk::All) => "all".into(),
+                    WindowStopTarget::Bulk(windows::Bulk::Quit) => "quit".into(),
+                    WindowStopTarget::Window(id) => id.to_string_lossy().into_owned(),
+                };
+                let gen_arg = stop.generation.map(|v| v.to_string_lossy().into_owned());
+                (target, gen_arg, stop.json)
+            })
+        };
+        for (words, target, gen_arg, json) in [
+            ("w-01234567", "w-01234567", None, false),
+            ("w-01234567 --json", "w-01234567", None, true),
+            ("w-01234567 --generation $G", "w-01234567", Some(g), false),
+            (
+                "w-01234567 --generation $G --json",
+                "w-01234567",
+                Some(g),
+                true,
+            ),
+            (
+                "w-01234567 --json --generation $G",
+                "w-01234567",
+                Some(g),
+                true,
+            ),
+            ("previous", "previous", None, false),
+            ("all --json", "all", None, true),
+        ] {
+            let expected = (target.into(), gen_arg.map(str::to_owned), json);
+            assert_eq!(parse(words).unwrap(), expected, "{words}");
+        }
+        for bad in [
+            "",
+            "--json",
+            "w-01234567 --generation",
+            "w-01234567 --generation $G --generation $G",
+            "w-01234567 --json --json",
+            "previous --generation $G",
+            "all --generation $G --json",
+            "w-01234567 extra",
+        ] {
+            assert_eq!(parse(bad).unwrap_err().status, 2, "{bad}");
         }
     }
 

@@ -320,6 +320,11 @@ are null when a window is incompatible, unreachable or corrupt. Live pre-v52
 owners refuse routed commands and attach with exit 4. To send Reserved Stop
 to an old window, copy the typed ID from a current listing.
 
+`eon window stop ID --generation GEN --json` stops only that exact confirmed
+lifetime inside `ID` without stopping any other generation in the same
+namespace. Pass the full typed `id` and `generation` from `eon window ls --json`.
+If `GEN` is no longer running in `ID`, Stop refuses with `unknown-generation`
+(exit 3) and stops nothing.
 `eon window stop previous --json` stops every window that another Eon build
 started, and
 `eon window stop all --json` every window; each prints one

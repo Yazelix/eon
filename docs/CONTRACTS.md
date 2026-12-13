@@ -3556,6 +3556,11 @@ popup or automatic tutorial launch.
   2026-12-11): Routing refuses incompatible live owners safely.
   Estimated shared Rust LOC: Children A and B, +467 production / +420 test.
   Cutover proof remains open.
+  Amended on 2026-12-13 (approved by eon-desk under the owner's delegation) by `eon-zb8qe`:
+  in `eon quit`'s outside-Eon multiple-window listing, each stoppable
+  independent-window row prints `eon window stop ID --generation GEN` with the
+  full typed ID (default rows, the unclassified-peer refusal, and unavailable
+  rows keep their existing text).
 - **Consumer:** Eon and eonbase users launching or targeting a product generation.
 - **Trigger:** Launch current generation, inspect an older live generation,
   present a compatible existing surface, stop one window, stop a selected set of
@@ -3957,8 +3962,10 @@ popup or automatic tutorial launch.
     `missing-supervisor`. With several it fails with `ambiguous-window`,
     stops nothing, and names each one's window ID as `eon window ls` shows it,
     its name, state, live terminal count when inspectable (otherwise unknown)
-    and the `eon window stop ID` command that stops it, or, when this `eon`
-    cannot stop it, `cannot stop: REASON`.
+    and the command that stops it (`eon window stop ID --generation GEN` with
+    the full typed ID for an independent window, or `eon window stop ID` for a
+    default-namespace row), or, when this `eon` cannot stop it, `cannot stop:
+    REASON`.
     `eon quit --all [--json]` attempts Stop of every identified full-Eon
     window, in `eon window stop all`'s order, the caller's own window last.
     For a peer whose product cannot be established it reports
@@ -5308,6 +5315,10 @@ popup or automatic tutorial launch.
   2026-12-11): Typed IDs distinguish namespaces from lifetimes.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed window proof remains open.
+  Amended on 2026-12-13 (approved by eon-desk under the owner's delegation) by `eon-zb8qe`:
+  `eon window stop ID --generation GEN [--json]` stops only one confirmed
+  lifetime, leaves newly started siblings running, and refuses without
+  substituting another generation when that lifetime is not running.
 - **Consumer:** A full-Eon user on native x86_64 Linux Wayland.
 - **Trigger:** `eon window new [--dir DIR] [--no-anima]`, the desktop
   launcher's New Eon Window action, or Venus's Alt+Shift+N shortcut.
@@ -5355,7 +5366,8 @@ popup or automatic tutorial launch.
   full ID with no matching running row. Independent selectors address the
   namespace: workspace control, attach and reload select a lifetime under
   their current-build, sole-lifetime and caller or routing rules, and can
-  refuse ambiguity. Stop by independent ID covers the namespace's generations.
+  refuse ambiguity. Stop by independent ID covers the namespace's generations
+  unless `--generation GEN` narrows it to one exact lifetime.
   A damaged row can carry a diagnostic raw name that fails selector syntax.
   A typed selector whose exact or only prefix match is a damaged default-
   namespace entry fails with `unknown-window` (exit 3). Damage can also make
@@ -5450,8 +5462,35 @@ popup or automatic tutorial launch.
   only after EON-C37's migration floor passes this layout. Builds predating this layout do not
   discover new g windows. The default namespace retains generations/.
 
-  `eon window stop ID` stops one window. For an independent window, it stops
-  every running generation of its namespace. `eon window stop previous` stops
+  `eon window stop ID [--generation GEN]` stops one window. Without
+  `--generation`, an independent window stops every running generation of its
+  namespace. With `--generation GEN` (exact `g1-` followed by 32 lowercase hex
+  digits), Stop sends Reserved Stop only to that exact lifetime inside the
+  selected window's namespace and never stops any other generation there:
+  stopping exactly the confirmed lifetime while leaving any newly started
+  sibling running requires no refusal or re-confirmation. Callers carrying
+  consent from a prior listing (such as Venus's Window menu, stoppable
+  independent rows in `eon quit`'s multiple-window listing, or scripts after
+  `eon window ls --json`) pass the full typed window ID with `--generation GEN`
+  because a short prefix resolves again when Stop runs. Syntax errors (invalid
+  `ID`, invalid `GEN`, or `--generation` with `previous` or `all`) fail before
+  selection with top-level `invalid-arguments` (exit 2). Target selection keeps
+  its normal error precedence and EON-C10 envelopes (`unknown-window` and
+  `ambiguous-window-id` top-level exit 3, `ambiguous-window` top-level exit 1,
+  unsafe `w-default` `stop-failed` in `results[]` exit 1, and other
+  `supervisor-unavailable` top-level exit 4). A missing selector therefore
+  fails at selection with top-level `unknown-window` (exit 3). After selection,
+  existing unsafe-directory, dual-layout, and bounded-inventory checks still
+  apply (failing closed with `stop-failed` in `results[]`, exit 1, and sending
+  no Stop). When the generation check finds that the selected window does not
+  run `GEN` (a mismatched default lifetime, or an absent, ended/retained, or
+  replaced independent lifetime), Stop refuses with `unknown-generation`
+  (exit 3) in `results[]` (or stderr in human mode) with a clear message and
+  sends no Stop. If `GEN` exits after that check (for example while a person
+  answers the Stop prompt), Stop reports the existing EON-C11 stop-helper
+  outcome (such as `unknown-generation` or `stop-failed` on endpoint or
+  connection validation in `results[]`). In every case, nothing outside `GEN`
+  is ever stopped or substituted. `eon window stop previous` stops
   every running window whose active build differs from this build, in every namespace. `eon
   window stop all` stops every running window. Both stop the caller's own window
   last: the window whose supervisor validates the calling terminal, whichever

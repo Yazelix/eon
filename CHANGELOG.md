@@ -10,6 +10,14 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon window stop ID --generation GEN [--json]` stops only that exact lifetime
+  and leaves newly started siblings in an independent window running. Venus's
+  Window menu peer Quit and `eon quit`'s outside-Eon multi-window listing for
+  independent windows now pass the full typed ID with `--generation`, refusing
+  without substituting another generation when the confirmed lifetime is no
+  longer running. A Venus reloaded onto an older supervisor predating this
+  change fails closed on peer Quit until the window restarts (`eon-zb8qe`,
+  EON-C11, EON-C23).
 - Eon rejects decoded NUL bytes in `terminal.focus_color`,
   `terminal.cursor_trail_color`, and `updates.*`, and reports the setting key
   and escaped offending value on NUL for those settings as well as
