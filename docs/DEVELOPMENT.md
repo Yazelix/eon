@@ -1155,6 +1155,16 @@ new evidence directory at `/evidence`. It has its own terminal session, and
 the outer runner tears down the namespace after 180 seconds.
 For a beta proof, pass the out-link to the receipt-bearing product output.
 
+#### Installed proof harness and matrices (`eon-igae.7`)
+
+For interactive or multi-step installed-contract proofs on the same private
+1280×800 Sway isolation, use `eon-bench installed` with packaged drivers under
+`eon/tools/eon-bench/proof/` (`$BENCH/share/eon-bench/proof/`). See
+[`docs/installed-proof/README.md`](installed-proof/README.md) for the outer
+invocation, check classification across all 14 `eon-igae.7` proof matrices,
+preflight gates, and the human checklist in
+[`docs/installed-proof/VISUAL-SITTING.md`](installed-proof/VISUAL-SITTING.md).
+
 #### Nix-free bundle journeys
 
 `--bundle ARCHIVE` runs the same case against the Nix-free archive
