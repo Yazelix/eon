@@ -63,3 +63,63 @@ sec_cleanup_all() {
     rm -f "/tmp/p/$n/pid" "/tmp/p/$n/start" "/tmp/p/$n/ready"
   done
 }
+# Registry fixtures (7.1.2-RC, I2): run `$BENCH/share/eon-bench/proof/lib.sh rc|i2 REV EON`
+# as the `eon-bench installed` driver. Only `rc` and `i2` are entry points.
+fx() { "$SEC_BENCH" proof-helper "$@"; }
+fx_begin() {
+  set -euo pipefail
+  umask 077
+  rev=$1 eon=$2 out=/tmp/p/out SEC_OUT=/tmp/p/out
+  fx fx-harness
+  trap 'sec_cleanup_all' EXIT
+  trap 'exit 129' HUP
+  printf 'candidate_rev=%s\nartifact=%s\n' "$rev" "$eon" | tee "$out/meta.txt"
+}
+# NAME ROOT ARGS...: hard-links fresh mktemp files to NAME.json and NAME.rc (70 if
+# either name exists as any entry; `ln -T` never opens it), then records one
+# bounded candidate call through the temp names.
+fx_rec() {
+  local name=$1 root=$2 rc=0 json code
+  shift 2
+  json=$(mktemp "$out/.json.XXXXXX") && ln -T "$json" "$out/$name.json" || return 70
+  code=$(mktemp "$out/.rc.XXXXXX") && ln -T "$code" "$out/$name.rc" || return 70
+  sec_env "$root" timeout --foreground -k 0.2s 20s "$eon" "$@" >"$json" || rc=$?
+  printf '%s\n' "$rc" >"$code"
+  rm -f "$json" "$code"
+  printf '%s: exit %s\n' "$name" "$rc"
+}
+fx_rc() {
+  fx_begin "$@"
+  sec_init s1
+  fx registry-seed s1 "$SEC_TOKEN"
+  fx_rec rc-list s1 session registry --json
+  fx_rec rc-one s1 session registry ps-0123456789abcdef0123456789abcdef0000000000000001 --json
+  fx check-registry rc s1 "$SEC_TOKEN"
+  echo "check-registry rc: pass"
+}
+fx_i2() {
+  local i pids=()
+  fx_begin "$@"
+  sec_init s1
+  sec_start s1 "$eon" --dir /tmp/p/s1/h --no-anima
+  sec_ready s1 >"$out/s1-ready-1.json"
+  fx_rec i2-before s1 session registry --json
+  for i in {1..8}; do
+    fx_rec "conc-$i" s1 session new --name "conc-$i" --no-focus --json &
+    pids+=("$!")
+  done
+  for i in "${pids[@]}"; do wait "$i"; done
+  fx_rec i2-after s1 session registry --json
+  sec_stop s1
+  fx check-registry i2
+  echo "check-registry i2: pass"
+}
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1-} in
+    rc | i2) "fx_$1" "${@:2}" ;;
+    *)
+      echo "usage: lib.sh rc|i2 REV EON" >&2
+      exit 2
+      ;;
+  esac
+fi

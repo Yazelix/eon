@@ -65,7 +65,7 @@ pub fn run(sub: &str, args: &[String]) -> Result<i32, String> {
     }
 }
 
-fn read_regular(path: &Path) -> Result<String, String> {
+pub(crate) fn read_regular(path: &Path) -> Result<String, String> {
     let err = |e| format!("{}: {e}", path.display());
     let mut f = OpenOptions::new()
         .read(true)
@@ -80,7 +80,7 @@ fn read_regular(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-fn real_dir(path: &Path) -> Result<fs::Metadata, String> {
+pub(crate) fn real_dir(path: &Path) -> Result<fs::Metadata, String> {
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -133,7 +133,7 @@ fn init_root_in(scratch: &Path, name: &str, token: &str, check_socket: bool) -> 
     Ok(())
 }
 
-fn verify_owned_root(scratch: &Path, root: &Path, token: &str) -> Result<(), String> {
+pub(crate) fn verify_owned_root(scratch: &Path, root: &Path, token: &str) -> Result<(), String> {
     let name = root.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if !valid_token(token) || root.parent() != Some(scratch) || !valid_name(name) {
         return Err(format!("unowned secondary root: {}", root.display()));

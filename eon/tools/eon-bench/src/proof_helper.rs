@@ -30,7 +30,10 @@ usage: eon-bench proof-helper capture-wait OUT BASELINE [FOCUS_JSON REGION MIN [
        eon-bench proof-helper seat (Linux only; each -- VERB runs while the input is held)
          key CHORD... | pointer (X,Y|down|up|click|scroll)... | ime PREEDIT COMMIT [-- VERB...]...
          serve MIME FILE SENDS [-- VERB...]... | clip-read [--primary] OUT [SUBSTR]
-       eon-bench proof-helper (secondary-init|secondary-check|secondary-ready|secondary-stop|secondary-wait-exit|check-restart) [ARGS...]";
+       eon-bench proof-helper (secondary-init|secondary-check|secondary-ready|secondary-stop|secondary-wait-exit|check-restart) [ARGS...]
+       eon-bench proof-helper (fx-harness|registry-seed ROOT TOKEN|check-registry rc ROOT TOKEN|check-registry i2)";
+
+mod fixture;
 
 pub(crate) struct PrivateTemp(pub(crate) PathBuf);
 
@@ -63,14 +66,20 @@ pub fn run(args: &[String]) -> Result<i32> {
         [sub, window, pane, needle] if sub == "wait-pane" => wait_pane(window, pane, needle),
         #[cfg(target_os = "linux")]
         [sub, rest @ ..] if sub == "seat" => input::run(rest),
-        [sub, rest @ ..] if sub.starts_with("secondary-") || sub == "check-restart" => {
-            let code = crate::secondary::run(sub, rest)?;
+        [sub, rest @ ..] => {
+            let code = match &**sub {
+                "fx-harness" | "registry-seed" | "check-registry" => fixture::run(sub, rest)?,
+                s if s.starts_with("secondary-") || s == "check-restart" => {
+                    crate::secondary::run(sub, rest)?
+                }
+                _ => 2,
+            };
             if code == 2 {
                 eprintln!("{USAGE}");
             }
             Ok(code)
         }
-        _ => {
+        [] => {
             eprintln!("{USAGE}");
             Ok(2)
         }
