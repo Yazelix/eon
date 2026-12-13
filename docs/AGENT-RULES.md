@@ -95,12 +95,20 @@ One behavior gets one contract: an owner does not mirror a contract that it
 only composes. [`orbit/AGENTS.md`](../orbit/AGENTS.md) adds Orbit's own
 indexing rule under Contracts, crates, and test doubles.
 
+Recorded approval for contract changes (rule 1), Linux-only paths (rule 12),
+and any rule pointing here comes from Lucca or from eon-desk under his
+delegation, and only major changes go to Lucca himself: releases, public
+announcements, spending, a new implementation language, dropping or replacing a
+major dependency or direction, stopping live supervisors, or any change that is
+large, or irreversible or user-visible at a scale he would want to see first.
+Rules naming Lucca directly, such as lowering a tier rule, need Lucca himself.
+
 The user approves a feature bead's scope. A feature gets no contract-text
 approval round and no second-lab review of contract text; the second-lab
 reviewer on its code, Configurability, Happy Users and the installed dogfood
 observation still apply. A contract demoted to a feature is retired with a
 pointer:
-`Retired <date> by Lucca: demoted to a feature; behavior in <doc#anchor>;
+`Retired <date> by <approver>: demoted to a feature; behavior in <doc#anchor>;
 proof in <beads>`.
 
 In Eon, a consequential code shape (`AP-REFERENCE-001`) is a change that adds or
@@ -174,7 +182,7 @@ ones. Clippy's `allow_attributes_without_reason` checks the reasons.
   and findings. If fixes raise the tier, run the higher tier's full review. At
   landing, the lead re-runs `classify` against the landing `edge`; a different
   candidate tree or higher tier sends the slice back. Lowering any tier rule
-  requires Lucca's approval, as a contract change does.
+  requires Lucca's approval.
 - **Darwin.** The lead uses `classify`'s `darwin:` line to enforce the
   pre-landing, post-landing, and release-tag Darwin gates in
   [`REVIEW.md#required-evidence`](../REVIEW.md#required-evidence) (cross-Clippy
@@ -473,15 +481,16 @@ same job on macOS; a stub that returns "unsupported" or nothing is not one. A
 mechanism that is Linux by nature, such as Wayland, D-Bus or `/proc`, is
 covered when its owner already has the Darwin counterpart for the same
 capability (AppKit, `proc_pidinfo`) and the change uses that counterpart on
-macOS. Anything else stops for Lucca before landing, and the owning bead
-records his answer. Reviewers enforce this with `REVIEW.md`: a Linux-only
-path without its alternative or Lucca's recorded answer breaks this rule,
-which is a blocker, and the Darwin evidence routes there show that the
-alternative builds before landing and runs on the landed commit. A named
-macOS bead does not stand in for the alternative.
+macOS. Anything else stops for recorded approval ([Contract-Driven
+Method](#contract-driven-method)) before landing, and the owning bead records
+that approval. Reviewers enforce this with `REVIEW.md`: a Linux-only path
+without its alternative or that recorded approval breaks this rule, which is a
+blocker, and the Darwin evidence routes there show that the alternative builds
+before landing and runs on the landed commit. A named macOS bead does not stand
+in for the alternative.
 
 Code that landed before this rule is grandfathered: beads track its gaps,
-each to port it or to record Lucca's answer, and the rule binds new changes.
+each to port it or to record that approval, and the rule binds new changes.
 Adding to a grandfathered Linux-only path, such as a new subcommand of a
 Linux-only tool, counts as adding one; fixing it does not.
 
@@ -490,10 +499,10 @@ the Linux Nix-free archive, its installer, relinker and direct updater need no
 macOS twin.
 
 Each implementation bead records one portability disposition: `neutral`;
-`paired`, naming the Darwin counterpart; `Linux-only`, naming Lucca's
-approval; or `platform blocker`. A blocker names the assumption, affected
-contracts, replacement shape and removal cost, then stops for Lucca before
-landing.
+`paired`, naming the Darwin counterpart; `Linux-only`, naming the recorded
+approval ([Contract-Driven Method](#contract-driven-method)); or `platform
+blocker`. A blocker names the assumption, affected contracts, replacement shape
+and removal cost, then stops for that approval before landing.
 
 ## Website
 
