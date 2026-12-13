@@ -6601,7 +6601,11 @@ mod tests {
         renderer.panel_heading = crate::PanelHeading::Notch;
         let metrics = renderer.metrics();
         let peers = [Some(&left_scene)];
-        let mut render = |snapshot: &Snapshot, generation, zoom| {
+        let mut render = |model: &mut crate::WorkspaceModel,
+                          snapshot: &Snapshot,
+                          generation,
+                          zoom,
+                          outside: [SceneColor; 2]| {
             let showing = crate::active_popup(snapshot).is_some();
             let (scene, peers) = if showing {
                 (&popup_scene, &[][..])
@@ -6614,7 +6618,7 @@ mod tests {
             model.apply(Response::Snapshot(snapshot.clone()));
             model.record_pane_background(Some(b"/tmp/u1.sock"), Some(&popup_scene));
             ws.column_backgrounds
-                .replace(model.column_backgrounds(zoom));
+                .replace(model.column_backgrounds(zoom, Some(grey(0))));
             renderer.rebuild_if_needed(
                 Some(scene),
                 None,
@@ -6644,11 +6648,6 @@ mod tests {
                             .is_some_and(|r| r.width > 0.01 && r.height > 0.01)
                     }));
                 }
-                let outside = match ws.column_backgrounds.borrow().len() {
-                    0 => [palette::DARK.terminal_fallback; 2],
-                    1 => [right; 2],
-                    _ => [left, right],
-                };
                 let notch = ((title.row.left + title.start) / 2.0, title.top + 0.5);
                 for (point, expected) in [
                     ((0.5, 799.5), outside[0]),
@@ -6656,7 +6655,7 @@ mod tests {
                     ((600.5, 400.5), popup),
                     (notch, popup),
                 ] {
-                    assert_eq!(paint_at(&batch, point), Some(expected));
+                    assert_eq!(paint_at(&batch, point), Some(expected), "at {point:?}");
                 }
             }
             let ink = ws.sidebar_headings.first().map(|heading| {
@@ -6670,20 +6669,28 @@ mod tests {
             let fills: Vec<_> = cards.into_iter().map(|(_, color)| color).collect();
             (fills, ink)
         };
-        let before = render(&snapshot, 1, false);
+        let mut covered = snapshot.clone();
+        covered.tabs[0].selected_popup = Some("u1".into());
+        let mut cold = crate::WorkspaceModel::default();
+        render(&mut cold, &covered, 0, false, [grey(0); 2]);
+
+        let before = render(&mut model, &snapshot, 1, false, [left, right]);
         assert_eq!(before.0, [right, left, left]);
         assert!(before.1.is_some());
         snapshot.tabs[0].selected_popup = Some("u1".into());
-        let during = render(&snapshot, 2, false);
-        assert_eq!(render(&snapshot, 3, true).0, [popup, right]);
+        let during = render(&mut model, &snapshot, 2, false, [left, right]);
+        let zoomed = render(&mut model, &snapshot, 3, true, [right; 2]);
+        assert_eq!(zoomed.0, [popup, right]);
         assert_eq!(during, (vec![popup, left], before.1));
         snapshot.tabs[0].selected_popup = None;
-        assert_eq!(render(&snapshot, 4, false), before);
+        let uncovered = render(&mut model, &snapshot, 4, false, [left, right]);
+        assert_eq!(uncovered, before);
         // The selected pane's last frame continues to supply its color after loss.
         snapshot.tabs[0].selected_pane = Some("p1".into());
         snapshot.tabs[0].columns[0].panes[0].live = false;
         snapshot.tabs[0].selected_popup = Some("u1".into());
-        assert_eq!(render(&snapshot, 5, false), during);
+        let after_loss = render(&mut model, &snapshot, 5, false, [left, right]);
+        assert_eq!(after_loss, during);
 
         let mut other = snapshot.tabs[0].clone();
         other.id = "t2".into();
@@ -6694,10 +6701,14 @@ mod tests {
         snapshot.tabs.push(other);
         snapshot.active_tab = "t2".into();
         let fallback = palette::DARK.terminal_fallback;
-        assert_eq!(render(&snapshot, 6, false).0, [popup, fallback]);
+        let popup_only = render(&mut model, &snapshot, 6, false, [fallback; 2]);
+        assert_eq!(popup_only.0, [popup, fallback]);
         snapshot.active_tab = "t1".into();
         model.apply(Response::Snapshot(snapshot));
-        assert_eq!(model.column_backgrounds(false), [Some(left), Some(right)]);
+        assert_eq!(
+            model.column_backgrounds(false, None),
+            [Some(left), Some(right)]
+        );
     }
 
     #[test]
@@ -6713,7 +6724,7 @@ mod tests {
         };
         let popup = scene(grey(90));
         let mut generation = 0;
-        let mut render = |model: &mut crate::WorkspaceModel| {
+        let mut render = |model: &mut crate::WorkspaceModel, terminal_default| {
             let snapshot = model.snapshot().unwrap();
             let endpoint = crate::active_popup(snapshot).unwrap().endpoint.clone();
             let ws = WorkspaceScene::from_snapshot(snapshot, size, metrics, 0.0, 0.0, |_, text| {
@@ -6721,7 +6732,7 @@ mod tests {
             });
             model.record_pane_background(Some(&endpoint), Some(&popup));
             ws.column_backgrounds
-                .replace(model.column_backgrounds(false));
+                .replace(model.column_backgrounds(false, Some(terminal_default)));
             let popup = Some(&popup);
             generation += 1;
             renderer.rebuild_if_needed(
@@ -6748,15 +6759,33 @@ mod tests {
             (cards[0].1, cards.last().unwrap().1, ink)
         };
         let mut failures = Vec::new();
-        let mut check = |stage, model: &mut crate::WorkspaceModel, background| {
+        let mut check = |stage, model: &mut crate::WorkspaceModel, terminal_default, background| {
             let ink = card_text_ink(Backing::Surface(background), |p| p.primary_text);
             let expected = (grey(90), background, Color::rgb(ink.r, ink.g, ink.b));
-            let actual = render(model);
+            let actual = render(model, terminal_default);
             if actual != expected {
                 failures.push((stage, actual, expected));
             }
         };
+        for (stage, frame_stage, terminal_default) in [
+            ("fresh dark tab", "dark pane frame", grey(0)),
+            ("fresh light tab", "light pane frame", grey(240)),
+        ] {
+            let mut snapshot = popup_sidebar_snapshot();
+            snapshot.tabs[0].selected_popup = Some("u1".into());
+            let mut model = crate::WorkspaceModel::default();
+            model.apply(Response::Snapshot(snapshot.clone()));
+            check(stage, &mut model, terminal_default, terminal_default);
+
+            snapshot.tabs[0].selected_popup = None;
+            model.apply(Response::Snapshot(snapshot.clone()));
+            model.record_pane_background(Some(b"/tmp/p2.sock"), Some(&scene(grey(70))));
+            snapshot.tabs[0].selected_popup = Some("u1".into());
+            model.apply(Response::Snapshot(snapshot));
+            check(frame_stage, &mut model, terminal_default, grey(70));
+        }
         for level in [0, 32, 240] {
+            let terminal_default = grey(0);
             let mut snapshot = popup_sidebar_snapshot();
             let mut other = snapshot.tabs[0].clone();
             other.id = "t2".into();
@@ -6778,23 +6807,23 @@ mod tests {
             model.record_pane_background(Some(b"/tmp/p2.sock"), Some(&scene(grey(level))));
             snapshot.tabs[0].selected_popup = Some("u1".into());
             model.apply(Response::Snapshot(snapshot.clone()));
-            check("before close", &mut model, grey(level));
+            check("before close", &mut model, terminal_default, grey(level));
 
             let first = &mut snapshot.tabs[0];
             first.columns[0].panes.pop().unwrap();
             first.columns[0].expanded = "p1".into();
             first.selected_pane = Some("p1".into());
             model.apply(Response::Snapshot(snapshot.clone()));
-            check("after close", &mut model, grey(level));
+            check("after close", &mut model, terminal_default, grey(level));
 
             snapshot.active_tab = "t2".into();
             model.apply(Response::Snapshot(snapshot.clone()));
-            check("unseen tab", &mut model, palette::DARK.terminal_fallback);
+            check("unseen tab", &mut model, terminal_default, terminal_default);
             snapshot.active_tab = "t1".into();
             model.apply(Response::Snapshot(snapshot));
-            check("return to tab", &mut model, grey(level));
+            check("return to tab", &mut model, terminal_default, grey(level));
             model.record_pane_background(Some(b"/tmp/p1.sock"), Some(&scene(grey(70))));
-            check("replacement frame", &mut model, grey(70));
+            check("replacement frame", &mut model, terminal_default, grey(70));
         }
         assert!(failures.is_empty(), "{failures:#?}");
     }

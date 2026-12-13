@@ -733,11 +733,15 @@ impl WorkspaceModel {
     }
 
     /// Colors in active-tab column order, including while a popup covers the columns.
-    pub(crate) fn column_backgrounds(&self, covered_zoom: bool) -> Vec<Option<Color>> {
+    pub(crate) fn column_backgrounds(
+        &self,
+        covered_zoom: bool,
+        covered_sidebar_default: Option<Color>,
+    ) -> Vec<Option<Color>> {
         let Some(tab) = self.active_tab() else {
             return Vec::new();
         };
-        // Under a popup the leftmost column keeps its former color; render owns the fallback.
+        let covered_default = tab.selected_popup.as_ref().and(covered_sidebar_default);
         let leftmost = tab
             .selected_popup
             .as_ref()
@@ -751,6 +755,7 @@ impl WorkspaceModel {
             .map(|(index, column)| {
                 self.pane_background(column)
                     .or(leftmost.filter(|_| index == 0))
+                    .or(covered_default)
             })
             .collect()
     }

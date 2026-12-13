@@ -6952,10 +6952,16 @@ impl Application {
     fn draw_view(&mut self, unshifted: bool, #[cfg(test)] scene_started: Option<u64>) -> DrawView {
         let workspace = self.workspace_scene();
         if let Some(workspace) = &workspace {
-            workspace.column_backgrounds.replace(
-                self.workspace_model
-                    .column_backgrounds(workspace.popup_label().is_some() && self.zoomed()),
-            );
+            // shortcut: only the stock default, use the resolved RGB when terminal themes ship.
+            let sidebar_default = workspace
+                .sidebar()
+                .map(|_| orbit_protocol::Rgb::BLACK.into());
+            workspace
+                .column_backgrounds
+                .replace(self.workspace_model.column_backgrounds(
+                    workspace.popup_label().is_some() && self.zoomed(),
+                    sidebar_default,
+                ));
         }
         let dialog = self.prepare_dialog();
         #[cfg(test)]

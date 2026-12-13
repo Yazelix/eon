@@ -540,8 +540,9 @@ names the old key and its replacement.
 - Venus pane labels adapt to light and dark terminal backgrounds set with
   OSC 11 (`eon-4vtmu`).
 - The Agents sidebar keeps the tab's terminal background when its leftmost
-  pane closes behind a popup. An unseen tab uses the default dark terminal
-  fallback until its pane supplies a background (`eon-r9vnp`).
+  pane closes behind a popup (`eon-r9vnp`).
+- The Agents sidebar uses the default terminal background while a popup covers
+  a tab that Venus has not yet drawn (`eon-wbp1r`).
 - Venus stops sending typing, input-method commits and keyboard paste to
   Orbit after GPU device loss. To keep an Eon workspace's terminals running,
   turn off input lock if active, then detach with Alt+Shift+D
