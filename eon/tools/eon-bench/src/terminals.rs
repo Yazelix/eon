@@ -36,6 +36,8 @@ const USAGE: &str =
     "usage: eon-bench terminals --eon PATH --source-tree HASH --out NEW_DIR [OPTIONS]";
 const COLS: u64 = 80;
 const ROWS: u64 = 24;
+/// Settled admissions a sample may spend before a grid that keeps changing fails it.
+const ADMISSIONS: u32 = 5;
 const MARKER: &str = "EON BENCH COMPLETE";
 
 pub struct Options {
@@ -905,6 +907,7 @@ struct Startup {
     last_check: Option<Duration>,
     settled: Option<Duration>,
     pending_go: Option<(u64, i64, i64)>,
+    admissions: u32,
 }
 fn startup_step(
     state: &mut Startup,
@@ -923,7 +926,10 @@ fn startup_step(
         if dir.join("go").exists() {
             return Ok(ControlFlow::Continue(ms(10)));
         }
-        *state = Startup::default();
+        (state.last_check, state.settled, state.pending_go) = (None, None, None);
+    }
+    if state.admissions == ADMISSIONS {
+        return Err(format!("terminal grid changed in {ADMISSIONS} admissions").into());
     }
     if matches!(state.last_check, Some(t) if now.saturating_sub(t) <= ms(150)) {
         return Ok(ControlFlow::Continue(ms(20)));
@@ -935,13 +941,14 @@ fn startup_step(
     let ready = ready && dir.join("ready").exists() && actual == Some(target);
     if let Some(win) = native.filter(|_| ready) {
         if now.saturating_sub(*state.settled.get_or_insert(now)) >= Duration::from_secs(1) {
+            state.admissions += 1;
             wait_load()?;
             if read() == Some(target) {
                 on_go();
                 child::publish(&dir.join("go"), "")?;
                 state.pending_go = Some(win);
             } else {
-                *state = Startup::default();
+                (state.last_check, state.settled, state.pending_go) = (None, None, None);
             }
             return Ok(ControlFlow::Continue(ms(10)));
         }
@@ -1479,7 +1486,7 @@ fn sample_run(
     #[cfg(not(target_os = "linux"))]
     let work_instructions: Option<u64> = None;
     if fs::read_to_string(dir.join("done")).map_err(error)?.trim() != "0" {
-        return Err("workload failed; see terminal.log/eon.log".into());
+        return Err(workload_failure(dir).into());
     }
     let report = read(&dir.join("report.json"))?;
     let (mut seconds, mut bytes) = measurement(&report)?;
@@ -1629,6 +1636,15 @@ fn sample_run(
         stop.stop()?;
     }
     Ok((seconds, bytes, detail))
+}
+
+fn workload_failure(dir: &Path) -> String {
+    match fs::read_to_string(dir.join("grid.after")) {
+        Ok(after) if grid(&after).ok() != Some((ROWS as i64, COLS as i64)) => {
+            format!("grid changed during the workload: {}", after.trim())
+        }
+        _ => "workload failed; see terminal.log/eon.log".into(),
+    }
 }
 
 fn measurement(report: &Value) -> Result<(f64, u64)> {
@@ -2096,6 +2112,57 @@ mod tests {
         fs::remove_file(&go).unwrap();
         let err = child::wait_for_go(&dir, g, Some(&report), || Some(g), || Err("e".into()));
         assert_eq!(err, Err("e".into()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn startup_withdrawn_go_every_admission_fails_before_the_deadline() {
+        let dir = tempdir();
+        child::publish(&dir.join("ready"), "1").unwrap();
+        child::publish(&dir.join("grid"), "Some((24, 80))").unwrap();
+        let (mut state, mut now) = (Startup::default(), Duration::ZERO);
+        let (mut loads, mut on_go, mut last) = (0, 0, Duration::ZERO);
+        let window = r#"{"id":5,"app_id":"eon","rect":{"width":856,"height":565}}"#;
+        let reason = loop {
+            assert!(
+                now < Duration::from_secs(180),
+                "no failure before the default deadline"
+            );
+            let wait = || {
+                loads += 1;
+                Ok(0.0)
+            };
+            let sway = |_: &[&str]| Value::parse(window);
+            match startup_step(&mut state, &dir, now, true, sway, wait, || on_go += 1) {
+                Ok(ControlFlow::Continue(delay)) => now += delay,
+                Ok(ControlFlow::Break(_)) => panic!("admitted without the child's grid.go"),
+                Err(SampleFailure::Subject(reason)) => break reason,
+                Err(SampleFailure::Environment(_)) => panic!("not a subject failure"),
+            }
+            // The child sees a resize at every go and withdraws it, the last time for good.
+            if fs::remove_file(dir.join("go")).is_ok() && on_go == ADMISSIONS {
+                child::publish(&dir.join("grid"), "Some((22, 81))").unwrap();
+                last = now;
+            }
+        };
+        let bound = (loads, on_go, now - last < Duration::from_secs(1));
+        assert_eq!(bound, (ADMISSIONS, ADMISSIONS, true), "{reason}");
+        assert!(reason.contains("grid") && !dir.join("go").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_failed_workload_names_a_grid_change_after_the_payload() {
+        let dir = tempdir();
+        assert!(workload_failure(&dir).starts_with("workload failed"));
+        for (after, changed) in [
+            ("Some((24, 80))\n", false),
+            ("Some((22, 81))\n", true),
+            ("None", true),
+        ] {
+            child::publish(&dir.join("grid.after"), after).unwrap();
+            let reason = workload_failure(&dir);
+            let named = (reason.contains("grid"), reason.ends_with(after.trim()));
+            assert_eq!(named, (changed, changed), "{after:?}: {reason}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

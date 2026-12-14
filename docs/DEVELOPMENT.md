@@ -1350,9 +1350,11 @@ Linux Tern build (closed beta) and no cheap existing pinned Termua package.
 Their recorded check date is data; refresh availability before a future
 comparison. Zed is out of scope for this comparison.
 
-Each fresh subject reports an 80×24 grid from its PTY; native window and
-actual grid settle for one second before go, then it checks at go and after
-the workload. Private Sway floating-window calibration
+Each fresh subject reports an 80×24 grid from its PTY. Native window and
+actual grid settle for one second before go. The child checks the grid at go,
+where a resize withdraws the go and the rig settles again, failing the subject
+after five admissions. It checks again after the workload, where a change
+fails the sample as a grid change. Private Sway floating-window calibration
 accounts for differing chrome and cell metrics. All subjects select the same
 pinned DejaVu Sans Mono regular font at 16 logical pixels (12 points at
 96 DPI), with the same Nix-pinned fallback font directories. Build the
