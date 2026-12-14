@@ -2208,6 +2208,23 @@ arguments. A consumer that closes stdout early leaves the checks' exit status in
 - **Graphics fail outside native Wayland or on unproved hardware:** that
   environment is outside the supported boundary.
 
+**Plain SSH and terminfo:** Eon sets `TERM=eon` in its terminals and ships the
+`eon` terminfo entry locally. Over plain `ssh`, a remote host without that entry
+can break full-screen and pager programs such as `less`, `vim` and `tmux`. For a
+single connection, override `TERM` on the command line:
+
+```sh
+TERM=xterm-256color ssh HOST
+```
+
+With OpenSSH 8.7 or later, make the override persistent for a host in
+`~/.ssh/config`:
+
+```text
+Host HOST
+  SetEnv TERM=xterm-256color
+```
+
 Report reproducible failures in [GitHub Issues](https://github.com/Yazelix/eon/issues/new?template=bug_report.yml).
 Run `eon report` from the window that failed, read it, then paste it. It prints
 the bug form's fields as Markdown: `eon versions`, the window from

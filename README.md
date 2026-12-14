@@ -131,6 +131,12 @@ macOS desktop notifications remain open.
 has the full list of Mac gaps. Intel Macs are out of scope. Mac reports are
 welcome: [open an issue](https://github.com/Yazelix/eon/issues/new).
 
+**Plain SSH:** Eon sets `TERM=eon` inside its terminals. A remote host without
+the `eon` terminfo entry can break programs such as `less`, `vim` and `tmux`
+over plain `ssh`. Run `TERM=xterm-256color ssh HOST`, or add
+`SetEnv TERM=xterm-256color` in `~/.ssh/config` as shown in
+[Troubleshooting and reporting](docs/USAGE.md#troubleshooting-and-reporting).
+
 [Report a problem](https://github.com/Yazelix/eon/issues/new?template=bug_report.yml).
 For vulnerabilities, use [private security reporting](SECURITY.md).
 
