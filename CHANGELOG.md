@@ -12,6 +12,8 @@ names the old key and its replacement.
 
 - Screen readers hear a visible unfocused terminal's updated title when only
   its title changes on an otherwise unchanged frame (`eon-erm5a`).
+- `eon-orbit serve` names the expected `libexec/eon-orbit/eon-orbit-worker`
+  path when a relocated host cannot find either worker (`eon-dknre`).
 - `eon window stop ID --generation GEN [--json]` stops only that exact lifetime
   and leaves newly started siblings in an independent window running. Venus's
   Window menu peer Quit and `eon quit`'s outside-Eon multi-window listing for

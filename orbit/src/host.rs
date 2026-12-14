@@ -206,7 +206,11 @@ impl Bend {
         // Bend also reads runtime options from BENDRTS, so one in Orbit's
         // environment could change the worker's threads or end it.
         command.args(args).env_remove("BENDRTS");
-        let worker = platform::spawn_worker(command, &fact_reader, &decision_writer)?;
+        let worker =
+            platform::spawn_worker(command, &fact_reader, &decision_writer).map_err(|e| {
+                let message = format!("spawn {}: {e}", worker.display());
+                io::Error::new(e.kind(), message)
+            })?;
         Ok(Self {
             worker,
             facts,

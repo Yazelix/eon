@@ -71,7 +71,10 @@ signal, the code `Exited` carries; it prints nothing on success. A bad command
 line or a command that cannot start fails with status 1 and a message
 prefixed `orbit: `. The real-PTY command-line and lifecycle
 checks cover the palette in frames, the child's arguments, exit codes, and
-both failures. Only SOCKET and launch flags precede the command separator;
+both failures. When neither the packaged nor build-time worker is available,
+Orbit names the expected sibling worker path in the startup error, as
+`missing_worker_names_package_path` checks.
+Only SOCKET and launch flags precede the command separator;
 any other argument there, including a command without `--`, is a bad command
 line (`serve_takes_the_command_line_arguments`). A lone token before `--` that
 is not a launch flag is SOCKET, so `eon-orbit serve sh` listens on `./sh`
