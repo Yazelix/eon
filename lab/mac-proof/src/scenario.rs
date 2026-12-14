@@ -3002,9 +3002,11 @@ fn window_lifecycle_body(
     until(end, || {
         Ok(p.lifecycle_window(0, log, end)?.is_none().then_some(()))
     })?;
-    let app = reopen_bundle(&p.root, Path::new(&venus), &sock, std::process::id());
-    let app = app.map_err(failed)?.display().to_string();
-    let open = |log: &mut Log| succeed(log, Command::new("open").arg(&app), end, false).map(drop);
+    let app = reopen_bundle(&p.root, Path::new(&venus), std::process::id()).map_err(failed)?;
+    let open = |log: &mut Log| {
+        let mut cmd = reopen_launch(&app, Path::new(&venus), &sock);
+        succeed(log, &mut cmd, end, false).map(drop)
+    };
     open(log)?;
     let v = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
     let before5 = p.terminals(log, end)?;
@@ -3242,25 +3244,51 @@ fn minimize(pid: u32, log: &mut Log, end: Instant) -> Result<bool, Failure> {
     Ok(!denied)
 }
 
-/// `dir/RuneReopen.app`, a bundle whose executable runs `venus` on `workspace`, so LaunchServices
-/// opens that Venus and sends it `open`'s reopen.
-fn reopen_bundle(dir: &Path, venus: &Path, workspace: &Path, id: u32) -> io::Result<PathBuf> {
+/// `dir/RuneReopen.app`, bundling `venus`'s native executable so LaunchServices opens it
+/// without relying on a script executable and delivers `open`'s reopen to it.
+fn reopen_bundle(dir: &Path, venus: &Path, id: u32) -> io::Result<PathBuf> {
+    let wrapped = fs::canonicalize(venus)?.with_file_name(".eon-venus-wrapped");
+    if !wrapped.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("missing native Venus binary: {}", wrapped.display()),
+        ));
+    }
     let app = dir.join("RuneReopen.app");
     let exe = app.join("Contents/MacOS/eon-venus");
     fs::create_dir_all(app.join("Contents/MacOS"))?;
-    let q = |p: &Path| quote(&p.display().to_string());
-    let (v, w) = (q(venus), q(workspace));
-    let sh = format!("#!/bin/sh\nexec {v} --workspace {w} \"$@\"\n");
-    fs::write(&exe, sh)?;
+    fs::copy(&wrapped, &exe)?;
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
     let plist = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n\
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\"><dict>\n\
          <key>CFBundleExecutable</key><string>eon-venus</string>\n\
          <key>CFBundleIdentifier</key><string>org.yazelix.eon.test.reopen.{id}</string>\n\
-         <key>CFBundlePackageType</key><string>APPL</string>\n</dict></plist>\n"
+         <key>CFBundleName</key><string>RuneReopen</string>\n\
+         <key>CFBundlePackageType</key><string>APPL</string>\n\
+         <key>CFBundleShortVersionString</key><string>1.0</string>\n\
+         <key>CFBundleVersion</key><string>1</string>\n\
+         <key>LSMinimumSystemVersion</key><string>14.0</string>\n\
+         <key>NSHighResolutionCapable</key><true/>\n\
+         </dict></plist>\n"
     );
     fs::write(app.join("Contents/Info.plist"), plist)?;
     Ok(app)
+}
+
+/// Launch/reopen command for `RuneReopen.app`, preserving `venus`'s font exports and private
+/// workspace socket without `-n` so LaunchServices reopens the running presenter.
+fn reopen_launch(bundle: &Path, venus: &Path, workspace: &Path) -> Command {
+    let mut c = open_app(bundle);
+    for var in ["EON_VENUS_FONT_DIRS", "EON_VENUS_UI_FONT_DIR"] {
+        if let Some(val) = crate::run::wrapper_export(venus, var) {
+            c.arg("--env").arg(format!("{var}={val}"));
+        }
+    }
+    c.args(["--args", "--workspace"]).arg(workspace);
+    c
 }
 
 fn window_lifecycle(scenario: &mut Scenario, log: &mut Log, end: Instant) -> Outcome {
@@ -4493,28 +4521,59 @@ mod tests {
 
     #[test]
     fn a_reopen_bundle_runs_the_exact_venus_on_the_window_s_socket() {
-        let root = std::env::temp_dir().join(format!("mac-proof-reopen-{}", std::process::id()));
-        let odd = root.join("eon test's");
+        let tmp = private_dir();
+        let odd = tmp.0.join("eon test's");
         fs::create_dir_all(&odd).unwrap();
         let (venus, sock) = (odd.join("eon-venus"), odd.join("eon.sock"));
-        fs::write(&venus, "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\"\n").unwrap();
+        let wrapped = odd.join(".eon-venus-wrapped");
+        fs::write(
+            &venus,
+            "#!/bin/sh\nexport EON_VENUS_FONT_DIRS='/f/a:/f/b'\nexport EON_VENUS_UI_FONT_DIR='/f/ui'\n",
+        )
+        .unwrap();
         fs::set_permissions(&venus, fs::Permissions::from_mode(0o755)).unwrap();
-        let app = reopen_bundle(&root, &venus, &sock, 42).unwrap();
+        let missing_dir = tmp.0.join("missing");
+        assert!(reopen_bundle(&missing_dir, &venus, 42).is_err());
+        assert!(!missing_dir.join("RuneReopen.app").exists());
+
+        let native = b"\xcf\xfa\xed\xfe-native-venus";
+        fs::write(&wrapped, native).unwrap();
+        fs::set_permissions(&wrapped, fs::Permissions::from_mode(0o555)).unwrap();
+        let app = reopen_bundle(&tmp.0, &venus, 42).unwrap();
         let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
         for key in [
             "<key>CFBundleExecutable</key><string>eon-venus</string>",
             "<key>CFBundleIdentifier</key><string>org.yazelix.eon.test.reopen.42</string>",
             "<key>CFBundlePackageType</key><string>APPL</string>",
+            "<key>LSMinimumSystemVersion</key><string>14.0</string>",
         ] {
             assert!(plist.contains(key), "{key} in {plist}");
         }
         let exe = app.join("Contents/MacOS/eon-venus");
-        assert_ne!(fs::metadata(&exe).unwrap().permissions().mode() & 0o100, 0);
-        let out = Command::new(&exe).arg("--x").output().unwrap();
-        let (venus, sock) = (venus.display(), sock.display());
-        let want = format!("{venus}\n--workspace\n{sock}\n--x\n");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), want);
-        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), native);
+        assert_eq!(
+            fs::metadata(&exe).unwrap().permissions().mode() & 0o300,
+            0o300
+        );
+
+        let cmd = reopen_launch(&app, &venus, &sock);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(cmd.get_program(), "/usr/bin/open");
+        assert!(!args.iter().any(|a| a == "-n"));
+        assert_eq!(
+            args,
+            [
+                "-a",
+                &app.to_string_lossy(),
+                "--env",
+                "EON_VENUS_FONT_DIRS=/f/a:/f/b",
+                "--env",
+                "EON_VENUS_UI_FONT_DIR=/f/ui",
+                "--args",
+                "--workspace",
+                &sock.to_string_lossy(),
+            ]
+        );
     }
 
     #[test]
