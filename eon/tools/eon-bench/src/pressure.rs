@@ -950,7 +950,8 @@ pub fn spawn(
         .args(&worker[1..])
         .args([kind, &deadline_ns.to_string(), &amount.to_string()])
         .arg(directory)
-        .arg(report);
+        .arg(report)
+        .env_remove("EON_BENCH_PRESSURE_READY");
     die_with_parent(&mut command).spawn().map_err(failure)
 }
 
@@ -1120,7 +1121,17 @@ pub fn worker(arguments: &[String]) -> Result {
             .map_err(|error| format!("SIGTERM handler: {error}"))?
             .forever();
     }
-    let running = || crate::sys::signal::received().is_none() && monotonic_ns() < deadline;
+    let report_ready = std::env::var("EON_BENCH_PRESSURE_READY").is_ok_and(|value| value == "1");
+    let ready = std::sync::Once::new();
+    let running = |worked| {
+        if report_ready && worked {
+            ready.call_once(|| {
+                let mut stdout = std::io::stdout().lock();
+                let _ = stdout.write_all(b"R").and_then(|()| stdout.flush());
+            });
+        }
+        crate::sys::signal::received().is_none() && monotonic_ns() < deadline
+    };
     let (work, unit) = match kind.as_str() {
         "cpu" => (cpu(amount, &running), "spin batches"),
         "sequential" => (sequential(directory, amount, &running)?, "bytes written"),
@@ -1141,14 +1152,14 @@ pub fn worker(arguments: &[String]) -> Result {
     fs::write(report, value.to_pretty()).map_err(failure)
 }
 
-fn cpu(threads: u64, running: &(impl Fn() -> bool + Sync)) -> u64 {
+fn cpu(threads: u64, running: &(impl Fn(bool) -> bool + Sync)) -> u64 {
     thread::scope(|scope| {
         let spinners: Vec<_> = (0..threads)
             .map(|_| {
                 scope.spawn(|| {
                     let mut batches = 0u64;
                     let mut x = 1u64;
-                    while running() {
+                    while running(batches > 0) {
                         for _ in 0..100_000 {
                             x = std::hint::black_box(x.wrapping_mul(6_364_136_223_846_793_005) + 1);
                         }
@@ -1190,11 +1201,11 @@ fn sequential_file(directory: &Path) -> Result<File> {
 /// kernel's writeback to drain them. The file has no name before writes, so
 /// its blocks return when this process dies, however it dies. Linux uses
 /// O_TMPFILE; macOS can leave one empty file if killed between create and unlink.
-fn sequential(directory: &Path, cap: u64, running: &impl Fn() -> bool) -> Result<u64> {
+fn sequential(directory: &Path, cap: u64, running: &impl Fn(bool) -> bool) -> Result<u64> {
     let chunk: Vec<u8> = (0..MIB).map(|i| (i % 251) as u8).collect();
     let mut file = sequential_file(directory)?;
     let (mut written, mut offset) = (0u64, 0u64);
-    while running() {
+    while running(written > 0) {
         if offset + MIB > cap {
             file.set_len(0).map_err(failure)?;
             file.seek(SeekFrom::Start(0)).map_err(failure)?;
@@ -1209,7 +1220,7 @@ fn sequential(directory: &Path, cap: u64, running: &impl Fn() -> bool) -> Result
 
 /// Journal pressure: create, write, fsync, rename, fsync the directory, unlink.
 /// A worker killed mid-loop can leave one 4 KiB file in its window's directory.
-fn metadata(directory: &Path, size: u64, running: &impl Fn() -> bool) -> Result<u64> {
+fn metadata(directory: &Path, size: u64, running: &impl Fn(bool) -> bool) -> Result<u64> {
     let block = vec![0x5a; size as usize];
     let parent = File::open(directory).map_err(failure)?;
     let (temporary, done) = (
@@ -1218,7 +1229,7 @@ fn metadata(directory: &Path, size: u64, running: &impl Fn() -> bool) -> Result<
     );
     let mut operations = 0;
     let result = (|| {
-        while running() {
+        while running(operations > 0) {
             let mut file = File::create(&temporary).map_err(failure)?;
             file.write_all(&block).map_err(failure)?;
             file.sync_all().map_err(failure)?;
@@ -1235,12 +1246,12 @@ fn metadata(directory: &Path, size: u64, running: &impl Fn() -> bool) -> Result<
 }
 
 /// Keeps `mib` of anonymous pages resident by rewriting one byte per page.
-fn memory(mib: u64, running: &impl Fn() -> bool) -> u64 {
+fn memory(mib: u64, running: &impl Fn(bool) -> bool) -> u64 {
     let mut pages = vec![0u8; (mib * MIB) as usize];
     let mut touched = 0;
     'outer: loop {
         for chunk in pages.chunks_mut(4096 * 256) {
-            if !running() {
+            if !running(touched > 0) {
                 break 'outer;
             }
             for page in chunk.chunks_mut(4096) {
@@ -1756,18 +1767,18 @@ mod tests {
             std::env::temp_dir().join(format!("eon-bench-workers-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let until = monotonic_ns() + 200_000_000;
-        let running = || monotonic_ns() < until;
+        let running = |_| monotonic_ns() < until;
         let started = Instant::now();
         assert!(cpu(1, &running) > 0);
         assert!(started.elapsed() < Duration::from_secs(2));
         let until = monotonic_ns() + 200_000_000;
-        let running = || monotonic_ns() < until;
+        let running = |_| monotonic_ns() < until;
         assert!(sequential(&directory, 2 * MIB, &running).unwrap() >= MIB);
         let until = monotonic_ns() + 200_000_000;
-        let running = || monotonic_ns() < until;
+        let running = |_| monotonic_ns() < until;
         assert!(metadata(&directory, 4096, &running).unwrap() > 0);
         let until = monotonic_ns() + 100_000_000;
-        let running = || monotonic_ns() < until;
+        let running = |_| monotonic_ns() < until;
         assert!(memory(1, &running) >= 256);
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
         fs::remove_dir(&directory).unwrap();

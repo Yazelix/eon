@@ -1,21 +1,40 @@
 //! The pressure worker as the bench runs it: a separate process that stops on
 //! SIGTERM well before its deadline, reports its work and leaves no files.
 
+#[cfg(target_os = "linux")]
+use std::io::{BufRead, BufReader};
 use std::{
-    process::Command,
+    io::{self, Read},
+    process::{ChildStdout, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-#[cfg(target_os = "linux")]
-use std::{
-    io::{BufRead, BufReader},
-    process::Stdio,
-};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 fn monotonic_ns() -> u64 {
     let time = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+}
+
+fn read_ready(mut stdout: ChildStdout) -> io::Result<u8> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        let timeout = Timespec::try_from(left).expect("ten seconds fits a timespec");
+        let mut pipe = [PollFd::new(&stdout, PollFlags::IN)];
+        match poll(&mut pipe, Some(&timeout)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => {}
+            Ok(_) if pipe[0].revents().intersects(PollFlags::IN | PollFlags::HUP) => break,
+            Ok(_) => return Err(io::Error::other("pressure readiness pipe failed")),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let mut byte = [0];
+    stdout.read_exact(&mut byte)?;
+    Ok(byte[0])
 }
 
 /// The bench closes every window with SIGTERM and a 2 s grace; a worker that
@@ -36,9 +55,16 @@ fn workers_stop_on_sigterm_and_report_their_work() {
             .args(["pressure-worker", kind, &deadline.to_string(), amount])
             .arg(&out)
             .arg(&report)
+            .env("EON_BENCH_PRESSURE_READY", "1")
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        thread::sleep(Duration::from_millis(300));
+        let ready = read_ready(worker.stdout.take().unwrap());
+        if !matches!(ready, Ok(b'R')) {
+            let _ = worker.kill();
+            let status = worker.wait();
+            panic!("{kind} worker readiness: {ready:?}; exit: {status:?}");
+        }
         // The child is not yet reaped, so its PID is still ours.
         rustix::process::kill_process(
             rustix::process::Pid::from_child(&worker),
@@ -52,6 +78,7 @@ fn workers_stop_on_sigterm_and_report_their_work() {
             }
             if stopping.elapsed() > Duration::from_secs(2) {
                 let _ = worker.kill();
+                worker.wait().unwrap();
                 panic!("{kind} worker ignored SIGTERM");
             }
             thread::sleep(Duration::from_millis(10));

@@ -129,7 +129,7 @@ impl Observation {
                 let control = Arc::clone(&control);
                 move || {
                     while !control.cancelled.load(Ordering::Acquire) {
-                        let _ = observe(&endpoint, &control, &metadata);
+                        let _ = observe_within(&endpoint, &control, &metadata, NEGOTIATION);
                         control
                             .stream
                             .lock()
@@ -185,7 +185,12 @@ impl Drop for Observation {
     }
 }
 
-fn observe(endpoint: &Path, control: &Control, metadata: &Mutex<Metadata>) -> io::Result<()> {
+fn observe_within(
+    endpoint: &Path,
+    control: &Control,
+    metadata: &Mutex<Metadata>,
+    negotiation: Duration,
+) -> io::Result<()> {
     #[cfg(test)]
     if crate::update::fault("observer-cloexec")
         && endpoint
@@ -195,7 +200,7 @@ fn observe(endpoint: &Path, control: &Control, metadata: &Mutex<Metadata>) -> io
         pause_before_cloexec()?;
     }
     let mut stream = super::sessions::connect_unix_stream(endpoint)?;
-    let deadline = std::time::Instant::now() + NEGOTIATION;
+    let deadline = std::time::Instant::now() + negotiation;
     {
         let mut active = control
             .stream
@@ -498,34 +503,57 @@ mod tests {
 
     #[test]
     fn observer_negotiation_obeys_one_total_deadline() {
+        use crate::control::read_exact_before;
         use io::ErrorKind::{TimedOut, UnexpectedEof, WouldBlock};
+        use std::{sync::mpsc::sync_channel, time::Instant};
+
         let root = crate::test_support::TempDir::new();
         let endpoint = root.join("slow.sock");
         let listener = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
         let observing = session::encode_server_message(&ServerMessage::ObservingMetadata).unwrap();
+        let (ready, serving) = sync_channel(0);
+        let startup = Duration::from_secs(5);
+        let read = |stream: &mut UnixStream, bytes: &mut [u8], wait| {
+            read_exact_before(stream, bytes, Instant::now() + wait, Instant::now)
+        };
         let server = thread::spawn(move || {
+            // Each delay fits in the first client's budget. Together they exceed it.
+            let delay = Duration::from_millis(1250);
+            ready.send(()).unwrap();
             let (mut s, _) = listener.accept().unwrap();
-            let _ = s.read_exact(&mut [0; session::HEADER_BYTES]);
-            thread::sleep(Duration::from_millis(150));
-            if s.write_all(&observing).is_ok() {
-                thread::sleep(Duration::from_millis(170));
-                let _ = s.write_all(&meta_frame(1, "s", "/tmp"));
+            read(&mut s, &mut [0; session::HEADER_BYTES], startup).unwrap();
+            assert_eq!(read(&mut s, &mut [0], delay).unwrap_err().kind(), TimedOut);
+            s.write_all(&observing).unwrap();
+            match read(&mut s, &mut [0], delay).unwrap_err().kind() {
+                UnexpectedEof => {}
+                TimedOut => {
+                    let _ = s.write_all(&meta_frame(1, "s", "/tmp"));
+                }
+                kind => panic!("unexpected first observer read error: {kind:?}"),
             }
             drop(s);
+
+            ready.send(()).unwrap();
             let (mut s, _) = listener.accept().unwrap();
-            s.read_exact(&mut [0; session::HEADER_BYTES]).unwrap();
+            read(&mut s, &mut [0; session::HEADER_BYTES], startup).unwrap();
             s.write_all(&observing).unwrap();
             s.write_all(&meta_frame(1, "one", "/tmp")).unwrap();
-            thread::sleep(Duration::from_millis(320));
+            let peer = read(&mut s, &mut [0], 2 * NEGOTIATION);
+            assert_eq!(peer.unwrap_err().kind(), TimedOut);
             s.write_all(&meta_frame(2, "two", "/var")).unwrap();
         });
         let metadata = Mutex::new(Metadata::Connecting);
-        let err = observe(&endpoint, &Control::default(), &metadata).unwrap_err();
+        serving.recv_timeout(startup).unwrap();
+        let budget = Duration::from_secs(2);
+        let err = observe_within(&endpoint, &Control::default(), &metadata, budget).unwrap_err();
         assert!(matches!(err.kind(), TimedOut | WouldBlock), "{err:?}");
         assert_eq!(*metadata.lock().unwrap(), Metadata::Connecting);
-        let eof = observe(&endpoint, &Control::default(), &metadata).unwrap_err();
-        server.join().unwrap();
+
+        serving.recv_timeout(startup).unwrap();
+        let eof =
+            observe_within(&endpoint, &Control::default(), &metadata, NEGOTIATION).unwrap_err();
         assert_eq!(eof.kind(), UnexpectedEof, "{eof:?}");
+        server.join().unwrap();
         assert_eq!(*metadata.lock().unwrap(), available("two", "/var"));
     }
 
