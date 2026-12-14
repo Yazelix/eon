@@ -9,7 +9,7 @@ struct Stamp {
     unpublished: u64,
     dialog: bool,
     heading_fallback: bool,
-    terminal: bool,
+    terminal: Option<String>,
     links: Option<u64>,
     /// The committed scrollback distance, and the bits of the pill Venus paints for it.
     scrollback: Option<String>,
@@ -71,7 +71,10 @@ impl Bridge {
                         && app
                             .focused_heading()
                             .is_some_and(|target| !host.heading_attested(&target)),
-                    terminal: receipt.revision.is_some() && painted.dialog.is_none(),
+                    terminal: (receipt.revision.is_some() && painted.dialog.is_none())
+                        .then(|| app.terminal.model.current_scene())
+                        .flatten()
+                        .map(|scene| scene.title.clone()),
                     links: app.link_scene(receipt).map(|scene| scene.revision),
                     scrollback,
                     pill: pill.map(|pill| pill.edges().map(f32::to_bits)),
@@ -134,7 +137,7 @@ pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Ve
             bridge.status.clone_from(&painted.status);
             let terminal = layout
                 .selected()
-                .filter(|_| stamp.terminal)
+                .filter(|_| stamp.terminal.is_some())
                 .and_then(|slot| {
                     Some((
                         app.terminal.model.current_scene()?,

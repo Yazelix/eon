@@ -2,7 +2,7 @@ use super::*;
 use crate::application::tests::script;
 use crate::application::tests::{
     OrbitPeer, PEER_TIMEOUT, assert_reattach_hides_scene, busy_window_snapshot, noop_renderer,
-    show_test_popup,
+    show_test_popup, text_frame,
 };
 use crate::rune_candidate::fixture_messages;
 use crate::rune_candidate::offscreen_frame;
@@ -5404,6 +5404,46 @@ fn scrollback_is_accessible_on_the_rune_path() {
         assert!(returns(&rig).is_empty());
         assert!(!rig.rt.accessibility_action(&key, Click, None));
     }
+}
+
+#[test]
+fn unfocused_terminal_title_change_updates_accesskit_node_name() {
+    use accesskit::Role;
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    let _link = activate_a11y(&mut rig.rt);
+    let app = &mut rig.rt.state.app;
+    let snap = heading_snapshot(2, 1, false, false);
+    app.handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snap)));
+    app.bar_items.clear();
+    app.terminal.transport = None;
+    app.column_views[0].transport = None;
+    app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
+    rig.settle();
+    let win = rig.rt.state.app.window.as_ref().unwrap();
+    let g = surface_size(win.grid_screen().unwrap(), win.renderer.metrics()).unwrap();
+    let slots = win.native.layout.borrow().slots.clone();
+    assert!(slots.len() == 2 && slots.iter().all(|s| s.clip.is_some()));
+    let step = |rig: &mut HeadingRig, rev, title, text, want: (bool, u64)| {
+        let mut f = text_frame(title, text, (g.cols, g.rows));
+        f.revision = rev;
+        let msg = TransportEvent::Server(ServerMessage::Frame(Box::new(f)));
+        rig.rt.state.app.handle_transport(msg);
+        rig.poll();
+        let (rebuilt, commits) = (rig.draw(None, false), rig.rt.stats.commits);
+        rig.settle();
+        let ns = rig.rt.accessibility_tree().nodes;
+        let (id, n) = ns.iter().find(|x| x.1.role() == Role::Terminal).unwrap();
+        assert_eq!(n.label(), Some(title));
+        assert_eq!((rebuilt, rig.rt.stats.commits - commits), want);
+        *id
+    };
+    let id = step(&mut rig, 1, "alpha", "line 1", (true, 1));
+    assert_eq!(step(&mut rig, 2, "beta", "line 1", (true, 1)), id);
+    assert_eq!(step(&mut rig, 3, "beta", "line 2", (false, 0)), id);
+    rig.rt.state.window_event(WindowEvent::Focused(true));
+    rig.rt.state.app.set_workspace_focus(WorkspaceFocus::Panes);
+    rig.settle();
+    assert_eq!(step(&mut rig, 4, "gamma", "line 2", (true, 1)), id);
 }
 
 /// What each heading press asks Eon for: a title focuses its own pane, Close closes the pane

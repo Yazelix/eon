@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Screen readers hear a visible unfocused terminal's updated title when only
+  its title changes on an otherwise unchanged frame (`eon-erm5a`).
 - `eon window stop ID --generation GEN [--json]` stops only that exact lifetime
   and leaves newly started siblings in an independent window running. Venus's
   Window menu peer Quit and `eon quit`'s outside-Eon multi-window listing for
