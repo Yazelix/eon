@@ -3,7 +3,7 @@
 //! a secondary root that `secondary-init` created with this run's token.
 
 use crate::json::Value;
-use crate::secondary::{read_regular, real_dir, verify_owned_root};
+use crate::secondary::{read_regular, real_dir, valid_ps_id, verify_owned_root};
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
@@ -177,15 +177,6 @@ fn check_rc(out: &Path, root: &Path) -> Result<(), String> {
     store_intact(root)
 }
 
-fn valid_id(id: &str) -> bool {
-    id.strip_prefix("ps-").is_some_and(|hex| {
-        hex.len() == 48
-            && hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
-}
-
 /// A successful registry listing as `persistent_id` to `name` (`None` for null).
 fn ids(out: &Path, name: &str) -> Result<BTreeMap<String, Option<String>>, String> {
     let (rc, value) = reply(out, name)?;
@@ -197,7 +188,7 @@ fn ids(out: &Path, name: &str) -> Result<BTreeMap<String, Option<String>>, Strin
     for reg in regs.ok_or(format!("{name}: no registrations"))? {
         let id = reg.get("persistent_id").and_then(Value::as_str);
         let label = reg.get("name").and_then(Value::as_str).map(str::to_owned);
-        if !id.is_some_and(|id| valid_id(id) && ids.insert(id.to_owned(), label).is_none()) {
+        if !id.is_some_and(|id| valid_ps_id(id) && ids.insert(id.to_owned(), label).is_none()) {
             return Err(format!("{name}: bad or duplicate id {id:?}"));
         }
     }
@@ -219,7 +210,7 @@ fn check_i2(out: &Path) -> Result<(), String> {
         let code = error.and_then(|e| e.get("code")).and_then(Value::as_str);
         match (rc, id, error) {
             (0, Some(Value::String(id)), None)
-                if valid_id(id) && acked.insert(id.clone(), Some(call)).is_none() => {}
+                if valid_ps_id(id) && acked.insert(id.clone(), Some(call)).is_none() => {}
             (1, None, Some(Value::Object(_))) if code.is_some_and(|c| FAULT_CODES.contains(&c)) => {
             }
             _ => return Err(format!("conc-{i}: exit {rc} id {id:?} error {error:?}")),

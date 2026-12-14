@@ -30,7 +30,7 @@ usage: eon-bench proof-helper capture-wait OUT BASELINE [FOCUS_JSON REGION MIN [
        eon-bench proof-helper seat (Linux only; each -- VERB runs while the input is held)
          key CHORD... | pointer (X,Y|down|up|click|scroll)... | ime PREEDIT COMMIT [-- VERB...]...
          serve MIME FILE SENDS [-- VERB...]... | clip-read [--primary] OUT [SUBSTR]
-       eon-bench proof-helper (secondary-init|secondary-check|secondary-ready|secondary-stop|secondary-wait-exit|check-restart) [ARGS...]
+       eon-bench proof-helper (secondary-init|secondary-check|secondary-ready|secondary-stop|secondary-wait-exit|secondary-id|check-restart) [ARGS...]
        eon-bench proof-helper (fx-harness|registry-seed ROOT TOKEN|check-registry rc ROOT TOKEN|check-registry i2)";
 
 mod fixture;

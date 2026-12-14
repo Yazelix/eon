@@ -24,14 +24,16 @@ const META_FILES: [&str; 5] = ["pid", "eon", "start", "ready", "eon.log"];
 
 pub fn run(sub: &str, args: &[String]) -> Result<i32, String> {
     let (p, sc) = (Path::new::<String>, Path::new(SCRATCH));
-    if sub == "check-restart" {
-        return match args {
-            [dir, win] => verify_restart(win, |n| {
-                fs::read_to_string(p(dir).join(n)).map_err(|e| format!("{n}: {e}"))
-            })
-            .map(|()| 0),
-            _ => Ok(2),
-        };
+    match (sub, args) {
+        ("check-restart", [d, w]) => {
+            return verify_restart(w, |n| read_regular(&p(d).join(n))).map(|()| 0);
+        }
+        ("secondary-id", [f]) => {
+            println!("{}", created_id_from(p(f))?);
+            return Ok(0);
+        }
+        ("check-restart" | "secondary-id", _) => return Ok(2),
+        _ => {}
     }
     if !matches!(
         sub,
@@ -370,10 +372,15 @@ fn ready_id(v: &Value, label: &str) -> Result<(String, String, u64, u64, u64), S
     Ok((w.into(), g.into(), t, pid, ps))
 }
 
+fn arr<'a>(o: &'a Value, k: &str) -> &'a [Value] {
+    o.get(k).and_then(Value::as_array).unwrap_or(&[])
+}
+
+fn vis(r: &Value, b: bool) -> bool {
+    r.get("shown") == Some(&Value::Bool(b))
+}
+
 fn check_stop(v: &Value, window: &str, generation: &str) -> Result<(), String> {
-    fn arr<'a>(o: &'a Value, k: &str) -> &'a [Value] {
-        o.get(k).and_then(Value::as_array).unwrap_or(&[])
-    }
     let ok = arr(v, "windows").iter().any(|entry| {
         let (w, rs) = (field(entry, "window"), arr(entry, "results"));
         (w == window || w == "w-default")
@@ -396,20 +403,54 @@ fn check_exit(text: &str, pid: u64, proc_start: u64) -> Result<(), String> {
         .ok_or_else(|| format!("invalid exit receipt: {:?}", text.trim()))
 }
 
-fn check_new(v: &Value, label: &str, g: &str, s: &str) -> Result<String, String> {
-    if !matches!(v.get("registration_error"), None | Some(Value::Null)) {
-        return Err(format!("{label}: unexpected registration_error"));
+pub(crate) fn valid_ps_id(id: &str) -> bool {
+    id.strip_prefix("ps-").is_some_and(|hex| {
+        hex.len() == 48 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+fn created_id_from(path: &Path) -> Result<String, String> {
+    let v = Value::parse(&read_regular(path)?)?;
+    let id = field(&v, "created_persistent_id");
+    valid_ps_id(id)
+        .then(|| id.to_owned())
+        .ok_or_else(|| format!("{}: invalid created_persistent_id", path.display()))
+}
+
+fn check_new(v: &Value, l: &str, g: &str, s: &str, p: Option<&str>) -> Result<String, String> {
+    if v.get("registration_error") != Some(&Value::Null) {
+        return Err(format!("{l}: unexpected registration_error"));
     }
     let id = field(v, "created_persistent_id");
-    let ok_id = id.len() == 51
-        && id.starts_with("ps-")
-        && id[3..]
-            .bytes()
-            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
-    if field(v, "generation") != g || field(v, "created") != s || !ok_id {
-        return Err(format!("{label}: invalid session creation reply"));
+    let got = ["generation", "created", "session", "persistent_id"].map(|k| field(v, k));
+    if got != [g, s, "s2", p.unwrap_or(id)] || !valid_ps_id(id) {
+        return Err(format!("{l}: invalid session creation reply"));
     }
     Ok(id.into())
+}
+
+type Row<'a> = (&'a str, &'a str, &'a str, bool);
+
+fn check_live(v: &Value, l: &str, g: &str, u: Option<&str>, exp: &[Row]) -> Result<(), String> {
+    let rows = arr(v, "sessions");
+    if let Some(n) = u
+        && rows.iter().filter(|r| field(r, "name") == n).count() != 1
+    {
+        return Err(format!("{l}: expected 1 live {n}"));
+    }
+    let has = |&(id, p, n, b): &Row| {
+        rows.iter().any(|r| {
+            [field(r, "id"), field(r, "persistent_id"), field(r, "name")] == [id, p, n] && vis(r, b)
+        })
+    };
+    if field(v, "generation") != g
+        || field(v, "session") != "s2"
+        || rows.iter().filter(|r| vis(r, true)).count() != 1
+        || !exp.iter().all(has)
+    {
+        return Err(format!("{l}: live sessions mismatch"));
+    }
+    Ok(())
 }
 
 fn verify_restart(
@@ -437,6 +478,23 @@ fn verify_restart(
             "primary window {primary_window} changed or not live"
         ));
     }
+    let pls = |n: &str| -> Result<_, String> {
+        let v = v1(n)?;
+        let (s, rows) = (field(&v, "session"), arr(&v, "sessions"));
+        if (field(&v, "window"), field(&v, "generation")) != (primary_window, pri_gen)
+            || s.is_empty()
+            || rows.iter().filter(|r| vis(r, true)).count() != 1
+            || !rows.iter().any(|r| field(r, "id") == s && vis(r, true))
+        {
+            return Err(format!("{n}: invalid primary session listing"));
+        }
+        let k = ["id", "persistent_id", "name", "shown"];
+        let out: Vec<_> = rows.iter().map(|r| k.map(|f| r.get(f).cloned())).collect();
+        Ok((s.to_owned(), out))
+    };
+    if pls("primary-ls-before.json")? != pls("primary-ls-after.json")? {
+        return Err("primary sessions changed".into());
+    }
     let (w1, g1, t1, p1, ps1) = ready_id(&v1("s1-ready-1.json")?, "s1-ready-1.json")?;
     let (w2, g2, t2, p2, ps2) = ready_id(&v1("s1-ready-2.json")?, "s1-ready-2.json")?;
     if g1 == pri_gen || g2 == pri_gen || g2 == g1 || t2 <= t1 || ps2 <= ps1 {
@@ -453,23 +511,64 @@ fn verify_restart(
     {
         return Err("s1-win-offline.json still reports a window".into());
     }
-    let pa = check_new(&v1("s1-new-a.json")?, "s1-new-a.json", &g1, "s2")?;
-    let pb = check_new(&v1("s1-new-b.json")?, "s1-new-b.json", &g1, "s3")?;
-    if pa == pb {
-        return Err("s1-new-b.json: duplicate created_persistent_id".into());
+    let pa = check_new(&v1("s1-new-a.json")?, "s1-new-a.json", &g1, "s2", None)?;
+    let pb = check_new(&v1("s1-new-b.json")?, "s1-new-b.json", &g1, "s3", Some(&pa))?;
+    let pc = check_new(&v1("s1-new-c.json")?, "s1-new-c.json", &g1, "s4", Some(&pa))?;
+    if pa == pb || pa == pc || pb == pc {
+        return Err("duplicate created_persistent_id".into());
+    }
+    let r3 = ("s3", pb.as_str(), "dup", false);
+    let r4 = ("s4", pc.as_str(), "dup", false);
+    let (ro_nm, rp_nm) = ("renamed-one", "renamed-persist");
+    for (i, ids, prev, next, dups) in [
+        (1, ["s2", "s3"], None, ro_nm, &[r3][..]),
+        (2, ["s3", "s4"], Some(ro_nm), rp_nm, &[r3, r4]),
+    ] {
+        let rf = format!("s1-dup-refusal-{i}");
+        let (rc, rv) = (get(&format!("{rf}.rc"))?, v1(&format!("{rf}.json"))?);
+        if rc.trim() != "1" {
+            return Err(format!("{rf}: expected exit 1, got {}", rc.trim()));
+        }
+        let e = rv.get("error");
+        if e.map(|e| field(e, "code")) != Some("ambiguous-session") {
+            return Err(format!("{rf}: expected ambiguous-session error"));
+        }
+        let mut got: Vec<_> = e
+            .and_then(|e| field(e, "detail").strip_prefix("session dup matches "))
+            .map_or(vec![], |s| s.split(", ").collect());
+        got.sort_unstable();
+        if got != ids {
+            return Err(format!("{rf}: expected matching ids {ids:?}"));
+        }
+        let mut exp = vec![("s2", pa.as_str(), prev.unwrap_or("dup"), true)];
+        exp.extend_from_slice(dups);
+        let lr = format!("s1-ls-refusal-{i}.json");
+        check_live(&v1(&lr)?, &lr, &g1, prev, &exp)?;
+        let rn = format!("s1-rename-{i}.json");
+        let rnv = v1(&rn)?;
+        let ok_rn = rnv.get("error").is_none()
+            && rnv.get("registration_error") == Some(&Value::Null)
+            && (field(&rnv, "generation"), field(&rnv, "session")) == (g1.as_str(), "s2")
+            && field(&rnv, "persistent_id") == pa;
+        if !ok_rn {
+            return Err(format!("{rn}: invalid session rename reply"));
+        }
+        exp[0].2 = next;
+        let ls = format!("s1-ls-{i}.json");
+        check_live(&v1(&ls)?, &ls, &g1, Some(next), &exp)?;
     }
     for name in ["s1-reg-offline.json", "s1-reg-after.json"] {
         let v = v1(name)?;
-        let rows = v
-            .get("registrations")
-            .and_then(Value::as_array)
-            .ok_or("registrations")?;
-        for pid in [pa.as_str(), pb.as_str()] {
+        let rows = arr(&v, "registrations");
+        if rows.iter().filter(|r| field(r, "name") == rp_nm).count() != 1 {
+            return Err(format!("{name}: expected 1 {rp_nm}"));
+        }
+        for (p, l) in [(pa.as_str(), rp_nm), (&pb, "dup"), (&pc, "dup")] {
             if !rows
                 .iter()
-                .any(|r| field(r, "persistent_id") == pid && field(r, "name") == "dup")
+                .any(|r| field(r, "persistent_id") == p && field(r, "name") == l)
             {
-                return Err(format!("registrations: missing ({pid}, dup)"));
+                return Err(format!("{name}: missing ({p}, {l})"));
             }
         }
     }
@@ -548,6 +647,21 @@ mod tests {
         symlink(&real_anc, &anc).unwrap();
         let e = verify_owned_root(&anc_p, &anc_p.join("s1"), tok).unwrap_err();
         assert!(e.contains("real dir"));
+        let (pa, pb, nf) = (
+            format!("ps-{:048x}", 1u8),
+            format!("ps-{:048x}", 2u8),
+            sc.join("nf.json"),
+        );
+        let put = |b: String| fs::write(&nf, format!(r#"{{"persistent_id":"{pa}"{b}}}"#)).unwrap();
+        put(format!(r#","created_persistent_id":"{pb}""#));
+        assert_eq!(created_id_from(&nf).unwrap(), pb);
+        symlink(&nf, sc.join("nf-link.json")).unwrap();
+        assert!(created_id_from(&sc.join("nf-link.json")).is_err());
+        for bad in [r#","created_persistent_id":"ps-bad""#, ""] {
+            put(bad.into());
+            assert!(created_id_from(&nf).is_err());
+        }
+        assert_eq!(run("secondary-id", &[]), Ok(2));
     }
 
     #[test]
@@ -603,22 +717,44 @@ mod tests {
     #[test]
     fn verify_restart_proves_real_restart_and_isolation() {
         let (pb_k, pa_k) = ("primary-before.json", "primary-after.json");
+        let (plb, pla) = ("primary-ls-before.json", "primary-ls-after.json");
         let (r1, r2) = ("s1-ready-1.json", "s1-ready-2.json");
         let (s1, s2) = ("s1-stop-1.json", "s1-stop-2.json");
         let (e1, e2) = ("s1-exit-1.txt", "s1-exit-2.txt");
-        let (na, nb) = ("s1-new-a.json", "s1-new-b.json");
+        let (na, nb, nc) = ("s1-new-a.json", "s1-new-b.json", "s1-new-c.json");
+        let (dr1, dj1) = ("s1-dup-refusal-1.rc", "s1-dup-refusal-1.json");
+        let (dr2, dj2) = ("s1-dup-refusal-2.rc", "s1-dup-refusal-2.json");
+        let (lr1, lr2) = ("s1-ls-refusal-1.json", "s1-ls-refusal-2.json");
+        let (rn1, rn2) = ("s1-rename-1.json", "s1-rename-2.json");
+        let (l1, l2) = ("s1-ls-1.json", "s1-ls-2.json");
         let (ro, ra) = ("s1-reg-offline.json", "s1-reg-after.json");
         let id = |n: u8| format!("ps-{n:048x}");
-        let (pa, pb, pc) = (id(1), id(2), id(3));
+        let (p0, pa, pb, pc, pd) = (id(0), id(1), id(2), id(3), id(4));
         let v1 = |b: String| format!(r#"{{"schema_version":1,{b}}}"#);
         let pri = |w: &str, g: &str, l: bool| {
             v1(format!(
                 r#""window":"{w}","generation":"{g}","active_tab":"t1","tabs":[{{"id":"t1","pending":false,"panes":[{{"id":"p1","live":{l}}}]}}]"#
             ))
         };
-        let rdy = |w: &str, g: &str, t: u64, p: u64, ps: u64| {
+        let r = |s: &str, p: &str, n: &str, sh: &str| {
+            format!(r#"{{"id":"{s}","persistent_id":"{p}","name":{n}{sh}}}"#)
+        };
+        let (t, f) = (r#","shown":true"#, r#","shown":false"#);
+        let ls = |g: &str, c: &str, rs: &[&str]| {
             v1(format!(
-                r#""window":"{w}","pane":"p1","generation":"{g}","started_at":{t},"pid":{p},"proc_start":{ps}"#
+                r#""generation":"{g}","session":"{c}","sessions":[{}]"#,
+                rs.join(",")
+            ))
+        };
+        let pls = |g: &str, c: &str, n: &str, a, b| {
+            let rs = [r("s1", &p0, n, a), r("s2", &pd, "null", b)].join(",");
+            v1(format!(
+                r#""window":"wp","generation":"{g}","session":"{c}","sessions":[{rs}]"#
+            ))
+        };
+        let rdy = |w: &str, g: &str, tm: u64, p: u64, ps: u64| {
+            v1(format!(
+                r#""window":"{w}","pane":"p1","generation":"{g}","started_at":{tm},"pid":{p},"proc_start":{ps}"#
             ))
         };
         let stop = |g: &str, x: &str| {
@@ -627,21 +763,48 @@ mod tests {
             ))
         };
         let ex = |p: u64, ps: u64, rc: i32| format!("pid={p}\nproc_start={ps}\nwait_status={rc}\n");
-        let mk = |g: &str, s: &str, id: &str, e: &str| {
+        let mk = |g: &str, s: &str, id: &str, sel: &str, sp: &str, e: &str| {
             v1(format!(
-                r#""generation":"{g}","created":"{s}","created_persistent_id":"{id}","registration_error":{e}"#
+                r#""generation":"{g}","created":"{s}","created_persistent_id":"{id}","session":"{sel}","persistent_id":"{sp}"{e}"#
             ))
         };
-        let reg = |v: u64, a: &str, b: &str| {
-            format!(
-                r#"{{"schema_version":{v},"registrations":[{{"persistent_id":"{a}","name":"dup"}},{{"persistent_id":"{b}","name":"dup"}}]}}"#
-            )
+        let ref_j = |c: &str, d: &str| {
+            v1(format!(
+                r#""error":{{"code":"{c}","detail":"session dup matches {d}"}}"#
+            ))
         };
+        let ren = |g: &str, s: &str, p: &str, x: &str| {
+            v1(format!(
+                r#""generation":"{g}","session":"{s}","persistent_id":"{p}"{x}"#
+            ))
+        };
+        let reg = |rs: &[(&str, &str)]| {
+            let s: Vec<_> = rs
+                .iter()
+                .map(|(p, n)| format!(r#"{{"persistent_id":"{p}","name":"{n}"}}"#))
+                .collect();
+            v1(format!(r#""registrations":[{}]"#, s.join(",")))
+        };
+        let (dup, r_one, r_per) = (r#""dup""#, r#""renamed-one""#, r#""renamed-persist""#);
+        let (amb, rp) = ("ambiguous-session", "renamed-persist");
+        let rn_ok = r#","registration_error":null"#;
+        let (s1f, s1t) = (r("s1", &p0, "null", f), r("s1", &p0, "null", t));
+        let (r2d, r2o) = (r("s2", &pa, dup, t), r("s2", &pa, r_one, t));
+        let (r2p, r3, r4) = (
+            r("s2", &pa, r_per, t),
+            r("s3", &pb, dup, f),
+            r("s4", &pc, dup, f),
+        );
+        let reg_ok = |a: &str, b: &str, c: &str| reg(&[(a, rp), (b, "dup"), (c, "dup")]);
+        let m1 = |a: &str, b: &str| ls("g1", "s2", &[a, b, &r3]);
+        let m2 = |a: &str, b: &str, d: &str| ls("g1", "s2", &[a, b, &r3, d]);
         let out_ok = r#"[{"active":true,"current_mode":{"width":1280,"height":800},"scale":1}]"#;
         let ok = BTreeMap::from([
             ("outputs.json", out_ok.into()),
             (pb_k, pri("wp", "gp", true)),
             (pa_k, pri("wp", "gp", true)),
+            (plb, pls("gp", "s1", "null", t, f)),
+            (pla, pls("gp", "s1", "null", t, f)),
             (r1, rdy("w-g1", "g1", 1000, 10, 500)),
             (r2, rdy("w-g2", "g2", 2000, 11, 900)),
             (s1, stop("g1", "")),
@@ -649,10 +812,21 @@ mod tests {
             (e1, ex(10, 500, 0)),
             (e2, ex(11, 900, 0)),
             ("s1-win-offline.json", v1(r#""windows":[]"#.into())),
-            (na, mk("g1", "s2", &pa, "null")),
-            (nb, mk("g1", "s3", &pb, "null")),
-            (ro, reg(1, &pa, &pb)),
-            (ra, reg(1, &pa, &pb)),
+            (na, mk("g1", "s2", &pa, "s2", &pa, rn_ok)),
+            (nb, mk("g1", "s3", &pb, "s2", &pa, rn_ok)),
+            (nc, mk("g1", "s4", &pc, "s2", &pa, rn_ok)),
+            (dr1, "1\n".into()),
+            (dj1, ref_j(amb, "s2, s3")),
+            (lr1, m1(&s1f, &r2d)),
+            (rn1, ren("g1", "s2", &pa, rn_ok)),
+            (l1, m1(&s1f, &r2o)),
+            (dr2, "1\n".into()),
+            (dj2, ref_j(amb, "s4, s3")),
+            (lr2, m2(&s1f, &r2o, &r4)),
+            (rn2, ren("g1", "s2", &pa, rn_ok)),
+            (l2, m2(&s1f, &r2p, &r4)),
+            (ro, reg_ok(&pa, &pb, &pc)),
+            (ra, reg_ok(&pa, &pb, &pc)),
         ]);
         let run_map = |m: &BTreeMap<&str, String>, w: &str| {
             verify_restart(w, |k| {
@@ -676,9 +850,10 @@ mod tests {
             let e = run_map(&m, "wp").unwrap_err();
             assert!(e.contains(want), "got {e:?}, want {want:?}");
         };
+        let chk = |k: &str, v: String, w: &str| red(&[(k, v)], &format!("{k}: {w}"));
         let bad_scale = r#"[{"active":true,"current_mode":{"width":1280,"height":800},"scale":2}]"#;
         let live_win = v1(r#""windows":[{"state":"live","current":true,"id":"w-default"}]"#.into());
-        let io_err = r#""io""#;
+        let (io_err, p_chg) = (r#","registration_error":"io""#, "primary sessions changed");
         for (k, v, want) in [
             ("outputs.json", bad_scale.into(), "scale"),
             (pb_k, pri("other", "gp", true), "primary window"),
@@ -686,6 +861,8 @@ mod tests {
             (pa_k, pri("other", "gp", true), "primary window"),
             (pa_k, pri("wp", "gp2", true), "primary window"),
             (pa_k, pri("wp", "gp", false), "primary window"),
+            (pla, pls("gp", "s1", r_per, t, f), p_chg),
+            (pla, pls("gp", "s2", "null", f, t), p_chg),
             (r1, rdy("", "g1", 1000, 10, 500), "incomplete"),
             (r1, rdy("w-g1", "", 1000, 10, 500), "incomplete"),
             (r1, rdy("w-g1", "g1", 0, 10, 500), "incomplete"),
@@ -702,57 +879,98 @@ mod tests {
             (e1, ex(10, 999, 0), "invalid exit"),
             (e2, "pid=11\nproc_start=900\n".into(), "invalid exit"),
             ("s1-win-offline.json", live_win, "still reports"),
-            (na, mk("g2", "s2", &pa, "null"), "s1-new-a.json: invalid"),
-            (na, mk("g1", "s9", &pa, "null"), "s1-new-a.json: invalid"),
-            (na, mk("g1", "s2", &pa, io_err), "unexpected"),
-            (nb, mk("g2", "s3", &pb, "null"), "s1-new-b.json: invalid"),
-            (nb, mk("g1", "s3", &pa, "null"), "duplicate created"),
-            (nb, mk("g1", "s9", &pb, "null"), "s1-new-b.json: invalid"),
-            (nb, mk("g1", "s3", &pb, io_err), "unexpected"),
-            (ro, reg(1, &pa, &pc), "registrations: missing"),
-            (ro, reg(1, &pa, &pb).replacen("dup", "x", 1), "missing"),
-            (ra, reg(1, &pa, &pc), "registrations: missing"),
-            (ro, reg(2, &pa, &pb), "expected schema_version 1"),
+            (dr1, "0\n".into(), "s1-dup-refusal-1: expected exit 1"),
+            (dr2, "2\n".into(), "s1-dup-refusal-2: expected exit 1"),
         ] {
             red(&[(k, v)], want);
         }
-        let red2 = |a, b, want| red(&[a, b], want);
-        red2(
-            (pb_k, pri("wp", "", true)),
-            (pa_k, pri("wp", "", true)),
-            "primary window",
+        let (mm, inv, unx) = ("live sessions mismatch", "invalid", "unexpected");
+        chk(na, mk("g2", "s2", &pa, "s2", &pa, rn_ok), inv);
+        chk(na, mk("g1", "s9", &pa, "s2", &pa, rn_ok), inv);
+        chk(na, mk("g1", "s2", &pa, "s2", &pa, io_err), unx);
+        chk(na, mk("g1", "s2", &pa, "s2", &pa, ""), unx);
+        chk(nb, mk("g2", "s3", &pb, "s2", &pa, rn_ok), inv);
+        chk(nb, mk("g1", "s9", &pb, "s2", &pa, rn_ok), inv);
+        chk(nb, mk("g1", "s3", &pb, "s3", &pa, rn_ok), inv);
+        chk(nb, mk("g1", "s3", &pb, "s2", &pb, rn_ok), inv);
+        chk(nb, mk("g1", "s3", &pb, "s2", &pa, io_err), unx);
+        chk(nc, mk("g1", "s9", &pc, "s2", &pa, rn_ok), inv);
+        chk(nc, mk("g1", "s4", &pc, "s4", &pa, rn_ok), inv);
+        chk(nc, mk("g1", "s4", &pc, "s2", &pc, rn_ok), inv);
+        chk(nc, mk("g1", "s4", &pc, "s2", &pa, io_err), unx);
+        let e1m = "expected 1 live renamed-one";
+        let (e2m, erp) = (
+            "expected 1 live renamed-persist",
+            "expected 1 renamed-persist",
         );
-        red2(
-            (pb_k, pri("wp", "g1", true)),
-            (pa_k, pri("wp", "g1", true)),
-            "did not advance",
+        let rf = |k: &str, c, d, w| red(&[(k, ref_j(c, d))], &format!("{}: {w}", &k[..16]));
+        chk(pla, pls("g9", "s1", "null", t, f), inv);
+        rf(dj1, "unknown-session", "s2, s3", "expected ambiguous");
+        rf(dj1, amb, "s2, s3, s4", "expected matching ids");
+        rf(dj2, "registry-busy", "s3, s4", "expected ambiguous");
+        rf(dj2, amb, "s3, s40", "expected matching ids");
+        let (s3t, s2df) = (r("s3", &pb, dup, t), r("s2", &pa, dup, f));
+        let s2of = r("s2", &pa, r_one, f);
+        chk(lr1, ls("g1", "s3", &[&s1f, &s2df, &s3t]), mm);
+        chk(lr2, ls("g1", "s3", &[&s1f, &s2of, &s3t, &r4]), mm);
+        let rn_io = r#","registration_error":"io""#;
+        let rn_e = r#","registration_error":null,"error":{}"#;
+        chk(rn1, ren("g1", "s3", &pa, rn_ok), inv);
+        chk(rn1, ren("g1", "s2", &pb, rn_ok), inv);
+        chk(rn1, ren("g2", "s2", &pa, rn_ok), inv);
+        chk(rn1, ren("g1", "s2", &pa, rn_io), inv);
+        chk(rn1, ren("g1", "s2", &pa, ""), inv);
+        chk(rn2, ren("g1", "s3", &pa, rn_ok), inv);
+        chk(rn2, ren("g1", "s2", &pb, rn_ok), inv);
+        chk(rn2, ren("g1", "s2", &pa, rn_e), inv);
+        chk(l1, m1(&r("s1", &p0, r_one, f), &r2o), e1m);
+        chk(l2, m2(&r("s1", &p0, r_per, f), &r2p, &r4), e2m);
+        chk(l1, m1(&s1f, &r2d), e1m);
+        chk(l2, m2(&s1f, &r2o, &r4), e2m);
+        chk(l1, ls("g2", "s2", &[&s1f, &r2o, &r3]), mm);
+        chk(l1, ls("g1", "s3", &[&s1f, &r2o, &r3]), mm);
+        chk(l1, m1(&s1t, &s2of), mm);
+        chk(l1, m1(&s1t, &r2o), mm);
+        chk(l2, m2(&s1f, &r("s9", &pa, r_per, t), &r4), mm);
+        chk(l2, m2(&s1f, &r("s2", &pd, r_per, t), &r4), mm);
+        chk(l2, m2(&s1f, &r2p, &r("s4", &pd, dup, f)), mm);
+        chk(l2, m2(&s1f, &r2p, &r("s4", &pc, r#""x""#, f)), mm);
+        chk(l2, m2(&s1f, &r2p, &r("s4", &pc, dup, "")), mm);
+        let d3 = [(&*pa, "dup"), (&pb, "dup"), (&pc, "dup")];
+        let reg4 = |x: &str, y: &str| reg(&[(&pa, x), (&pd, y), (&pb, "dup"), (&pc, "dup")]);
+        chk(ro, reg(&d3), erp);
+        chk(ra, reg(&d3), erp);
+        chk(ra, reg4(rp, rp), erp);
+        chk(ra, reg4("dup", rp), "missing");
+        chk(ra, reg_ok(&pa, &pb, &pd), "missing");
+        red(&[(ro, ok[ro].replacen('1', "2", 1))], "schema_version 1");
+        let (p_e, adv) = (pri("wp", "", true), "did not advance");
+        red(&[(pb_k, p_e.clone()), (pa_k, p_e)], "primary window");
+        red(
+            &[(r2, rdy("w-g1", "g1", 2000, 11, 900)), (s2, stop("g1", ""))],
+            adv,
         );
-        red2(
-            (pb_k, pri("wp", "g2", true)),
-            (pa_k, pri("wp", "g2", true)),
-            "did not advance",
+        red(
+            &[(r2, rdy("w-g2", "g2", 2000, 11, 500)), (e2, ex(11, 500, 0))],
+            adv,
         );
-        red2(
-            (r2, rdy("w-g1", "g1", 2000, 11, 900)),
-            (s2, stop("g1", "")),
-            "did not advance",
-        );
-        red2(
-            (r2, rdy("w-g2", "g2", 2000, 11, 500)),
-            (e2, ex(11, 500, 0)),
-            "did not advance",
-        );
-        let red_id = |k, s, a, b, want| {
+        for cg in ["g1", "g2"] {
+            let (p, x) = (pri("wp", cg, true), pls(cg, "s1", "null", t, f));
             red(
-                &[
-                    (k, mk("g1", s, "ps-bad", "null")),
-                    (ro, reg(1, a, b)),
-                    (ra, reg(1, a, b)),
-                ],
-                want,
+                &[(pb_k, p.clone()), (pa_k, p), (plb, x.clone()), (pla, x)],
+                adv,
             );
+        }
+        let sub_all = |from: &str, to: &str, want: &str| {
+            let m: BTreeMap<_, _> = ok.iter().map(|(&k, v)| (k, v.replace(from, to))).collect();
+            let e = run_map(&m, "wp").unwrap_err();
+            assert!(e.contains(want), "got {e:?}, want {want:?}");
         };
-        red_id(na, "s2", "ps-bad", &pb, "s1-new-a.json: invalid");
-        red_id(nb, "s3", &pa, "ps-bad", "s1-new-b.json: invalid");
+        sub_all(&pb, &pa, "duplicate created_persistent_id");
+        sub_all(&pc, &pa, "duplicate created_persistent_id");
+        sub_all(&pc, &pb, "duplicate created_persistent_id");
+        sub_all(&pa, "ps-bad", "s1-new-a.json: invalid");
+        sub_all(&pb, "ps-bad", "s1-new-b.json: invalid");
+        sub_all(&pc, "ps-bad", "s1-new-c.json: invalid");
     }
 }
