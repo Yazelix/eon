@@ -2116,6 +2116,9 @@
             buildInputs = venusBuildInputs ++ [ libghosttyVt ];
             inherit (bendBuildEnv) BEND_SOURCE_DIR BEND_CLANG BEND_NO_TELEMETRY;
             CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
+            # In nix develop, $out is $PWD/outputs/out, so stdenv's self-rpath puts a
+            # writable checkout path first in RUNPATH and breaks cross-worktree caching.
+            NIX_NO_SELF_RPATH = "1";
           } // venusFontEnvironment // venusTestEnvironment // quickSearchTestEnvironment);
         };
     in
