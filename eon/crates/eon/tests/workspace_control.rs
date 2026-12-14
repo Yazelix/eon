@@ -20067,39 +20067,79 @@ fn default_alias_missing_reports_other_independent_windows() {
 
 #[test]
 fn default_alias_fallback_requires_an_inspectable_listing() {
-    default_alias_fixture(false, 1, |root, _, presented| {
+    default_alias_fixture(false, 1, |root, ids, _| {
         let unsafe_window = root.join("r/w/abcd1000");
-        fs::create_dir_all(&unsafe_window).unwrap();
-        fs::set_permissions(
-            unsafe_window.parent().unwrap(),
-            fs::Permissions::from_mode(0o700),
-        )
-        .unwrap();
+        mkdir_700(&root.join("r/w"));
+        fs::create_dir(&unsafe_window).unwrap();
         fs::set_permissions(&unsafe_window, fs::Permissions::from_mode(0o755)).unwrap();
-        let listed = quit_command(root)
-            .args(["window", "ls", "--json"])
-            .output()
-            .unwrap();
-        assert!(!listed.status.success(), "{listed:?}");
-        let output = quit_command(root)
-            .args(["--window", "w-default", "session", "--json"])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(4), "{output:?}");
-        let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let run = |args: &[&str]| quit_command(root).args(args).output().unwrap();
+        assert!(!run(&["window", "ls", "--json"]).status.success());
+        let session = run(&["--window", "w-default", "session", "--json"]);
+        assert_eq!(session.status.code(), Some(0), "{session:?}");
+        let body: serde_json::Value = serde_json::from_slice(&session.stdout).unwrap();
+        assert_eq!(body["generation"], ids[0], "{body}");
+        let stopped = run(&["window", "stop", "w-default", "--json"]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
         assert_eq!(
-            failure["error"]["code"], "supervisor-unavailable",
-            "{failure}"
+            collection(&stopped, "windows")[0]["results"][0]["stopped"]["generation"],
+            ids[0]
         );
+        // Once the default window ends, failed discovery still blocks launch advice.
+        let _ = fs::remove_file(root.join("r/generations").join(&ids[0]).join("eon.sock"));
+        let missing = run(&["session", "--json"]);
+        assert_eq!(missing.status.code(), Some(4), "{missing:?}");
+        let failure: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+        let detail = failure["error"]["detail"].as_str().unwrap();
+        assert_eq!(failure["error"]["code"], "supervisor-unavailable");
         assert!(
-            failure["error"]["detail"]
-                .as_str()
-                .unwrap()
-                .contains("abcd1000"),
-            "{failure}"
+            detail.contains("abcd1000") && !detail.contains("run `eon`"),
+            "{detail}"
         );
-        assert!(presented.lock().unwrap().is_empty());
         fs::set_permissions(&unsafe_window, fs::Permissions::from_mode(0o700)).unwrap();
+    });
+}
+
+#[test]
+fn dual_layout_independent_window_does_not_block_default_commands() {
+    default_alias_fixture(true, 0, |root, ids, _| {
+        let runtime = root.join("r");
+        let bad = runtime.join("w/01234567");
+        for dir in [
+            runtime.join("w"),
+            bad.clone(),
+            bad.join("g"),
+            bad.join("generations"),
+        ] {
+            mkdir_700(&dir);
+        }
+        let run = |args: &[&str]| quit_command(root).args(args).output().unwrap();
+        let session = run(&["session", "--json"]);
+        let quit = run(&["quit", "--json"]);
+        assert_eq!(quit.status.code(), Some(1), "{quit:?}");
+        assert!(stdout(&quit).contains("w-01234567"), "{quit:?}");
+        // Damage inside the default namespace itself still refuses loudly.
+        let stray = runtime.join("g");
+        mkdir_700(&stray);
+        assert_eq!(run(&["session", "--json"]).status.code(), Some(4));
+        let refused = run(&["window", "stop", "w-default", "--json"]);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert_eq!(
+            collection(&refused, "windows")[0]["results"][0]["error"]["code"],
+            "stop-failed"
+        );
+        fs::remove_dir(&stray).unwrap();
+        let stopped = run(&["window", "stop", "w-default", "--json"]);
+        assert_eq!(
+            (session.status.code(), stopped.status.code()),
+            (Some(0), Some(0)),
+            "session={session:?}\nstopped={stopped:?}"
+        );
+        let body: serde_json::Value = serde_json::from_slice(&session.stdout).unwrap();
+        assert_eq!(body["generation"], ids[0], "{body}");
+        let row = &collection(&stopped, "windows")[0];
+        assert_eq!(row["window"], "w-default");
+        assert_eq!(row["results"][0]["stopped"]["generation"], ids[0], "{row}");
+        fs::remove_dir_all(&bad).unwrap();
     });
 }
 

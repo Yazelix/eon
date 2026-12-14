@@ -583,37 +583,34 @@ fn default_generation(
         )
     };
     let current = current_generation(inputs).map_err(unavailable)?;
-    let windows: Vec<_> = running_windows(inputs, base, inspection)
-        .map_err(unavailable)?
-        .into_iter()
-        .filter(|window| window.root == base)
-        .collect();
-    if let Some(damaged) = windows
-        .iter()
-        .find(|window| !valid_generation(&window.record.id))
-    {
-        return Err(damaged_window(DEFAULT_WINDOW, &damaged.record.id));
-    }
-    if let Some(window) = windows
-        .iter()
-        .find(|window| window.record.state == "corrupt")
-    {
-        return Err(unavailable(window.record.detail.clone()));
-    }
-    if let Some(window) = windows.iter().find(|window| window.id == DEFAULT_WINDOW) {
-        return Ok(window.record.id.clone());
-    }
-    if windows.is_empty() {
+    let default = Namespace::standalone(base);
+    let records =
+        running_generations_until(inputs, default, true, inspection).map_err(unavailable)?;
+    if records.is_empty() {
         return Ok(current);
+    }
+    if let Some(damaged) = records.iter().find(|record| !valid_generation(&record.id)) {
+        return Err(damaged_window(DEFAULT_WINDOW, &damaged.id));
+    }
+    if let Some(record) = records.iter().find(|record| record.state == "corrupt") {
+        return Err(unavailable(record.detail.clone()));
+    }
+    let ids: Vec<_> = records.iter().map(|record| record.id.clone()).collect();
+    if let Some(preferred) = preferred_window_generation(default, &current, &ids).unwrap_or(None) {
+        return Ok(preferred.to_owned());
     }
     Err(cli_failure(
         "ambiguous-window",
         format!(
             "default runs generations of {} Eon builds and none is this build's: {}; select one with `--window ID` or `eon window attach ID`",
-            windows.len(),
-            windows
+            records.len(),
+            records
                 .iter()
-                .map(|window| format!("{} ({})", window.id, window.record.label()))
+                .map(|record| format!(
+                    "{} ({})",
+                    canonical_window_id(None, &record.id),
+                    record.label()
+                ))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
