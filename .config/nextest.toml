@@ -1,9 +1,10 @@
-# These groups preserve mutexes that libtest otherwise keeps within one process.
+# Limit concurrency for tests that share process state or contend for resources.
 [test-groups]
 rota-slots = { max-threads = 1 }
 nix-boat-slots = { max-threads = 4 }
 orbit-fork-and-socket = { max-threads = 1 }
 update-signals = { max-threads = 1 }
+runtime-update-handoff = { max-threads = 1 }
 real-pty = { max-threads = 1 }
 
 [profile.default]
@@ -48,6 +49,12 @@ slow-timeout = { period = "15s", terminate-after = 2 }
 [[profile.default.overrides]]
 filter = 'package(/^eon$/) & test(/^update::tests::(confirmation_|a_backend_that_hangs_is_stopped$)/)'
 test-group = "update-signals"
+
+# Start the subprocess-heavy A/B fixtures early and run them one at a time to limit launch contention.
+[[profile.default.overrides]]
+filter = 'package(=eon-runtime) & test(/^supervisor::update::handoff::tests::/) & not test(=supervisor::update::handoff::tests::update_process)'
+test-group = "runtime-update-handoff"
+priority = 1
 
 [[profile.default.overrides]]
 filter = 'package(/^eon-orbit$/) & binary(/^real_pty$/)'

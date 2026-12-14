@@ -246,8 +246,13 @@ fn replacement(root: &Path, inputs: &Inputs) {
         env::var_os(WINDOW_RUNTIME),
         parent.map(|_| namespace.into_os_string())
     );
+    let exe = env::current_exe().unwrap();
+    assert!(!fs::symlink_metadata(&exe).unwrap().file_type().is_symlink());
+    // Darwin can report another name for a hard-linked executable leaf.
     assert_eq!(
-        fs::canonicalize(env::current_exe().unwrap()).unwrap(),
+        fs::canonicalize(exe.parent().unwrap())
+            .unwrap()
+            .join(exe.file_name().unwrap()),
         bin(root, "b").join(".eon-wrapped")
     );
     let lifetime = env::var_os("EON_TEST_HANDOFF_LIFETIME").unwrap();
@@ -594,9 +599,17 @@ impl Fixture {
             &runtime.join("terminal-2.sock.management")
         ));
         let original = env::current_exe().unwrap();
+        assert!(fs::symlink_metadata(&original).unwrap().is_file());
         let image = bin(&root, "b").join(".eon-wrapped");
         fs::create_dir_all(image.parent().unwrap()).unwrap();
-        fs::copy(&original, &image).unwrap();
+        // Reuse the running image when the fixture is on the same filesystem.
+        match fs::hard_link(&original, &image) {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+                fs::copy(&original, &image).unwrap();
+            }
+            Err(error) => panic!("linking target test image {}: {error}", image.display()),
+        }
         wrapper(&root, "a", &original);
         wrapper(&root, "b", &image);
         crate::fixtures::make_fifo(&root.join("exit-gate"));
