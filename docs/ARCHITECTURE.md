@@ -161,9 +161,9 @@ default-namespace lifetime as `w-g1-` plus its lifetime hex. Orbit owns the
 grammar for terminal and run IDs. EONW carries them as bounded strings. Window snapshots carry the
 input-lock state and toggle alongside v48's fixed-shortcut releases. Runtime
 owns input-lock mutations and Venus applies the accepted state to native keys.
-v47 put
-both pane creations on one request with an optional tab, so `pane create --tab` adds a pane to a
-named tab of the addressed session without changing the active tab. v46 adds
+Both pane creations share one request with an optional tab, so `pane create --tab`
+adds a pane to a named tab of the addressed session without changing the active
+tab. v46 adds
 creation-only popup Show
 in any addressed tab and exact popup-ID selection, preserving the v45 keyboard focus inspection,
 canonical native focus reports and focused send targets with guarded Enter.
@@ -248,7 +248,7 @@ lifecycle stay out of EONW and Venus. v7 also permits distinct pending Project
 pickers in separate tabs. Eon provides no version negotiation layer. Existing
 live supervisors retain their generation until explicitly stopped; the updated
 executable starts a separate generation. Composed activation requires an exact
-v47 Venus consumer.
+v52 Venus consumer.
 
 The optional Claude observation adds only bounded presentation facts. Under
 EON-C27, pinned CodexBar collects it; Runtime owns bounded subprocesses,
