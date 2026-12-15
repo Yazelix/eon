@@ -1933,6 +1933,7 @@ thread_local! {
     static WORKSPACE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DIALOG_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TEST_LOCAL_TIME: RefCell<Option<jiff::Zoned>> = const { RefCell::new(None) };
+    static BAR_READS: RefCell<Option<Vec<BarItem>>> = const { RefCell::new(None) };
 }
 
 impl Application {
@@ -4362,12 +4363,14 @@ impl Application {
             // After a failed read or an event-loop stall, the next reading starts over.
             let cpu = self.cpu_readings.push(
                 now,
-                show_cpu.then(CpuTimes::read).flatten(),
+                show_cpu
+                    .then(|| read_bar(BarItem::Cpu, CpuTimes::read))
+                    .flatten(),
                 READING_INTERVAL * 3 / 2,
                 self.load_levels,
             );
             let ram = show_ram
-                .then(RamUse::read)
+                .then(|| read_bar(BarItem::Ram, RamUse::read))
                 .flatten()
                 .map(|ram| ram.rated(self.load_levels));
             if cpu != self.cpu || ram != self.ram {
@@ -5005,6 +5008,10 @@ impl Application {
     /// Reads the disk on its own thread, so a slow or hung filesystem never freezes the window;
     /// the reading arrives as `UserEvent::Disk`. A thread that cannot start shows no label.
     fn read_disk(&mut self) {
+        #[cfg(test)]
+        if record_bar_read(BarItem::Disk) {
+            return;
+        }
         let Some(path) = self.disk_path.clone() else {
             return;
         };
@@ -5021,6 +5028,10 @@ impl Application {
     }
 
     fn read_gpu(&mut self) {
+        #[cfg(test)]
+        if record_bar_read(BarItem::Gpu) {
+            return;
+        }
         let events = self.events.clone();
         let interval = self.gpu_interval;
         self.gpu_reading = thread::Builder::new()
@@ -8129,6 +8140,27 @@ fn read_local_clock() -> Option<(LocalClock, Duration)> {
     let elapsed = Duration::from_secs(now.second().unsigned_abs().into())
         + Duration::from_nanos(now.subsec_nanosecond().unsigned_abs().into());
     Some((LocalClock::new(&now), MINUTE.saturating_sub(elapsed)))
+}
+
+fn read_bar<T>(item: BarItem, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    #[cfg(test)]
+    if record_bar_read(item) {
+        return None;
+    }
+    #[cfg(not(test))]
+    let _ = item;
+    read()
+}
+
+#[cfg(test)]
+fn record_bar_read(item: BarItem) -> bool {
+    BAR_READS.with(|reads| match reads.borrow_mut().as_mut() {
+        Some(reads) => {
+            reads.push(item);
+            true
+        }
+        None => false,
+    })
 }
 
 fn update_blink(

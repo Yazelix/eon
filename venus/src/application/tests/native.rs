@@ -739,3 +739,74 @@ fn gpu_deadline_stops_when_occluded_and_refreshes_on_visibility() {
     assert!(!gpu_reading_due(false, false, &mut next, now));
     assert_eq!(next, None);
 }
+
+#[test]
+fn left_out_bar_items_are_never_read_and_never_wake_venus() {
+    use BarItem::{Cpu, Disk, Gpu, Ram};
+    use eon_workspace_protocol::v52::Response;
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_LOCAL_TIME.with(|time| time.replace(None));
+            BAR_READS.with(|r| *r.borrow_mut() = None);
+        }
+    }
+    let _restore = Restore;
+    let fixed = jiff::Timestamp::from_second(1_793_804_400)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::fixed(jiff::tz::offset(-3)));
+    TEST_LOCAL_TIME.with(|time| time.replace(Some(fixed)));
+    let now = Instant::now();
+    let tick = |items: &[&str]| {
+        let mut args: Vec<OsString> = vec![
+            "--workspace".into(),
+            "eon.sock".into(),
+            "--disk-path".into(),
+            "/".into(),
+        ];
+        if items.is_empty() {
+            args.push("--bar-empty".into());
+        }
+        for item in items {
+            args.extend(["--bar-item".into(), (*item).into()]);
+        }
+        let args = crate::launch::launch_arguments(args, None).unwrap();
+        let mut app = Application::new(args, EventSink(Arc::new(|_| true)));
+        let snap = super::chrome::stack_snapshot(&[&["p1"]]);
+        app.workspace_model.apply(Response::Snapshot(snap));
+        BAR_READS.with(|r| *r.borrow_mut() = Some(Vec::new()));
+        let deadline = app.advance_deadlines(now);
+        let reads = BAR_READS.with(|r| std::mem::take(r.borrow_mut().as_mut().unwrap()));
+        (app, deadline, reads)
+    };
+    let (r, d, g) = (
+        Some(READING_INTERVAL),
+        Some(DISK_INTERVAL),
+        cfg!(target_os = "linux").then_some(READING_INTERVAL),
+    );
+    let m = Some(MINUTE);
+    let gpu_reads: &[BarItem] = if cfg!(target_os = "linux") {
+        &[Gpu]
+    } else {
+        &[]
+    };
+    for (items, reads, clock, next_clock, next_reading, next_disk, next_gpu, deadline) in [
+        (&[][..], &[][..], false, None, None, None, None, None),
+        (&["ram"][..], &[Ram][..], false, None, r, None, None, r),
+        (&["cpu"][..], &[Cpu][..], false, None, r, None, None, r),
+        (&["clock"][..], &[][..], true, m, None, None, None, m),
+        (&["disk"][..], &[Disk][..], false, None, None, d, None, d),
+        (&["gpu"][..], gpu_reads, false, None, None, None, g, g),
+    ] {
+        let (app, next_wake, actual_reads) = tick(items);
+        let wait = |at: Option<Instant>| at.map(|due| due.duration_since(now));
+        assert_eq!(actual_reads, reads, "{items:?}");
+        assert_eq!(app.clock.is_some(), clock, "{items:?}");
+        assert_eq!(wait(app.next_clock), next_clock, "{items:?}");
+        assert_eq!(wait(app.next_reading), next_reading, "{items:?}");
+        assert_eq!(wait(app.next_disk), next_disk, "{items:?}");
+        assert_eq!(wait(app.next_gpu), next_gpu, "{items:?}");
+        assert_eq!(wait(next_wake), deadline, "{items:?}");
+        assert!(!app.disk_reading && !app.gpu_reading, "{items:?}");
+    }
+}
