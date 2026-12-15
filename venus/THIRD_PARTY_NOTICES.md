@@ -397,3 +397,44 @@ magick generic-agent-104.png -channel A -separate -depth 8 gray:generic-agent-10
 > WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 > ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 > OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+## Chromium pan cursor bitmaps (embedded through Rune)
+
+`Yazelix/eon-rune` at commit `156ec07c4945fe575635c0c9fe0e28a6e0dd722c` embeds
+11 Chromium-derived Linux autoscroll pan cursor PNGs from
+`crates/rune/src/input/cursor/` (`pan_east.png`, `pan_west.png`,
+`pan_north.png`, `pan_south.png`, `pan_north_east.png`, `pan_north_west.png`,
+`pan_south_east.png`, `pan_south_west.png`, `pan_middle.png`,
+`pan_middle_horizontal.png`, and `pan_middle_vertical.png`), derived from
+Chromium's `ui/resources/cursors/pan_*.cur`
+(`https://chromium.googlesource.com/chromium/src`) and enabled on Linux by
+`crates/rune/src/runtime/input/autoscroll.rs`. They are covered by Chromium's
+BSD 3-Clause License (from Rune's `THIRD_PARTY_NOTICES.md`):
+
+> Copyright 2015 The Chromium Authors
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions are
+> met:
+>
+>    * Redistributions of source code must retain the above copyright
+> notice, this list of conditions and the following disclaimer.
+>    * Redistributions in binary form must reproduce the above
+> copyright notice, this list of conditions and the following disclaimer
+> in the documentation and/or other materials provided with the
+> distribution.
+>    * Neither the name of Google LLC nor the names of its
+> contributors may be used to endorse or promote products derived from
+> this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+> "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+> LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+> A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+> OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+> SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+> LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+> DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+> THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+> (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

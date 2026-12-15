@@ -542,8 +542,11 @@ dependency decision does not establish public-distribution proof.
   later `WindowHandle::flash` is the candidate replacement at the next
   rebase, after VEN-C14 native proof.
   Venus uses the `rune` facade for the compositor, input and window lifecycle.
-  It pulls the split core, text, GPU, edit, media, image and spell crates from
-  that same source. The rebase retains the typed `FrameEncoded::skipped()`
+  It pulls 12 split or vendored Rune crates (`rune-core`, `rune-edit`,
+  `rune-gpu`, `rune-image`, `rune-justify`, `rune-media`, `rune-motion`,
+  `rune-spell`, `rune-staging`, `rune-taffy`, `rune-text`, and
+  `rune-tiny-skia-path`) plus root-patched `parley_engine` and `wgpu-hal`
+  from that same source. The rebase retains the typed `FrameEncoded::skipped()`
   reasons (`Covered`, `Timeout`, and `Surface`) that Venus handles in
   eon-yp6vg.7.10. Upstream #4147 later adds the same reasons with a
   different mapping for CPU frames and pacing, so the next rebase checks it
@@ -590,16 +593,18 @@ dependency decision does not establish public-distribution proof.
   GLES backend with `glow` and `khronos-egl`, `windows-registry`,
   `wgpu-core-deps-emscripten`), which no Eon target selects.
 - **Versions:** in the original 7.6 pin, each added crates.io package
-  is set to the version in Rune's own lock, the versions eon-yp6vg.46
+  was set to the version in Rune's own lock, the versions eon-yp6vg.46
   qualified. The minimal resolution chose `image 0.25.9` for the workspace's
   lowest declared Rust (1.85), and it lacks the `LoopCount` API that Rune
-  calls. The resolver keeps 15 crates newer than Rune's lock, at
-  semver-compatible versions:
+  calls. In that initial 7.6 pin, the resolver kept 15 crates newer than
+  Rune's lock at semver-compatible versions (by `156ec07c`, Rune's lock
+  already matches `icu_locale_core`, `icu_provider`, `tinystr`, `yoke`,
+  `zerovec`, and `zerovec-derive`):
   - `icu_collections`, `icu_locale_core`, `icu_locale_fallback`,
     `icu_locale_fallback_data`, `icu_normalizer`, `icu_normalizer_data`,
     `icu_properties`, `icu_properties_data`, `icu_segmenter` and
-    `icu_segmenter_data`: 2.4.0, where Rune has 2.3.0;
-  - `icu_provider`: 2.4.0, where Rune has 2.3.1;
+    `icu_segmenter_data`: 2.4.0, where Rune had 2.3.0;
+  - `icu_provider`: 2.4.0, where Rune had 2.3.1;
   - `tinystr` 0.8.5, `yoke` 0.8.4, `zerovec` 0.11.9 and `zerovec-derive`
     0.11.7.
 - **Nix:** `workspaceCargoLock.outputHashes` pins the Rune Git source once
@@ -609,7 +614,9 @@ dependency decision does not establish public-distribution proof.
 - **Licenses:** Rune uses MIT. The cutover adds `stacker 0.1.25` and
   `psm 0.1.31` (MIT OR Apache-2.0), `object 0.37.3` (Apache-2.0 OR MIT)
   and `ar_archive_writer 0.5.1` (Apache-2.0 WITH LLVM-exception). The last
-  two are host build dependencies. `rune-tiny-skia-path` uses BSD-3-Clause.
+  two are host build dependencies. `rune-tiny-skia-path` and Rune's 11
+  embedded Chromium Linux pan cursor PNGs use BSD-3-Clause (attributed in
+  `venus/THIRD_PARTY_NOTICES.md` and `nix/notices/inputs.nix`).
   The original 83 packages added in 7.6 had these licenses:
 
   | Licenses | Count |
@@ -625,8 +632,9 @@ dependency decision does not establish public-distribution proof.
   | Zlib | 1 |
   | MPL-2.0 | 1 |
 
-  The one MPL-2.0 package, `spellbook 0.4.2`, is a wasm32-only Rune
-  dependency. It is locked but built for no Eon target.
+  The one MPL-2.0 package in that 7.6 set, `spellbook 0.4.2`, was a
+  wasm32-only Rune dependency and was dropped from `Cargo.lock` in
+  `eon-yp6vg.73` (zero MPL-2.0 crates remain locked for Rune).
 - **Rust version:** the highest declared `rust-version` among the added
   packages is 1.88 (the parley family and `image 0.25.10`). Rune declares
   none. The workspace builds Venus with Rust 1.100.0, including its clippy
@@ -693,10 +701,10 @@ dependency decision does not establish public-distribution proof.
 
 Minimal Rust 2024 scratch binaries were resolved and checked on Rust 1.96.0.
 Counts include the scratch root; lock counts include cross-target entries, while
-tree counts are unique Linux normal/build output lines. The implemented lock
-contains 336 packages including Venus, `eon-workspace-protocol`, and
-`orbit-protocol`; its current Linux
-normal/build tree has 272 unique lines.
+tree counts are unique Linux normal/build output lines. In that initial
+implementation, the lock held 336 packages including Venus,
+`eon-workspace-protocol`, and `orbit-protocol`, with 272 unique Linux
+normal/build lines (historical baseline before the Rune cutover).
 
 | Complete shape | Exact releases | Lock packages | Linux tree | Disposition |
 |---|---|---:|---:|---|

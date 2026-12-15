@@ -92,6 +92,10 @@ let
     url = "https://raw.githubusercontent.com/Yazelix/eon-rune/156ec07c4945fe575635c0c9fe0e28a6e0dd722c/LICENSE";
     hash = "sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=";
   };
+  runeThirdPartyNotices = pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/Yazelix/eon-rune/156ec07c4945fe575635c0c9fe0e28a6e0dd722c/THIRD_PARTY_NOTICES.md";
+    hash = "sha256-fD68xOMwLVd2dgjZ5VqVrKPrsEYbPiC1+r9oINSeYos=";
+  };
   venusProducer = {
     roots = [ "eon-venus" ];
     manifest = "venus/Cargo.toml";
@@ -124,6 +128,7 @@ let
   };
   venusEmbedded = [
     "system-linker-runtime" "rust-standard-library" "venus-shaders" "openai-logomark" "claude-logomark" "accesskit-chromium"
+    "rune-chromium-cursors"
     "claude-code-mark"
     "codex-symbol"
     "opencode-mark"
@@ -403,6 +408,20 @@ import ./default.nix {
         sed -n '1,9p' ${pkgs.fetchurl { url = "https://raw.githubusercontent.com/AccessKit/accesskit/f3026222559c7f5f46d8f25cb7404de68eb149f0/adapters/atspi-common/src/adapter.rs"; hash = "sha256-Lxp0mJA3kLSgCTSjItGjYziay3xmZOz2uljl3gjvOiA="; }} >> "$out"
         sed -n '1,9p' ${pkgs.fetchurl { url = "https://raw.githubusercontent.com/AccessKit/accesskit/f3026222559c7f5f46d8f25cb7404de68eb149f0/adapters/atspi-common/src/node.rs"; hash = "sha256-j6/MTxOgYcxG6gcKe04kACdIf49VB9dcRJJTyVE25M8="; }} >> "$out"
         sed -n '1,9p' ${pkgs.fetchurl { url = "https://raw.githubusercontent.com/AccessKit/accesskit/f3026222559c7f5f46d8f25cb7404de68eb149f0/accesskit_consumer/src/iterators.rs"; hash = "sha256-RU3mzLVx572DHHIbi6TrdtvvvpcEOr/HJ7kXwrzCiho="; }} >> "$out"
+      ''}" ];
+    }
+    {
+      id = "rune-chromium-cursors";
+      version = "156ec07c4945fe575635c0c9fe0e28a6e0dd722c";
+      source = "https://github.com/Yazelix/eon-rune@156ec07c4945fe575635c0c9fe0e28a6e0dd722c (crates/rune/src/input/cursor/pan_*.png, 11 Chromium-derived Linux pan cursor PNGs)";
+      licenses = [ "BSD-3-Clause" ];
+      notice_files = [ "${pkgs.runCommand "rune-chromium-cursors-notices" { } ''
+        awk '/^## 3\. Chromium Windows Cursor Bitmaps/{on=1} on && /^## / && !/^## 3\. Chromium Windows Cursor Bitmaps/{exit} on{print}' \
+          ${runeThirdPartyNotices} > "$out"
+        grep -qF 'Copyright 2015 The Chromium Authors' "$out"
+        grep -qF 'pan_east.png' "$out"
+        grep -qF 'pan_middle_vertical.png' "$out"
+        grep -qF 'OF SUCH DAMAGE.' "$out"
       ''}" ];
     }
 
