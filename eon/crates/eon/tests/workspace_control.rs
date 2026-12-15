@@ -1,13 +1,13 @@
 use eon_test_support::{poll_until, wait_unix_connect};
 use eon_workspace_protocol::v52::{
-    Action as ProtocolAction, Availability, CTRL, Change, Direction, End, Ended,
-    Failure as ProtocolFailure, Filter, HEADER_BYTES, InvokeIntent, LifecycleResponse,
-    MAX_SESSIONS, Popup, PopupTarget, Request, Response, Runtime, SHIFT, Screen, SendTarget, Sent,
-    Snapshot, Subscribed, SubscriptionMessage, Tab, TabChange, TargetId, TerminalHistory,
-    TerminalInput, TerminalKey, TerminalTarget, TerminalText, VERSION, WorkspaceAction as Action,
-    declared_message_len, decode_lifecycle_response, decode_request, decode_response,
-    decode_subscription_message, encode_lifecycle_response, encode_request, encode_response,
-    encode_subscription_message,
+    Action as ProtocolAction, AttentionState, Availability, CTRL, Change, Direction, End, Ended,
+    EventKind, Failure as ProtocolFailure, Filter, HEADER_BYTES, InvokeIntent, LifecycleResponse,
+    MAX_SESSIONS, Pane, Popup, PopupTarget, Request, Response, Runtime, SHIFT, Screen, SendTarget,
+    Sent, Snapshot, Subscribed, SubscriptionMessage, Tab, TabChange, Tabs, TargetId,
+    TerminalHistory, TerminalInput, TerminalKey, TerminalTarget, TerminalText, VERSION,
+    WorkspaceAction as Action, declared_message_len, decode_lifecycle_response, decode_request,
+    decode_response, decode_subscription_message, encode_lifecycle_response, encode_request,
+    encode_response, encode_subscription_message,
 };
 use eon_workspace_protocol::{CONTROL_TIMEOUT, SESSION_CLEANUP_TIMEOUT, stop};
 use orbit_protocol::management::{
@@ -42,7 +42,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[path = "../../../../runtime/crates/eon-runtime/src/cli/compat_cases_tests.rs"]
@@ -14959,153 +14959,335 @@ fn quit_workspace_with_config(extra_config: &str) -> (PathBuf, TestProcess) {
     (root, supervisor)
 }
 
-// EON-C39 `pane wait` on the real binary, each acceptance row once. Nothing shows when a
-// wait has subscribed, so each round waits longer before closing, ending or reporting what
-// its waits watch; a round with a wait subscribed too late (`unknown-target`, or the window
-// already gone) proves nothing and starts again on a fresh window.
-#[test]
-fn pane_wait_reads_timeouts_refusals_closes_ends_and_real_attention() {
-    let found = (0..6).any(|round| pane_wait_round(Duration::from_millis(50 << round)));
-    assert!(found, "a wait subscribed too late in every round");
+fn pane_wait_window() -> (PathBuf, TestProcess) {
+    let (root, supervisor) = quit_workspace_with_config("[popups.commands]\ncommand = [\"sh\"]");
+    fs::write(root.join("foreground"), "child").unwrap();
+    (root, supervisor)
 }
 
-/// The timeout, a refusal, pane and popup closes, a terminal's end, a delayed first
-/// attention and a met snapshot under `--timeout 0`, finished and error never meeting
-/// needs-input, and the window's END; `false` when a wait subscribed after `delay`.
-fn pane_wait_round(delay: Duration) -> bool {
-    let (root, mut supervisor) =
-        quit_workspace_with_config("[popups.commands]\ncommand = [\"sh\"]");
-    fs::write(root.join("foreground"), "child").unwrap();
-    let command = |words: &str| {
-        let mut command = quit_command(&root);
-        command.args(words.split(' ')).stdout(Stdio::piped());
-        command.stderr(Stdio::piped()).spawn().unwrap()
-    };
-    let eon = |words: &str| command(words).wait_with_output().unwrap();
-    let json = |output: Output| serde_json::from_slice::<serde_json::Value>(&output.stdout);
-    let zero = eon("pane wait p1 --until needs-input --timeout 0 --json");
-    assert_eq!(zero.status.code(), Some(1), "{zero:?}");
-    assert!(stdout(&zero).starts_with(r#"{"schema_version":1,"error":{"code":"wait-timeout""#));
-    let unknown = eon("pane wait p9 --until ended --json");
-    let refusal = r#"{"schema_version":1,"type":"refusal","error":{"code":"unknown-target""#;
-    assert!(unknown.status.code() == Some(3) && stdout(&unknown).starts_with(refusal));
-    let shown = json(eon("popup show commands --json")).unwrap();
-    let popups = shown["tabs"][0]["popups"].as_array().unwrap();
-    let popup = popups.iter().find(|popup| popup["entry"] == "commands");
-    let popup = popup.unwrap()["id"].as_str().unwrap().to_owned();
-    let pane = || {
-        let created = json(eon("pane create --json --no-focus")).unwrap();
-        created["created"]["pane"].as_str().unwrap().to_owned()
-    };
-    let (settled, unmet, kept, last) = (pane(), pane(), pane(), pane());
-    let (p1, untils) = (
-        "p1".to_owned(),
-        ["settled", "needs-input", "settled", "settled"],
+fn finish_pane_wait_window(root: PathBuf, mut supervisor: TestProcess) {
+    wait_for_successful_exit(&mut supervisor.child);
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn stop_pane_wait_window(root: PathBuf, supervisor: TestProcess) {
+    let stopped = pane_wait_command(&root, "window stop w-default --json");
+    assert!(stopped.status.success(), "{stopped:?}");
+    finish_pane_wait_window(root, supervisor);
+}
+
+fn pane_wait_command(root: &Path, words: &str) -> Output {
+    bounded_output(quit_command(root).args(words.split_whitespace()))
+}
+
+fn pane_for_wait(root: &Path) -> String {
+    let output = pane_wait_command(root, "pane create --json --no-focus");
+    let created = collection(&output, "created");
+    created["pane"].as_str().unwrap().to_owned()
+}
+
+fn start_pane_wait(root: &Path, target: &str, until: &str) -> (PaneWaitStream, u64, Tabs) {
+    let generation = generation_runtime(&root.join("r"));
+    let id = generation.file_name().unwrap().to_str().unwrap();
+    let runtime = root.join("q");
+    let path = generation_parent(&runtime).join(id).join("eon.sock");
+    assert_socket_path(&path);
+    let relay = generation_listener(&runtime, id);
+    let control = generation.join("eon.sock");
+    let probe = poll_control(&control, Action::InspectRuntime, WAIT).unwrap();
+    let child = TestProcess::spawn(
+        quit_command(root)
+            .env("EON_RUNTIME_DIR", runtime)
+            .args(format!("pane wait {target} --until {until} --timeout 30").split_whitespace())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        PathBuf::new(),
     );
-    let rows = [&settled, &unmet, &popup, &p1].into_iter().zip(untils);
-    let waits =
-        rows.map(|(at, until)| command(&format!("pane wait {at} --until {until} --timeout 10")));
-    let waits: Vec<_> = waits.collect();
-    // The program file is absent, so `kept` has no attention when this wait subscribes.
-    let first = command(&format!(
-        "pane wait {kept} --until needs-input --timeout 10 --json"
-    ));
-    thread::sleep(delay);
+    let (client, request) = (0..5)
+        .find_map(|_| {
+            let mut fds = [PollFd::new(&relay, PollFlags::IN)];
+            let deadline = Instant::now() + WINDOW_SELECTION_WAIT;
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let limit = Timespec::try_from(remaining).unwrap();
+                match rustix::event::poll(&mut fds, Some(&limit)) {
+                    Err(rustix::io::Errno::INTR) if !remaining.is_zero() => continue,
+                    ready => assert_eq!(ready.unwrap(), 1, "pane wait accept timed out"),
+                }
+                break;
+            }
+            // This blocking listener has one reader and Darwin inherits its blocking mode.
+            let (mut client, _) = relay.accept().unwrap();
+            pane_wait_bound(&client);
+            let request = read_request(&mut client);
+            match decode_request(&request).unwrap().action {
+                ProtocolAction::Subscribe { filter, after } => {
+                    assert!(after.is_none(), "{after:?}");
+                    let mut expected = Filter::default();
+                    expected.targets.push(target.to_owned());
+                    expected.kinds.push(EventKind::Attention);
+                    assert_eq!(filter, expected);
+                    return Some((client, request));
+                }
+                ProtocolAction::Workspace(Action::InspectRuntime) => {}
+                action => panic!("pane wait expected a probe or subscription, got {action:?}"),
+            }
+            pane_wait_forward(&mut client, &probe);
+            None
+        })
+        .expect("pane wait did not subscribe after discovery");
+    fs::remove_file(path).unwrap();
+    let mut upstream = eon_process::socket::connect_unix_stream(&control).unwrap();
+    pane_wait_bound(&upstream);
+    upstream.write_all(&request).unwrap();
+    let mut wait = PaneWaitStream {
+        child,
+        client,
+        upstream,
+    };
+    let (Some(SubscriptionMessage::Subscribed(head)), Some(SubscriptionMessage::Tabs(tabs))) =
+        (wait.frame(), wait.frame())
+    else {
+        panic!("pane wait expected SUBSCRIBED and TABS");
+    };
+    assert_eq!(head.snapshot.unwrap().tab_messages, 1);
+    (wait, head.seq, tabs)
+}
+
+fn pane_wait_bound(stream: &UnixStream) {
+    let timeout = Some(WINDOW_SELECTION_WAIT);
+    eon_process::socket::bound_io(stream, stream.set_read_timeout(timeout)).unwrap();
+    eon_process::socket::bound_io(stream, stream.set_write_timeout(timeout)).unwrap();
+}
+
+fn pane_wait_forward(stream: &mut UnixStream, frame: &[u8]) {
+    match stream.write_all(frame).map_err(|error| error.kind()) {
+        Ok(()) | Err(ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => {}
+        Err(error) => panic!("forward to pane wait: {error}"),
+    }
+}
+
+struct PaneWaitStream {
+    child: TestProcess,
+    client: UnixStream,
+    upstream: UnixStream,
+}
+
+impl PaneWaitStream {
+    fn frame(&mut self) -> Option<SubscriptionMessage> {
+        let frame = read_subscription_frame(&mut self.upstream)?;
+        pane_wait_forward(&mut self.client, &frame);
+        Some(decode_subscription_message(&frame).unwrap())
+    }
+
+    fn attention(&mut self, terminal: &str, after: u64, state: Option<AttentionState>) {
+        let mut last = None;
+        for _ in 0..32 {
+            last = self.frame();
+            let Some(SubscriptionMessage::Event(event)) = &last else {
+                break;
+            };
+            if event.seq > after
+                && matches!(
+                    &event.change,
+                    Change::Attention { target, attention, closed: false, .. }
+                        if target.terminal == terminal
+                            && attention.as_ref().map(|value| value.state) == state
+                )
+            {
+                return;
+            }
+        }
+        panic!(
+            "pane wait awaiting live attention {state:?} for {terminal} after {after}, last frame: {last:?}"
+        );
+    }
+
+    fn end(mut self) -> (Option<End>, Output) {
+        for _ in 0..32 {
+            match self.frame() {
+                Some(SubscriptionMessage::Event(_)) => {}
+                Some(SubscriptionMessage::End(end @ (End::TargetsGone | End::Ended { .. }))) => {
+                    return (Some(end), self.output());
+                }
+                None => return (None, self.output()),
+                frame => panic!("pane wait expected END, got {frame:?}"),
+            }
+        }
+        panic!("pane wait did not receive END within 32 frames");
+    }
+
+    fn output(mut self) -> Output {
+        drop((self.client, self.upstream));
+        child_exit(&mut self.child.child, WINDOW_SELECTION_WAIT).unwrap();
+        self.child.wait_with_output().unwrap()
+    }
+}
+
+fn pane_wait_window_end_is_late(ended: &[Output]) -> Result<bool, String> {
+    for output in ended {
+        if String::from_utf8_lossy(&output.stderr).contains("event connection lost") {
+            return Err(format!("a wait lost its connection: {output:?}"));
+        }
+    }
+    Ok(ended.iter().any(|output| output.status.code() == Some(4)))
+}
+
+fn pane_wait_snapshot_pane<'a>(tabs: &'a Tabs, target: &str) -> &'a Pane {
+    tabs.tabs
+        .iter()
+        .flat_map(|tab| &tab.columns)
+        .flat_map(|column| &column.panes)
+        .find(|pane| pane.id == target)
+        .unwrap()
+}
+
+fn pane_wait_result(output: &Output) -> (Option<i32>, &str) {
+    (output.status.code(), stdout(output))
+}
+
+fn pane_wait_error(output: &Output, code: i32, prefix: &[u8]) {
+    assert_eq!(pane_wait_result(output), (Some(code), ""), "{output:?}");
+    assert!(output.stderr.starts_with(prefix), "{output:?}");
+}
+
+#[test]
+fn pane_wait_rejects_connection_loss_in_window_end_rows() {
+    let (root, supervisor) = pane_wait_window();
+    let lost = start_pane_wait(&root, "p1", "ended").0.output();
+    stop_pane_wait_window(root, supervisor);
+    assert_eq!(pane_wait_result(&lost), (Some(4), ""), "{lost:?}");
+    let stderr = String::from_utf8_lossy(&lost.stderr);
+    assert!(stderr.contains("no complete end message"), "{lost:?}");
+    let diagnostic =
+        pane_wait_window_end_is_late(&[lost]).expect_err("a lost stream is a failed END row");
+    assert!(diagnostic.starts_with("a wait lost its connection"));
+}
+
+#[test]
+fn pane_wait_subscribes_before_first_attention() {
+    let (root, supervisor) = pane_wait_window();
+    let kept = pane_for_wait(&root);
+    let words = format!("pane wait {kept} --until needs-input");
+    let publish = || {
+        pane_wait_program(&root, "blocked", SystemTime::now());
+        let visible = pane_wait_command(&root, &format!("{words} --timeout 5"));
+        assert_eq!(pane_wait_result(&visible), (Some(0), "needs-input\n"));
+    };
+    let (mut first, seq, tabs) = start_pane_wait(&root, &kept, "needs-input --json");
+    let initial = pane_wait_snapshot_pane(&tabs, &kept);
+    assert!(
+        initial.attention.is_none(),
+        "first attention was already in the subscription snapshot"
+    );
+    publish();
+    first.attention(&initial.session, seq, Some(AttentionState::NeedsInput));
+    let first = first.output();
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    assert_eq!(collection(&first, "attention")["state"], "needs-input");
+    let met = pane_wait_command(&root, &format!("{words} --timeout 0"));
+    assert_eq!(pane_wait_result(&met), (Some(0), "needs-input\n"));
+    stop_pane_wait_window(root, supervisor);
+}
+
+#[test]
+fn pane_wait_reads_timeouts_refusals_closes_ends_and_real_attention() {
+    // The forced late round proves the driver can recover with a fresh window.
+    let mut outcomes = Vec::new();
+    let _ = [true, false].into_iter().any(|close_before_subscribe| {
+        let on_time = pane_wait_round(close_before_subscribe);
+        outcomes.push(on_time);
+        on_time
+    });
+    assert_eq!(outcomes, [false, true]);
+}
+
+fn pane_wait_round(close_before_subscribe: bool) -> bool {
+    let (root, supervisor) = pane_wait_window();
+    let eon = |words: &str| pane_wait_command(&root, words);
+    let settled = pane_for_wait(&root);
+    if close_before_subscribe {
+        assert!(eon(&format!("pane close {settled} --yes")).status.success());
+        let late = eon(&format!("pane wait {settled} --until settled --timeout 5"));
+        pane_wait_error(&late, 3, b"error unknown-target: ");
+        stop_pane_wait_window(root, supervisor);
+        return false;
+    }
+
+    let zero = eon("pane wait p1 --until needs-input --timeout 0 --json");
+    json_error(&zero, "wait-timeout", 1);
+    let refusal = eon("pane wait p9 --until ended --json");
+    json_error(&refusal, "unknown-target", 3);
+    assert_eq!(collection(&refusal, "type"), "refusal");
+
+    let tabs = collection(&eon("popup show commands --json"), "tabs");
+    let popups = tabs[0]["popups"].as_array().unwrap();
+    let commands = popups.iter().find(|popup| popup["entry"] == "commands");
+    let popup = commands.unwrap()["id"].as_str().unwrap();
+    let [unmet, kept] = std::array::from_fn(|_| pane_for_wait(&root));
+    let targets = [&*settled, &*unmet, popup, "p1"];
+    let until = ["settled", "needs-input", "settled", "settled"];
+    let waits = std::array::from_fn::<_, 4, _>(|i| start_pane_wait(&root, targets[i], until[i]).0);
     // A pane closes only once the popup is gone.
     assert!(eon(&format!("popup hide {popup}")).status.success());
     for target in [&settled, &unmet] {
         assert!(eon(&format!("pane close {target} --yes")).status.success());
     }
-    // p1's terminal ends while other panes keep the window.
     fs::write(root.join("exit-initial"), "").unwrap();
-    let outputs: Vec<_> = waits
-        .into_iter()
-        .map(|wait| wait.wait_with_output().unwrap())
-        .collect();
-    let late = outputs
-        .iter()
-        .any(|output| output.stderr.starts_with(b"error unknown-target"));
-    fs::write(root.join("program"), "blocked").unwrap();
-    let first = json(first.wait_with_output().unwrap()).unwrap();
-    if !late {
-        let shown: Vec<_> = outputs
-            .iter()
-            .map(|output| (output.status.code(), stdout(output)))
-            .collect();
-        let none = (Some(0), "none\n");
-        assert_eq!(shown, [none, (Some(3), ""), none, none], "{outputs:?}");
-        assert!(outputs[1].stderr.starts_with(b"error target-gone: "));
-        assert_eq!(first["attention"]["state"], "needs-input");
-        let met = eon(&format!("pane wait {kept} --until needs-input --timeout 0"));
-        assert_eq!(
-            (met.status.code(), stdout(&met)),
-            (Some(0), "needs-input\n")
-        );
-        // From no attention, a finished or errored agent meets attention and never
-        // needs-input. Last, a wait sees `kept`'s error give way to a live none, then its
-        // close, which reports nothing: none stays the last attention.
-        for (program, state) in [("done", "finished"), ("error", "error"), ("", "")] {
-            let live = program
-                .is_empty()
-                .then(|| command(&format!("pane wait {kept} --until ended --timeout 10")));
-            thread::sleep(delay * u32::from(live.is_some()));
-            fs::write(root.join("program"), "none").unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                let shown = eon(&format!("pane wait {kept} --until settled --timeout 0"));
-                if !shown.status.success() {
-                    break;
-                }
-                assert!(Instant::now() < deadline, "{shown:?} stayed settled");
-                thread::sleep(Duration::from_millis(50));
-            }
-            if let Some(live) = live {
-                assert!(eon(&format!("pane close {kept} --yes")).status.success());
-                let live = live.wait_with_output().unwrap();
-                assert_eq!(
-                    (live.status.code(), stdout(&live)),
-                    (Some(0), "none\n"),
-                    "{live:?}"
-                );
-                break;
-            }
-            fs::write(root.join("program"), program).unwrap();
-            let attention = format!("pane wait {kept} --until attention --timeout 10");
-            // The previous row's state stands until the next poll reports this one.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while stdout(&eon(&attention)) != format!("{state}\n") {
-                assert!(Instant::now() < deadline, "{state} was never reported");
-                thread::sleep(Duration::from_millis(50));
-            }
-            let unmet = eon(&format!(
-                "pane wait {kept} --until needs-input --timeout 0.5"
-            ));
-            assert!(
-                unmet.status.code() == Some(1) && unmet.stderr.starts_with(b"error wait-timeout: ")
-            );
+    let outputs = waits.map(|wait| wait.end().1);
+    let none = (Some(0), "none\n");
+    let shown = outputs.each_ref().map(pane_wait_result);
+    assert_eq!(shown, [none, (Some(3), ""), none, none], "{outputs:?}");
+    assert!(outputs[1].stderr.starts_with(b"error target-gone: "));
+
+    let (mut live, seq, tabs) = start_pane_wait(&root, &kept, "ended");
+    let terminal = &pane_wait_snapshot_pane(&tabs, &kept).session;
+    let mut modified = SystemTime::now();
+    for (program, state, expected) in [
+        ("done", Some(AttentionState::Finished), "finished\n"),
+        ("none", None, ""),
+        ("error", Some(AttentionState::Error), "error\n"),
+        ("none", None, ""),
+    ] {
+        modified += Duration::from_secs(1);
+        pane_wait_program(&root, program, modified);
+        live.attention(terminal, seq, state);
+        if state.is_some() {
+            let shown = eon(&format!("pane wait {kept} --until attention --timeout 0"));
+            assert_eq!(pane_wait_result(&shown), (Some(0), expected), "{shown:?}");
+            let unmet = format!("pane wait {kept} --until needs-input --timeout 0.5");
+            pane_wait_error(&eon(&unmet), 1, b"error wait-timeout: ");
         }
     }
-    let ending = ["ended", "settled"]
-        .map(|until| command(&format!("pane wait {last} --until {until} --timeout 10")));
-    thread::sleep(delay);
+    let last = pane_for_wait(&root);
+    assert!(eon(&format!("pane close {kept} --yes")).status.success());
+    assert_eq!(pane_wait_result(&live.end().1), none);
+
+    let ended = start_pane_wait(&root, &last, "ended").0;
+    let (settled, _, tabs) = start_pane_wait(&root, &last, "settled");
+    let attention = &pane_wait_snapshot_pane(&tabs, &last).attention;
+    assert_eq!(attention, &None, "window END baseline");
     assert!(eon("quit --all --json").status.success());
-    let ended = ending.map(|wait| wait.wait_with_output().unwrap());
-    wait_for_successful_exit(&mut supervisor.child);
-    fs::remove_dir_all(root).unwrap();
-    let shown = ended
-        .each_ref()
-        .map(|output| (output.status.code(), stdout(output)));
-    // A wait that found the window gone subscribed late; a lost connection is a failure.
-    let lost = ended
-        .iter()
-        .find(|output| String::from_utf8_lossy(&output.stderr).contains("event connection lost"));
-    assert!(lost.is_none(), "a wait lost its connection: {lost:?}");
-    if late || shown.iter().any(|(status, _)| *status == Some(4)) {
-        return false;
-    }
-    assert_eq!(shown, [(Some(0), "none\n"), (Some(3), "")], "{ended:?}");
-    assert!(ended[1].stderr.starts_with(b"error target-gone: "));
+    let [(ended, first), (settled, second)] = [ended, settled].map(PaneWaitStream::end);
+    let outputs = [first, second];
+    finish_pane_wait_window(root, supervisor);
+    let late = pane_wait_window_end_is_late(&outputs).unwrap_or_else(|error| panic!("{error}"));
+    assert!(!late, "{outputs:?}");
+    assert!(matches!(ended, Some(End::Ended { .. })), "{ended:?}");
+    assert_eq!(settled, ended, "{outputs:?}");
+    let shown = outputs.each_ref().map(pane_wait_result);
+    assert_eq!(shown, [none, (Some(3), "")], "{outputs:?}");
+    assert!(outputs[1].stderr.starts_with(b"error target-gone: "));
     true
+}
+
+fn pane_wait_program(root: &Path, value: &str, modified: SystemTime) {
+    let pending = root.join("program-next");
+    let mut file = fs::File::create(&pending).unwrap();
+    file.write_all(value.as_bytes()).unwrap();
+    file.set_modified(modified).unwrap();
+    fs::rename(pending, root.join("program")).unwrap();
 }
 
 fn open_quit_window(root: &Path) -> String {
