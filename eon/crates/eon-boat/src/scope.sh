@@ -1,44 +1,5 @@
 # shellcheck shell=bash
 # Shared process glue; Rust selects class, cap and reclaim threshold.
-unit='' aslice='' scope=()
-scope_setup() {
-  local cg='' s
-  if command -v systemd-run >/dev/null 2>&1 && systemctl --user show -p Version >/dev/null 2>&1; then
-    { read -r cg </proc/self/cgroup; } 2>/dev/null
-    case $cg in
-      */agent.slice/agent-*.slice/*) s=${cg#*/agent.slice/}; s=${s%%/*}; [[ $s =~ ^agent-[A-Za-z0-9_]+\.slice$ ]] && aslice=$s ;;
-    esac
-    unit=heavy-$$-${EPOCHREALTIME//[!0-9]/}
-    # Rune's own watcher stops at a memory.peak of 7.9 GiB, which counts clean page cache: its B7
-    # workspace build stopped at 8.49 GB with 3.8 GB anon and 4.5 GB inactive file (2026-11-18).
-    # MemoryHigh one GiB under the cap makes the kernel reclaim that cache first; the cap, the swap
-    # rule and the stop are unchanged.
-    mhigh=()
-    [ "${mhigh_gib:-0}" -eq 0 ] || mhigh=(-p "MemoryHigh=${mhigh_gib}G")
-    # shellcheck disable=SC2154 # eon-b1e8b: no caller sets mcap
-    scope=(systemd-run --user --scope --quiet --unit "$unit" ${aslice:+"--slice=$aslice"}
-      -p "MemoryMax=${mcap}G" "${mhigh[@]}" -p MemorySwapMax=0 -p OOMPolicy=kill --)
-  else
-    echo "heavy.sh: no user systemd here; this run has no memory cap" >&2
-  fi
-  command -v choom >/dev/null 2>&1 && scope+=(choom -n 1000 --)
-}
-
-scope_end() {
-  local i=0 k v as
-  while :; do
-    # shellcheck disable=SC2034 # eon-b1e8b: no caller reads mres
-    as='' mres=''
-    while IFS='=' read -r k v; do
-      # shellcheck disable=SC2034 # eon-b1e8b: no caller reads mres
-      case $k in ActiveState) as=$v ;; Result) mres=$v ;; esac
-    done < <(systemctl --user show -p ActiveState -p Result "$unit.scope" 2>/dev/null)
-    case $as in active|activating|deactivating) [ "$i" -lt 20 ] && { i=$((i + 1)); sleep 0.1; continue; } ;; esac
-    break
-  done
-  [ "$as" = failed ] && systemctl --user reset-failed "$unit.scope" 2>/dev/null
-}
-
 # Keep the workload cgroup alive until the outside observer reads its counters.
 boat_scope_controller() {
   local managed_scope=$1 cap=$2 high=$3 margin=$4 kernel_reader=$5
