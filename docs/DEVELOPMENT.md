@@ -1586,19 +1586,44 @@ Venus's separate `EON_VENUS_FRAME_TIMINGS` file diagnostic is described in
 #### Pressure and telemetry
 
 Every response run writes `DIR/telemetry.tsv`: once a second, and at each warm
-case's `begin` and `end`, the host's CPU/IO/memory PSI totals, `pswpin`,
+case's `begin`, `measure` (after warm-up), `stop` (before its workers are
+signalled) and `end`, the host's CPU/IO/memory PSI totals, `pswpin`,
 `pswpout`, `pgmajfault`, `MemAvailable`, `Dirty`, `Writeback`, `SwapFree`,
-the bench's own cgroup memory, swap and OOM events, free space on the pressure
-filesystem, and per command name the CPU ticks, major faults, RSS, swap and
-written bytes of the processes the probe owns: those it launched and every
+the bench's own cgroup memory, swap, `memory.swap.max`, OOM and
+`memory.high` events, reclaimed pages (`pgsteal`) and anonymous refaults
+(`workingset_refault_anon`), free space on the pressure filesystem, and per
+command name the CPU ticks, major faults, RSS, swap and written bytes of the
+processes the probe owns: those it launched and every
 private process that sent a trace record (Venus, the supervisor, Orbit hosts,
 Sway, D-Bus and fixtures), each checked against its recorded start time. It
 reads no terminal contents and no other process's memory or environment.
-`result.json` `pressure_cases` gives each warm case its stall time and share
-per PSI line, swap-in/out pages, major faults, peak dirty/writeback and
-minimum available memory from its begin to its end, OOM events, owned-process
-deltas (per process, so one that exits mid-case keeps its share) and peaks,
-and each worker's report.
+`result.json` `pressure_cases` gives each warm case, over its measured span
+from `measure_ns` to `stop_ns`, its stall time and share per PSI line,
+swap-in/out pages, major faults, peak dirty/writeback, minimum available
+memory, OOM and `memory.high` events, reclaimed pages, anonymous refaults,
+owned-process deltas (per process, so one that exits mid-case keeps its
+share) and peaks, and each worker's report. `begin_ns` and `end_ns` bound the
+whole window. Peaks and minima cover samples read inside the span, and a
+sample read across `measure` or `stop` stays out. For the memory profile,
+`cgroup_reclaim_attained` is true when the cgroup both reclaimed pages and
+refaulted anonymous pages back in over the span, and false when either count
+stayed flat. It is null outside the memory profile, when the case never
+measured, or when either count is unreadable. It is cgroup-wide evidence, the
+hog included, and host-wide reclaim can produce it while the cgroup is below
+`memory.high`. The `owned` `major_faults` and `peak_swap_kb` of Eon's
+processes support it, but alone they do not prove that Eon swapped pages back
+in. A case that failed before measuring (a refused start, a worker that did not
+start, a guard that tripped during warm-up, or a failure just after its
+`measure` snapshot) still keeps its record, with the reason in `aborted`, null
+`measure_ns` and `stop_ns`, and deltas and peaks over the whole window, its
+`begin` and warm-up included.
+
+Each worker report gives its `work` and, from `/proc/self/io`, its
+`write_bytes` and `cancelled_write_bytes`. The worker reads them after it has
+closed its file, which cancels the file's remaining dirty pages, so
+`write_bytes` minus `cancelled_write_bytes` is what went toward the disk,
+while the writer's `work` counts bytes handed to the page cache. On macOS,
+`write_bytes` comes from `proc_pid_rusage` and there is no cancelled count.
 
 `--pressure` runs each warm case's samples inside its own pressure window; the
 cold popup and dialog controls are not under pressure. Workers are separate
@@ -1612,22 +1637,26 @@ at most one 4 KiB metadata file per worker behind.
 | Profile | Load | Bounds |
 | --- | --- | --- |
 | `cpu-half`, `cpu-all` | spinning threads, half or all of the allowed CPUs | `--pressure-seconds` 10..120 (default 60) per case |
-| `disk` | per worker pair: one buffered writer rewriting one file of at most 512 MiB, and one loop of 4 KiB file create, write, fsync, rename, directory fsync and removal | `--pressure-workers` 1..2 pairs, at most 2 GiB allocated; `DIR/pressure` must be on a real filesystem (not tmpfs) with 15 GiB free |
-| `memory` | one process keeping `--pressure-memory-mib` of pages resident | refuses unless the bench's cgroup sets `memory.max` and `memory.swap.max`, the request plus the cgroup's current use and 512 MiB stays within `memory.max`, and host `MemAvailable` covers the request plus the guard and 512 MiB |
+| `disk` | per worker pair: one buffered writer rewriting one file of at most 512 MiB in place, never truncating it, and one loop of 4 KiB file create, write, fsync, rename, directory fsync and removal | `--pressure-workers` 1..2 pairs, at most 2 GiB allocated; `DIR/pressure` must be on a real filesystem (not tmpfs) with 15 GiB free |
+| `memory` | one process keeping `--pressure-memory-mib` of pages resident | refuses unless the bench's cgroup sets `memory.max` and `memory.swap.max`, `memory.high` reads as `max` or a byte count, the request plus the cgroup's current use and 512 MiB stays within `memory.max`, what the cgroup would hold above `memory.high` plus 512 MiB fits both the cgroup's remaining swap and host `SwapFree`, and host `MemAvailable` covers the request plus the guard and 512 MiB |
 
 Run memory pressure inside a delegated scope so the hog, the driver and Eon
 share one bounded hierarchy, for example
-`systemd-run --user --scope -p MemoryMax=6G -p MemorySwapMax=4G eon-bench response ...`.
+`systemd-run --user --scope -p MemoryHigh=4G -p MemoryMax=6G -p MemorySwapMax=4G eon-bench response ...`.
+Above `MemoryHigh` the cgroup reclaims its own pages, and host-wide reclaim
+can reach it below that too, so read `cgroup_reclaim_attained` as what the
+span showed, whichever side of `MemoryHigh` the hog sat on.
 The driver and capture then share that limit; record it with the result.
 A window does not start when a guard already holds. While it runs, the
 telemetry thread kills its workers at once, whatever the measurement is
 doing, and the case and run fail with the reason (teardown continues), when
 host `MemAvailable` falls to `--guard-available-mib` (default 6144; lower it
 only inside a disposable VM), when the pressure filesystem drops below 10 GiB
-free, on any new OOM event in the bench's cgroup, when a counter a guard
+free, on any new OOM event in the bench's cgroup, when memory pressure's swap
+room in the cgroup or on the host falls to 256 MiB, when a counter a guard
 needs becomes unreadable, or when telemetry falls more than 5 s behind or
-cannot be written. A failed telemetry write fails a run without pressure
-too. The tool
+cannot be written. The `measure` and `stop` snapshots go through the same
+guards. A failed telemetry write fails a run without pressure too. The tool
 needs no root, IO controller, sysctl, swap or scheduler change, and does not
 use `ionice`, which has no effect under kyber. Pressure runs generate their own
 load and run at normal caps without a quiet-window booking.

@@ -238,13 +238,12 @@ fn free_bytes(path: &Path) -> Option<u64> {
     Some(stat.f_bavail as u64 * stat.f_bsize as u64)
 }
 
-/// Why a profile cannot start here, checked before every pressure window;
-/// `available_kb` is the host's MemAvailable.
+/// Why a profile cannot start here, checked before each window against the snapshot `now`.
 fn preflight(
     settings: &Settings,
     directory: &Path,
     cgroup: Option<&Path>,
-    available_kb: Option<u64>,
+    now: &Snapshot,
 ) -> Result {
     match settings.profile {
         Profile::None | Profile::CpuHalf | Profile::CpuAll => Ok(()),
@@ -270,17 +269,14 @@ fn preflight(
             let cgroup = cgroup.ok_or("memory pressure needs a cgroup v2 hierarchy")?;
             let read = |name: &str| fs::read_to_string(cgroup.join(name)).ok();
             let max = read("memory.max").as_deref().and_then(limit);
-            let swap = read("memory.swap.max").as_deref().and_then(limit);
-            let (Some(max), Some(_)) = (max, swap) else {
+            let (Some(max), Some(_)) = (max, now.swap_max) else {
                 return Err(format!(
                     "memory pressure needs memory.max and memory.swap.max on {}; run under \
                      systemd-run --user --scope -p MemoryMax=... -p MemorySwapMax=...",
                     cgroup.display()
                 ));
             };
-            let current = read("memory.current")
-                .as_deref()
-                .and_then(limit)
+            let current = now.cgroup[0]
                 .ok_or_else(|| format!("{} has no memory.current", cgroup.display()))?;
             let request = settings.memory_mib * MIB;
             if current + request + MEMORY_HEADROOM > max {
@@ -292,8 +288,24 @@ fn preflight(
                     max / MIB
                 ));
             }
+            // Swap must hold what reclaim moves above memory.high, with headroom to spare.
+            let high = read("memory.high").unwrap_or_default();
+            let high = limit(&high).or((high.trim() == "max").then_some(max));
+            let high =
+                high.ok_or_else(|| format!("unusable memory.high in {}", cgroup.display()))?;
+            let excess = (current + request).saturating_sub(high.min(max));
+            let room = now.swap_room().unwrap_or(0);
+            if excess + MEMORY_HEADROOM > room {
+                return Err(format!(
+                    "--pressure-memory-mib {} needs {} MiB of swap room above memory.high, but \
+                     the cgroup and host leave {} MiB (unreadable counts as none)",
+                    settings.memory_mib,
+                    (excess + MEMORY_HEADROOM) / MIB,
+                    room / MIB
+                ));
+            }
             let available =
-                available_kb.ok_or("MemAvailable is missing from /proc/meminfo")? * 1024;
+                now.memory[0].ok_or("MemAvailable is missing from /proc/meminfo")? * 1024;
             if available < request + settings.guard_available_mib * MIB + MEMORY_HEADROOM {
                 return Err(format!(
                     "--pressure-memory-mib {} would leave the host's {} MiB MemAvailable \
@@ -330,11 +342,15 @@ struct Snapshot {
     memory: [Option<u64>; 4],
     /// memory.current, memory.swap.current, oom + oom_kill events.
     cgroup: [Option<u64>; 3],
+    /// memory.swap.max, None when unlimited or unreadable.
+    swap_max: Option<u64>,
+    /// memory.events high, memory.stat pgsteal and workingset_refault_anon.
+    reclaim: [Option<u64>; 3],
     free: Option<u64>,
     /// Owned processes by PID and start time, with their command names.
     processes: BTreeMap<(u32, String), (String, Process)>,
 }
-const COLUMNS: &str = "at_ns\tkind\tlabel\tcpu_some_us\tio_some_us\tio_full_us\tmemory_some_us\tmemory_full_us\tpswpin\tpswpout\tpgmajfault\tmem_available_kb\tdirty_kb\twriteback_kb\tswap_free_kb\tcgroup_current\tcgroup_swap\tcgroup_oom\tfree_bytes\tprocesses";
+const COLUMNS: &str = "at_ns\tkind\tlabel\tcpu_some_us\tio_some_us\tio_full_us\tmemory_some_us\tmemory_full_us\tpswpin\tpswpout\tpgmajfault\tmem_available_kb\tdirty_kb\twriteback_kb\tswap_free_kb\tcgroup_current\tcgroup_swap\tcgroup_oom\tcgroup_swap_max\tcgroup_high\tcgroup_reclaimed\tcgroup_anon_refaults\tfree_bytes\tprocesses";
 impl Snapshot {
     fn read(cgroup: Option<&Path>, directory: &Path, owned: &[(u32, String)]) -> Self {
         let read = |path: &str| fs::read_to_string(path).unwrap_or_default();
@@ -345,6 +361,7 @@ impl Snapshot {
         let meminfo = read("/proc/meminfo");
         let group = |name: &str| cgroup.and_then(|c| fs::read_to_string(c.join(name)).ok());
         let events = group("memory.events");
+        let stat = group("memory.stat").unwrap_or_default();
         let processes = owned
             .iter()
             .filter_map(|(pid, identity)| {
@@ -360,13 +377,27 @@ impl Snapshot {
             cgroup: [
                 group("memory.current").as_deref().and_then(limit),
                 group("memory.swap.current").as_deref().and_then(limit),
-                events.map(|text| {
-                    keyed(&text, "oom").unwrap_or(0) + keyed(&text, "oom_kill").unwrap_or(0)
+                events.as_deref().map(|text| {
+                    keyed(text, "oom").unwrap_or(0) + keyed(text, "oom_kill").unwrap_or(0)
                 }),
+            ],
+            swap_max: group("memory.swap.max").as_deref().and_then(limit),
+            reclaim: [
+                events.as_deref().and_then(|text| keyed(text, "high")),
+                keyed(&stat, "pgsteal"),
+                keyed(&stat, "workingset_refault_anon"),
             ],
             free: free_bytes(directory),
             processes,
         }
+    }
+    /// Swap the cgroup may still use, bounded by the host's free swap.
+    fn swap_room(&self) -> Option<u64> {
+        Some(
+            self.swap_max?
+                .saturating_sub(self.cgroup[1]?)
+                .min(self.memory[3]? * 1024),
+        )
     }
     fn row(&self, kind: &str, label: &str) -> String {
         let cell = |value: &Option<u64>| value.map(|n| n.to_string()).unwrap_or_default();
@@ -377,6 +408,8 @@ impl Snapshot {
             .chain(&self.vm)
             .chain(&self.memory)
             .chain(&self.cgroup)
+            .chain([&self.swap_max])
+            .chain(&self.reclaim)
             .chain([&self.free])
         {
             row.push('\t');
@@ -469,6 +502,14 @@ fn guard(settings: &Settings, now: &Snapshot, oom_baseline: Option<u64>) -> Opti
             ));
         }
     }
+    // Half the headroom preflight left beyond the hog's swap stays free for the kill.
+    let room = now.swap_room().unwrap_or(0);
+    if settings.profile == Profile::Memory && room <= MEMORY_HEADROOM / 2 {
+        return Some(format!(
+            "swap room is down to {} MiB (unreadable counts as none)",
+            room / MIB
+        ));
+    }
     match (now.cgroup[2], oom_baseline) {
         (Some(now), Some(before)) if now > before => Some(format!(
             "{} new OOM events in the bench's cgroup",
@@ -489,8 +530,8 @@ struct Peaks {
     min_available_kb: Option<u64>,
     /// Peak RSS and swap summed per command name.
     owned: BTreeMap<String, (u64, u64)>,
-    /// Each owned process's last counters, kept after it exits.
-    last: BTreeMap<(u32, String), (String, Process)>,
+    /// Each owned process's newest snapshot time and name, and highest cumulative counters.
+    last: BTreeMap<(u32, String), (u64, String, Process)>,
 }
 impl Peaks {
     fn add(&mut self, snapshot: &Snapshot) {
@@ -507,8 +548,13 @@ impl Peaks {
             peak.0 = peak.0.max(process.rss_kb);
             peak.1 = peak.1.max(process.swap_kb);
         }
-        for (key, process) in &snapshot.processes {
-            self.last.insert(key.clone(), process.clone());
+        for (key, (name, process)) in &snapshot.processes {
+            let entry = (snapshot.at, name.clone(), process.clone());
+            let (at, seen, last) = self.last.entry(key.clone()).or_insert(entry);
+            (*at, *seen) = (*at, seen.clone()).max((snapshot.at, name.clone())); // newest name
+            last.cpu_ticks = last.cpu_ticks.max(process.cpu_ticks);
+            last.major_faults = last.major_faults.max(process.major_faults);
+            last.write_bytes = last.write_bytes.max(process.write_bytes);
         }
     }
 }
@@ -530,13 +576,39 @@ impl Worker {
     }
 }
 
-/// The case being measured, with its OOM baseline and the peaks since its begin.
+/// The case being measured, with its OOM baseline and its peaks since begin, then since measure.
+#[derive(Default)]
 struct Active {
     case: String,
     oom: Option<u64>,
     /// Whether workers run, so guards apply.
     guarded: bool,
+    /// Samples read after `began` join `lifecycle` and those read after `since` the peaks.
+    began: u64,
+    since: Option<u64>,
     peaks: Peaks,
+    /// Every sample and boundary that lands from begin to stop, for a window that never measured.
+    lifecycle: Peaks,
+}
+impl Active {
+    /// A late sample counts by when its read `started`, which `began` and `since` bound.
+    fn add(&mut self, started: u64, sample: &Snapshot) {
+        if let Some(since) = self.since.filter(|_| started > self.began) {
+            self.lifecycle.add(sample);
+            if started > since {
+                self.peaks.add(sample);
+            }
+        }
+    }
+    /// Crosses `measure`, which restarts the peaks at `boundary`, or `stop`, which freezes them.
+    fn cross(&mut self, started: u64, boundary: &Snapshot, measure: bool) {
+        self.lifecycle.add(boundary);
+        if measure {
+            self.peaks = Peaks::default();
+        }
+        self.peaks.add(boundary);
+        self.since = measure.then_some(started);
+    }
 }
 
 /// The state the sampler thread shares with the driver.
@@ -574,6 +646,20 @@ impl Shared {
         }
         first
     }
+    /// Trips `reason` first, so a blocked write never delays a kill, then trips on a lost row.
+    fn record(&self, snapshot: &Snapshot, kind: &str, label: &str, reason: Option<String>) {
+        let tripped = reason.map(|reason| (snapshot.row("abort", &reason), self.trip(reason)));
+        let written = self.write(&snapshot.row(kind, label));
+        if let Some((row, true)) = tripped {
+            let _ = self.write(&row);
+        }
+        if let Err(error) = written {
+            let row = snapshot.row("abort", &error);
+            if self.trip(error) {
+                let _ = self.write(&row);
+            }
+        }
+    }
     fn aborted(&self) -> Result<Option<String>> {
         Ok(self.abort.lock().map_err(failure)?.clone())
     }
@@ -585,7 +671,11 @@ pub(crate) struct Window {
     guarded: bool,
     deadline: Instant,
     begin: Snapshot,
+    /// Taken after warm-up: where the measured span starts.
+    measure: Option<Snapshot>,
     directory: PathBuf,
+    /// Whether this window made `directory`, so cleanup removes only its own.
+    created: bool,
     shared: Arc<Shared>,
 }
 impl Drop for Window {
@@ -601,7 +691,7 @@ impl Drop for Window {
         if let Ok(mut active) = self.shared.active.lock() {
             *active = None;
         }
-        let _ = fs::remove_dir_all(&self.directory);
+        let _ = self.created.then(|| fs::remove_dir_all(&self.directory));
     }
 }
 
@@ -635,13 +725,8 @@ impl Pressure {
             .mode(0o700)
             .create(&directory)
             .map_err(failure)?;
-        let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
-        preflight(
-            settings,
-            &directory,
-            cgroup.as_deref(),
-            keyed(&meminfo, "MemAvailable"),
-        )?;
+        let now = Snapshot::read(cgroup.as_deref(), &directory, &[]);
+        preflight(settings, &directory, cgroup.as_deref(), &now)?;
         let mut file = File::create(out.join("telemetry.tsv")).map_err(failure)?;
         writeln!(file, "{COLUMNS}").map_err(failure)?;
         let shared = Arc::new(Shared {
@@ -727,11 +812,6 @@ impl Pressure {
         if let Some(reason) = self.shared.aborted()? {
             return Err(format!("pressure was aborted earlier: {reason}"));
         }
-        let directory = self.directory.join(case);
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&directory)
-            .map_err(failure)?;
         let workers = self.workers();
         let mut window = Window {
             case: case.to_owned(),
@@ -739,16 +819,32 @@ impl Pressure {
             // Set again when the workers start.
             deadline: Instant::now(),
             begin: self.snapshot(),
-            directory,
+            measure: None,
+            directory: self.directory.join(case),
+            created: false,
             shared: self.shared.clone(),
         };
-        self.shared.write(&window.begin.row("begin", case))?;
+        match self.launch(&mut window, workers) {
+            Ok(()) => Ok(window),
+            Err(error) => Err(self.close(window, Some(error)).err().unwrap_or_default()),
+        }
+    }
+
+    /// Starts and warms up `window`'s workers, then takes its `measure` snapshot.
+    fn launch(&mut self, window: &mut Window, workers: Vec<(&'static str, u64)>) -> Result {
+        let case = window.case.clone();
+        self.shared.write(&window.begin.row("begin", &case))?;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&window.directory)
+            .map_err(failure)?;
+        window.created = true;
         if window.guarded {
             preflight(
                 &self.settings,
                 &self.directory,
                 self.cgroup.as_deref(),
-                window.begin.memory[0],
+                &window.begin,
             )?;
             if let Some(reason) = guard(&self.settings, &window.begin, window.begin.cgroup[2]) {
                 return Err(format!("{case} cannot start under pressure: {reason}"));
@@ -757,9 +853,12 @@ impl Pressure {
         let mut peaks = Peaks::default();
         peaks.add(&window.begin);
         *self.shared.active.lock().map_err(failure)? = Some(Active {
-            case: case.to_owned(),
+            case: case.clone(),
             oom: window.begin.cgroup[2],
             guarded: window.guarded,
+            began: window.begin.at,
+            since: Some(window.begin.at),
+            lifecycle: peaks.clone(),
             peaks,
         });
         window.deadline = Instant::now() + Duration::from_secs(self.settings.seconds);
@@ -773,7 +872,8 @@ impl Pressure {
                 amount,
                 &window.directory,
                 &report,
-            )?;
+            )
+            .map_err(|error| format!("{kind} pressure worker did not start: {error}"))?;
             self.shared.workers.lock().map_err(failure)?.push(Worker {
                 kind,
                 child,
@@ -787,8 +887,25 @@ impl Pressure {
                 thread::sleep(Duration::from_millis(50));
             }
         }
-        self.check(&window)?;
-        Ok(window)
+        // A failed warm-up writes no measure row.
+        self.check(window)?;
+        let measure = self.boundary("measure", &case)?;
+        self.check(window)?;
+        window.measure = Some(measure);
+        Ok(())
+    }
+
+    /// Takes the `measure` or `stop` snapshot under the active lock and guards it like a sample.
+    fn boundary(&self, kind: &str, case: &str) -> Result<Snapshot> {
+        let mut active = self.shared.active.lock().map_err(failure)?;
+        let (snapshot, read) = (self.snapshot(), monotonic_ns());
+        let reason = active.as_mut().and_then(|active| {
+            active.cross(read, &snapshot, kind == "measure");
+            guard(&self.settings, &snapshot, active.oom).filter(|_| active.guarded)
+        });
+        drop(active);
+        self.shared.record(&snapshot, kind, case, reason);
+        Ok(snapshot)
     }
 
     /// Fails when pressure no longer holds: a guard tripped, a worker ended or the window closed.
@@ -819,13 +936,23 @@ impl Pressure {
     /// Closes the window: stops its workers and records what pressure the case
     /// attained. Fails when pressure did not hold through the last sample.
     pub(crate) fn end(&mut self, window: Window) -> Result {
-        let mut problems = Vec::new();
-        if window.guarded && Instant::now() >= window.deadline {
+        self.close(window, None)
+    }
+
+    /// `end`, or the cleanup of a window that `failed` to start: one record either way.
+    fn close(&mut self, window: Window, failed: Option<String>) -> Result {
+        let mut problems: Vec<String> = failed.iter().cloned().collect();
+        if failed.is_none() && window.guarded && Instant::now() >= window.deadline {
             problems.push(format!(
                 "the {} s pressure window ended before {} finished its samples",
                 self.settings.seconds, window.case
             ));
         }
+        // The measured span ends here, before any worker is signalled.
+        let measured = window.measure.is_some();
+        let stop = measured
+            .then(|| self.boundary("stop", &window.case))
+            .transpose()?;
         let mut workers = std::mem::take(&mut *self.shared.workers.lock().map_err(failure)?);
         let mut signalled = Vec::new();
         for worker in &mut workers {
@@ -885,10 +1012,17 @@ impl Pressure {
         if let Err(error) = self.shared.write(&end.row("end", &window.case)) {
             problems.push(error);
         }
-        let mut peaks = active.map(|active| active.peaks).unwrap_or_default();
-        peaks.add(&end);
+        // An unmeasured window keeps its lifecycle peaks, or its begin if `Active` never existed.
+        let begin = active.is_none().then_some(&window.begin);
+        let mut peaks = active.map_or_else(Peaks::default, |active| match stop {
+            Some(_) => active.peaks,
+            None => active.lifecycle,
+        });
+        for snapshot in begin.into_iter().chain(stop.is_none().then_some(&end)) {
+            peaks.add(snapshot);
+        }
         let aborted = self.shared.aborted()?;
-        if let Some(reason) = &aborted {
+        if let Some(reason) = aborted.as_ref().filter(|_| failed.is_none()) {
             problems.insert(
                 0,
                 format!("pressure aborted during {}: {reason}", window.case),
@@ -896,13 +1030,21 @@ impl Pressure {
         }
         self.cases.push(attainment(
             &self.settings,
-            &window,
-            &end,
+            &window.case,
+            [&window.begin, &end],
+            window
+                .measure
+                .as_ref()
+                .zip(stop.as_ref())
+                .map(|(m, s)| [m, s]),
             &peaks,
             reports,
-            aborted,
+            aborted.or(failed),
         ));
-        if let Err(error) = fs::remove_dir_all(&window.directory) {
+        if let Some(Err(error)) = window
+            .created
+            .then(|| fs::remove_dir_all(&window.directory))
+        {
             problems.push(format!("{}: {error}", window.directory.display()));
         }
         match problems.is_empty() {
@@ -961,13 +1103,14 @@ fn sample(shared: &Shared, settings: &Settings, cgroup: Option<&Path>, directory
     let mut last = Instant::now();
     while !shared.stop.load(Ordering::SeqCst) {
         let owned = shared.owned.lock().map(|o| o.clone()).unwrap_or_default();
+        let started = monotonic_ns();
         let snapshot = Snapshot::read(cgroup, directory, &owned);
         let lag = last.elapsed();
         last = Instant::now();
         let mut reason = None;
         let label = match shared.active.lock().as_deref_mut() {
             Ok(Some(active)) => {
-                active.peaks.add(&snapshot);
+                active.add(started, &snapshot);
                 if active.guarded {
                     reason = guard(settings, &snapshot, active.oom).or_else(|| {
                         (lag > SAMPLE_PERIOD + SAMPLER_LAG)
@@ -978,21 +1121,7 @@ fn sample(shared: &Shared, settings: &Settings, cgroup: Option<&Path>, directory
             }
             _ => String::new(),
         };
-        // Kill first: a write that blocks must not delay a decided abort.
-        let tripped = reason.map(|reason| {
-            let row = snapshot.row("abort", &reason);
-            (shared.trip(reason), row)
-        });
-        let written = shared.write(&snapshot.row("sample", &label));
-        if let Some((true, row)) = tripped {
-            let _ = shared.write(&row);
-        }
-        if let Err(error) = written {
-            let row = snapshot.row("abort", &error);
-            if shared.trip(error) {
-                let _ = shared.write(&row);
-            }
-        }
+        shared.record(&snapshot, "sample", &label, reason);
         let wake = last + SAMPLE_PERIOD;
         while !shared.stop.load(Ordering::SeqCst) && Instant::now() < wake {
             thread::sleep(Duration::from_millis(50));
@@ -1000,19 +1129,27 @@ fn sample(shared: &Shared, settings: &Settings, cgroup: Option<&Path>, directory
     }
 }
 
+/// What a case attained over its `measured` span, or its whole `lifecycle` if never measured.
 fn attainment(
     settings: &Settings,
-    window: &Window,
-    end: &Snapshot,
+    case: &str,
+    lifecycle: [&Snapshot; 2],
+    measured: Option<[&Snapshot; 2]>,
     peaks: &Peaks,
     workers: Vec<Value>,
     aborted: Option<String>,
 ) -> Value {
-    let begin = &window.begin;
+    let [begin, end] = measured.unwrap_or(lifecycle);
+    // Cgroup-wide evidence, hog included: Eon's own is in `owned` (major faults, peak swap).
+    let rose = |i: usize| Some(end.reclaim[i]? > begin.reclaim[i]?);
+    let memory = settings.profile == Profile::Memory && measured.is_some();
+    let attained = rose(1).zip(rose(2)).filter(|_| memory).map(|(a, b)| a && b);
+    let at = |i: usize| measured.map(|span| span[i].at.to_string());
     let duration_ns = end.at.saturating_sub(begin.at);
     let delta = |a: Option<u64>, b: Option<u64>| -> Value {
         b.zip(a).and_then(|(b, a)| b.checked_sub(a)).into()
     };
+    let reclaim = |i: usize| delta(begin.reclaim[i], end.reclaim[i]);
     let psi_names = [
         "cpu_some",
         "io_some",
@@ -1034,7 +1171,7 @@ fn attainment(
     };
     // Per process from its begin (or first sight) to its last sample, so one that
     // exits or shares its name with a newer one keeps its own delta.
-    let deltas = peaks.last.iter().map(|(key, (name, last))| {
+    let deltas = peaks.last.iter().map(|(key, (_, name, last))| {
         let before = begin
             .processes
             .get(key)
@@ -1068,10 +1205,12 @@ fn attainment(
         })
         .collect();
     object([
-        ("case", window.case.as_str().into()),
+        ("case", case.into()),
         ("profile", settings.profile.name().into()),
-        ("begin_ns", begin.at.to_string().into()),
-        ("end_ns", end.at.to_string().into()),
+        ("begin_ns", lifecycle[0].at.to_string().into()),
+        ("measure_ns", at(0).into()),
+        ("stop_ns", at(1).into()),
+        ("end_ns", lifecycle[1].at.to_string().into()),
         ("duration_ms", (duration_ns / 1_000_000).into()),
         (
             "psi_stall_ms",
@@ -1100,6 +1239,10 @@ fn attainment(
         ("peak_writeback_kb", peaks.writeback_kb.into()),
         ("min_available_kb", peaks.min_available_kb.into()),
         ("cgroup_oom_events", delta(begin.cgroup[2], end.cgroup[2])),
+        ("cgroup_high_events", reclaim(0)),
+        ("cgroup_reclaimed_pages", reclaim(1)),
+        ("cgroup_anon_refaults", reclaim(2)),
+        ("cgroup_reclaim_attained", attained.into()),
         ("owned", Value::Object(owned)),
         ("workers", Value::Array(workers)),
         ("aborted", aborted.into()),
@@ -1134,12 +1277,16 @@ pub fn worker(arguments: &[String]) -> Result {
     };
     let (work, unit) = match kind.as_str() {
         "cpu" => (cpu(amount, &running), "spin batches"),
-        "sequential" => (sequential(directory, amount, &running)?, "bytes written"),
+        "sequential" => (
+            sequential(sequential_file(directory)?, amount, &running)?,
+            "bytes buffered",
+        ),
         "metadata" => (metadata(directory, amount, &running)?, "fsynced renames"),
         "memory" => (memory(amount, &running), "pages touched"),
         _ => return Err(format!("unknown pressure worker {kind}")),
     };
     let usage = crate::sys::self_usage();
+    let [write_bytes, cancelled_write_bytes] = io_written();
     let value = object([
         ("kind", kind.as_str().into()),
         ("amount", amount.into()),
@@ -1147,9 +1294,24 @@ pub fn worker(arguments: &[String]) -> Result {
         ("unit", unit.into()),
         ("cpu_ms", usage.cpu_ms.into()),
         ("major_faults", usage.major_faults.into()),
+        ("write_bytes", write_bytes.into()),
+        ("cancelled_write_bytes", cancelled_write_bytes.into()),
         ("stopped_ns", monotonic_ns().to_string().into()),
     ]);
     fs::write(report, value.to_pretty()).map_err(failure)
+}
+
+/// Bytes sent toward storage and dirty bytes cancelled, read once the workload's file closed.
+#[cfg(target_os = "linux")]
+fn io_written() -> [Option<u64>; 2] {
+    let io = fs::read_to_string("/proc/self/io").unwrap_or_default();
+    ["write_bytes", "cancelled_write_bytes"].map(|key| keyed(&io, key))
+}
+
+/// macOS counts disk bytes written and has no cancelled-write counter.
+#[cfg(target_os = "macos")]
+fn io_written() -> [Option<u64>; 2] {
+    [crate::sys::self_disk_written(), None]
 }
 
 fn cpu(threads: u64, running: &(impl Fn(bool) -> bool + Sync)) -> u64 {
@@ -1197,17 +1359,16 @@ fn sequential_file(directory: &Path) -> Result<File> {
     Ok(file)
 }
 
-/// Buffered writes that rewrite one file of at most `cap` bytes, leaving the
-/// kernel's writeback to drain them. The file has no name before writes, so
+/// Buffered writes that rewrite one file of at most `cap` bytes in place, never
+/// truncating dirty pages, for writeback to drain. The file has no name before writes, so
 /// its blocks return when this process dies, however it dies. Linux uses
 /// O_TMPFILE; macOS can leave one empty file if killed between create and unlink.
-fn sequential(directory: &Path, cap: u64, running: &impl Fn(bool) -> bool) -> Result<u64> {
+/// The file closes on return, so the caller reads IO counters only after it.
+fn sequential(mut file: File, cap: u64, running: &impl Fn(bool) -> bool) -> Result<u64> {
     let chunk: Vec<u8> = (0..MIB).map(|i| (i % 251) as u8).collect();
-    let mut file = sequential_file(directory)?;
     let (mut written, mut offset) = (0u64, 0u64);
     while running(written > 0) {
         if offset + MIB > cap {
-            file.set_len(0).map_err(failure)?;
             file.seek(SeekFrom::Start(0)).map_err(failure)?;
             offset = 0;
         }
@@ -1303,6 +1464,7 @@ mod tests {
             Some(7)
         );
         assert_eq!(keyed("low 0\noom 2\noom_kill 1\n", "oom"), Some(2));
+        assert_eq!(keyed("pgsteal_kswapd 4\npgsteal 9\n", "pgsteal"), Some(9));
         assert_eq!(limit("max\n"), None);
         assert_eq!(limit("8589934592\n"), Some(8 << 30));
         assert_eq!(
@@ -1353,51 +1515,75 @@ mod tests {
         let memory =
             settings(&[("--pressure", "memory"), ("--pressure-memory-mib", "64")]).unwrap();
         now.memory[0] = Some(8 << 20);
+        (now.cgroup[1], now.swap_max, now.memory[3]) = (Some(0), Some(GIB), Some(8 << 20));
         assert!(
             guard(&memory, &now, None)
                 .unwrap()
                 .contains("memory.events")
         );
+        // Memory pressure keeps half its swap headroom, in the cgroup and on the host.
+        for (room, fine) in [(257, true), (256, false)] {
+            (now.cgroup[1], now.memory[3]) = (Some(GIB - room * MIB), Some(8 << 20));
+            assert_eq!(guard(&memory, &now, Some(0)).is_none(), fine);
+            (now.cgroup[1], now.memory[3]) = (Some(0), Some(room << 10));
+            assert_eq!(guard(&memory, &now, Some(0)).is_none(), fine);
+        }
+        (now.memory[3], now.swap_max) = (Some(8 << 20), None);
+        assert!(guard(&memory, &now, Some(0)).unwrap().contains("swap"));
     }
 
     #[test]
     fn memory_refuses_without_a_containing_cgroup_limit_or_headroom() {
-        // A hog outside a bounded cgroup, or one that fills it or the host, could
-        // push the shared machine into swap or the OOM killer.
+        // A hog outside a bounded cgroup, or filling it, its swap or the host, risks swap or OOM.
         let memory =
             settings(&[("--pressure", "memory"), ("--pressure-memory-mib", "64")]).unwrap();
         let root = scratch("cgroup");
-        let plenty = Some(64 << 20);
-        assert!(preflight(&memory, &root, None, plenty).is_err());
-        fs::write(root.join("memory.max"), "max\n").unwrap();
-        fs::write(root.join("memory.swap.max"), "max\n").unwrap();
-        fs::write(root.join("memory.current"), format!("{}\n", 128 * MIB)).unwrap();
-        assert!(preflight(&memory, &root, Some(&root), plenty).is_err());
-        fs::write(root.join("memory.max"), "33554432\n").unwrap();
-        fs::write(root.join("memory.swap.max"), "0\n").unwrap();
-        assert!(preflight(&memory, &root, Some(&root), plenty).is_err());
-        fs::write(root.join("memory.max"), "1073741824\n").unwrap();
-        assert_eq!(preflight(&memory, &root, Some(&root), plenty), Ok(()));
-        // What the driver and Eon already hold counts against the limit.
-        fs::write(root.join("memory.current"), format!("{}\n", 600 * MIB)).unwrap();
-        assert!(
-            preflight(&memory, &root, Some(&root), plenty)
-                .unwrap_err()
-                .contains("already uses")
-        );
-        fs::write(root.join("memory.current"), format!("{}\n", 128 * MIB)).unwrap();
-        // The hog may not bring the host within the headroom of the guard.
-        let host = |mib: u64| Some(mib * 1024);
-        assert!(
-            preflight(&memory, &root, Some(&root), host(6144 + 512 + 63))
-                .unwrap_err()
-                .contains("guard")
-        );
-        assert_eq!(
-            preflight(&memory, &root, Some(&root), host(6144 + 512 + 64)),
-            Ok(())
-        );
-        assert!(preflight(&memory, &root, Some(&root), None).is_err());
+        // MiB the cgroup holds and swaps (of 1 GiB), and the host's available and free swap.
+        let host = |current: u64, swap: u64, available: u64, swap_free: u64| Snapshot {
+            memory: [Some(available << 10), None, None, Some(swap_free << 10)],
+            cgroup: [Some(current * MIB), Some(swap * MIB), None],
+            swap_max: Some(GIB),
+            ..Snapshot::default()
+        };
+        let plenty = host(128, 0, 65536, 4096);
+        let check = |now: &Snapshot| preflight(&memory, &root, Some(&root), now);
+        assert!(preflight(&memory, &root, None, &plenty).is_err());
+        let (gib, high) = ("1073741824", "104857600");
+        for (max, high, current, swap, available, swap_free, why) in [
+            ("max", "max", 128, 0, 65536, 4096, "memory.max"),
+            (gib, "max", 128, 0, 65536, 4096, ""),
+            // What the driver and Eon already hold counts against the limit.
+            (gib, "max", 600, 0, 65536, 4096, "already uses"),
+            // The hog may not bring the host within the headroom of the guard.
+            (gib, "max", 128, 0, 6144 + 512 + 63, 4096, "guard"),
+            (gib, "max", 128, 0, 6144 + 512 + 64, 4096, ""),
+            // Only `max` means no memory.high, so nothing else falls back to memory.max.
+            (gib, "", 128, 0, 65536, 4096, "memory.high"),
+            (gib, "1G", 128, 0, 65536, 4096, "memory.high"),
+            // 192 - 100 MiB above memory.high must fit in swap with 512 MiB to spare.
+            (gib, high, 128, 420, 65536, 4096, ""),
+            (gib, high, 128, 421, 65536, 4096, "swap room"),
+            (gib, high, 128, 0, 65536, 604, ""),
+            (gib, high, 128, 0, 65536, 603, "swap room"),
+        ] {
+            fs::write(root.join("memory.max"), max).unwrap();
+            fs::write(root.join("memory.high"), high).unwrap();
+            let refused = check(&host(current, swap, available, swap_free)).err();
+            let refused = refused.unwrap_or_default();
+            assert_eq!(refused.is_empty(), why.is_empty(), "{why}: {refused}");
+            assert!(refused.contains(why), "{why}: {refused}");
+        }
+        // Every counter the admission needs must be readable, and swap limited.
+        let mut unreadable = [(); 5].map(|_| plenty.clone());
+        (unreadable[0].memory[0], unreadable[1].memory[3]) = (None, None);
+        (unreadable[2].cgroup[1], unreadable[3].swap_max) = (None, None);
+        unreadable[4].swap_max = Some(0);
+        let room = "swap room";
+        let whys = ["MemAvailable", room, room, "memory.swap.max", room];
+        for (now, why) in unreadable.iter().zip(whys) {
+            let refused = check(now).unwrap_err();
+            assert!(refused.contains(why), "{why}: {refused}");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1592,6 +1778,48 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn failed_starts_keep_one_record_and_clean_up() {
+        // A case that never got to measure must still show in result.json, with why.
+        let cgroup = scratch("failed-cgroup");
+        let events = cgroup.join("memory.events");
+        fs::write(&events, "oom 0\noom_kill 0\n").unwrap();
+        let trip = format!("printf 'oom 0\\noom_kill 1\\n' > {events:?}; exec sleep 60");
+        let sleep = "exec sleep 60";
+        for (guard, script, worker, expected) in [
+            ("1048576", sleep, None, "cannot start under pressure"),
+            ("0", sleep, Some("/none"), "did not start"),
+            ("0", &trip, None, "OOM"),
+        ] {
+            let (out, mut pressure) = controller_in("failed", script, guard, Some(cgroup.clone()));
+            pressure.worker[0] = worker.map_or(pressure.worker[0].clone(), Into::into);
+            // The guard trip ends the warm-up early, so nothing waits it out.
+            pressure.warmup = Duration::from_secs(10);
+            let error = pressure.begin("typing").map(|_| ()).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(pressure.cases.len(), 1);
+            let case = pressure.cases[0].clone();
+            let aborted = case.get("aborted").and_then(Value::as_str);
+            assert!(aborted.is_some_and(|a| a.contains(expected)), "{error}");
+            let min = case.get("min_available_kb").and_then(Value::as_u64);
+            assert_eq!(case.get("measure_ns"), Some(&Value::Null));
+            assert!(pressure.shared.workers.lock().unwrap().is_empty());
+            assert!(pressure.shared.active.lock().unwrap().is_none());
+            assert!(!out.join("pressure/typing").exists());
+            let _ = pressure.finish();
+            let telemetry = fs::read_to_string(out.join("telemetry.tsv")).unwrap();
+            let marked = |kind: &str| telemetry.contains(&format!("\t{kind}\ttyping\t"));
+            assert!(marked("begin") && marked("end") && !marked("measure"));
+            // The record's peaks span the window from its begin snapshot.
+            let begin = telemetry.lines().find(|row| row.contains("\tbegin\t"));
+            let available = begin.and_then(|row| row.split('\t').nth(11)?.parse().ok());
+            assert!(min.is_some() && min <= available, "{min:?} {available:?}");
+            fs::remove_dir_all(&out).unwrap();
+        }
+        fs::remove_dir_all(&cgroup).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_worker_that_ends_early_fails_its_case_and_is_never_signalled() {
         let (out, mut pressure) = controller(
             "early",
@@ -1625,11 +1853,14 @@ mod tests {
     #[test]
     fn a_case_that_outlasts_its_window_fails_after_measuring() {
         // Workers stop at the window's deadline, so samples taken after it ran unpressured.
-        let (out, mut pressure) = controller(
-            "overrun",
-            r#"trap 'echo "{}" > "$5"; exit 0' TERM; : > "$4/ready"; while :; do sleep 0.05; done"#,
-            "0",
+        // Their stop is not measured: the trap's `high 9` lands after the stop snapshot.
+        let cgroup = scratch("overrun-cgroup");
+        let events = cgroup.join("memory.events");
+        fs::write(&events, "oom 0\nhigh 0\n").unwrap();
+        let script = format!(
+            r#"trap 'printf "oom 0\nhigh 9\n" > {events:?}; echo "{{}}" > "$5"; exit 0' TERM; : > "$4/ready"; while :; do sleep 0.05; done"#
         );
+        let (out, mut pressure) = controller_in("overrun", &script, "0", Some(cgroup.clone()));
         let mut window = pressure.begin("typing").unwrap();
         let started = Instant::now();
         while !window.directory.join("ready").exists() {
@@ -1646,8 +1877,48 @@ mod tests {
         // The worker itself stopped cleanly on SIGTERM with its report.
         assert!(!ended.contains("worker"), "{ended}");
         assert_eq!(pressure.cases.len(), 1);
+        let high = pressure.cases[0].get("cgroup_high_events");
+        assert_eq!(high, Some(&Value::from(0)));
         pressure.finish().unwrap();
+        let telemetry = fs::read_to_string(out.join("telemetry.tsv")).unwrap();
+        let high = COLUMNS.split('\t').position(|c| c == "cgroup_high");
+        let end = telemetry.lines().find(|r| r.contains("\tend\t")).unwrap();
+        assert_eq!(high.and_then(|i| end.split('\t').nth(i)), Some("9"));
         fs::remove_dir_all(&out).unwrap();
+        fs::remove_dir_all(&cgroup).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn boundaries_keep_unmeasured_peaks_and_guard_the_stop_snapshot() {
+        let cgroup = scratch("stop-cgroup");
+        let events = cgroup.join("memory.events");
+        fs::write(&events, "oom 0\noom_kill 0\n").unwrap();
+        let (out, mut pressure) = controller_in("stop", "exec sleep 60", "0", Some(cgroup.clone()));
+        let mut window = pressure.begin("late").unwrap();
+        let mut guard = pressure.shared.active.lock().unwrap();
+        let active = guard.as_mut().unwrap();
+        // The cutoff for samples follows the end of the measure snapshot's read.
+        assert!(active.since > window.measure.as_ref().map(|measure| measure.at));
+        active.lifecycle.min_available_kb = Some(1); // seen in warm-up
+        drop(guard);
+        // A lost measure row, late trip or deadline leaves the window unmeasured.
+        window.measure = None;
+        assert!(pressure.close(window, Some("late".into())).is_err());
+        let case = pressure.cases[0].clone();
+        let min = case.get("min_available_kb").and_then(Value::as_u64);
+        assert_eq!(min, Some(1));
+        assert_eq!(case.get("measure_ns"), Some(&Value::Null));
+        // An OOM event after the last sample must still fail the case it hit.
+        let window = pressure.begin("typing").unwrap();
+        // No sampler tick may see the event first.
+        pressure.shared.stop.store(true, Ordering::SeqCst);
+        pressure.sampler.take().unwrap().join().unwrap();
+        fs::write(&events, "oom 0\noom_kill 1\n").unwrap();
+        assert!(pressure.end(window).unwrap_err().contains("OOM"));
+        let _ = pressure.finish();
+        fs::remove_dir_all(&out).unwrap();
+        fs::remove_dir_all(&cgroup).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -1694,7 +1965,7 @@ mod tests {
                 .unwrap();
             row.split('\t').collect()
         };
-        for kind in ["begin", "end"] {
+        for kind in ["begin", "measure", "stop", "end"] {
             let row = marker(kind);
             assert_eq!(row.len(), columns, "{row:?}");
             assert_eq!(row[2], "typing");
@@ -1720,15 +1991,89 @@ mod tests {
             );
         }
         assert!(owned.iter().any(|(name, _)| name == "sleep"), "{owned:?}");
-        // Peaks and minima include the begin snapshot, with or without pressure.
-        let begin = marker("begin");
+        // The measured span sits in the window, and its peaks include the measure snapshot.
         let number = |text: &str| text.parse::<u64>().unwrap();
+        let ns = |key: &str| number(case.get(key).and_then(Value::as_str).unwrap());
+        let span = ["begin_ns", "measure_ns", "stop_ns", "end_ns"].map(ns);
+        assert!(span.is_sorted(), "{span:?}");
+        let measure = marker("measure");
         let field = |key: &str| case.get(key).and_then(Value::as_u64).unwrap();
-        assert!(field("peak_dirty_kb") >= number(begin[12]));
-        assert!(field("peak_writeback_kb") >= number(begin[13]));
-        assert!(field("min_available_kb") <= number(begin[11]));
+        assert!(field("peak_dirty_kb") >= number(measure[12]));
+        assert!(field("peak_writeback_kb") >= number(measure[13]));
+        assert!(field("min_available_kb") <= number(measure[11]));
         assert!(!out.join("pressure").exists());
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn attainment_spans_measure_to_stop_and_reports_contained_reclaim() {
+        // Warm-up and worker stop must not dilute what a case measured.
+        let memory =
+            settings(&[("--pressure", "memory"), ("--pressure-memory-mib", "64")]).unwrap();
+        let cpu = settings(&[("--pressure", "cpu-half")]).unwrap();
+        let snap = |at, n| Snapshot {
+            at,
+            vm: [Some(n); 3],
+            reclaim: [Some(n); 3],
+            ..Snapshot::default()
+        };
+        let (begin, measure, end) = (snap(0, 0), snap(5_000_000_000, 10), snap(17 << 30, 99));
+        let mut stop = snap(15_000_000_000, 30);
+        let record = |s: &Settings, stop: &Snapshot, measured: bool| {
+            let span = measured.then_some([&measure, stop]);
+            let peaks = Peaks::default();
+            let case = attainment(s, "case", [&begin, &end], span, &peaks, vec![], None);
+            let get = |key| case.get(key).and_then(Value::as_u64);
+            let keys = ["duration_ms", "swap_in_pages", "cgroup_high_events"];
+            (keys.map(get), case.get("cgroup_reclaim_attained").cloned())
+        };
+        let counts = [Some(10_000), Some(20), Some(20)];
+        assert_eq!(record(&memory, &stop, true), (counts, Some(true.into())));
+        // Null, never absent, when unmeasured or outside the memory profile.
+        assert_eq!(record(&memory, &stop, false).1, Some(Value::Null));
+        assert_eq!(record(&cpu, &stop, true).1, Some(Value::Null));
+        // Reclaim without anon refaults never swapped anything back in.
+        stop.reclaim[2] = Some(10);
+        assert_eq!(record(&memory, &stop, true).1, Some(false.into()));
+    }
+
+    #[test]
+    fn samples_read_across_a_boundary_stay_out_of_the_peaks() {
+        // The sampler reads outside the active lock, so a sample can land after a boundary.
+        let snap = |at, kb| Snapshot {
+            at,
+            memory: [Some(kb), Some(kb), None, None],
+            processes: BTreeMap::from([((1, String::new()), (kb.to_string(), Default::default()))]),
+            ..Snapshot::default()
+        };
+        let mut active = Active::default();
+        active.cross(0, &snap(0, 900), true); // warm-up, which measure restarts
+        active.add(0, &snap(0, 1)); // read before begin, landed after it
+        let mut m = snap(10, 500); // the measure snapshot, which reads 10 CPU ticks
+        m.processes.values_mut().for_each(|p| p.1.cpu_ticks = 10);
+        active.cross(10, &m, true);
+        active.add(9, &snap(12, 100)); // read before measure with fewer ticks, stamped after it
+        let (_, name, last) = &active.lifecycle.last[&(1, String::new())];
+        assert_eq!((name.as_str(), last.cpu_ticks), ("100", 10)); // newest name, highest ticks
+        active.add(11, &snap(11, 300));
+        active.cross(20, &snap(20, 400), false);
+        active.add(15, &snap(15, 50)); // read before stop, landed after it
+        active.add(21, &snap(21, 10));
+        let (peaks, all) = (&active.peaks, &active.lifecycle); // lifecycle keeps warm-up
+        assert_eq!((peaks.dirty_kb, peaks.min_available_kb), (500, Some(300)));
+        assert_eq!((all.dirty_kb, all.min_available_kb), (900, Some(100)));
+    }
+
+    #[test]
+    fn sequential_wraps_without_dropping_its_written_range() {
+        // Truncating at a wrap cancels dirty pages before writeback reaches the disk.
+        let path = scratch("sequential-wrap").join("file");
+        let writes = std::cell::Cell::new(0);
+        let running = |_| writes.replace(writes.get() + 1) < 3;
+        let file = File::create(&path).unwrap();
+        assert_eq!(sequential(file, 2 * MIB, &running).unwrap(), 3 * MIB);
+        assert_eq!(fs::metadata(&path).unwrap().len(), 2 * MIB);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -1773,7 +2118,9 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         let until = monotonic_ns() + 200_000_000;
         let running = |_| monotonic_ns() < until;
-        assert!(sequential(&directory, 2 * MIB, &running).unwrap() >= MIB);
+        assert!(
+            sequential(sequential_file(&directory).unwrap(), 2 * MIB, &running).unwrap() >= MIB
+        );
         let until = monotonic_ns() + 200_000_000;
         let running = |_| monotonic_ns() < until;
         assert!(metadata(&directory, 4096, &running).unwrap() > 0);

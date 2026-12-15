@@ -1,6 +1,6 @@
 //! The benchmark's only unsafe code, each piece behind a safe function whose
 //! callers cannot break its preconditions: the fork-to-exec session hook, the
-//! signal record, this process's resource usage, OS instruction counters,
+//! signal record, this process's resource usage, OS instruction and disk-write counters,
 //! macOS child PIDs and, outside Linux, the load average. No safe API covers
 //! these; `lib.rs` allows unsafe code here alone.
 
@@ -213,9 +213,9 @@ pub(crate) fn child_pids(ppid: u32) -> Vec<u32> {
         .collect()
 }
 
-/// Cumulative retired instructions for `pid` via `proc_pid_rusage(RUSAGE_INFO_V4)` (macOS).
+/// `pid`'s `proc_pid_rusage(RUSAGE_INFO_V4)` counters (macOS).
 #[cfg(target_os = "macos")]
-pub(crate) fn process_instructions(pid: u32) -> io::Result<Option<u64>> {
+fn rusage_v4(pid: u32) -> io::Result<libc::rusage_info_v4> {
     let pid = libc::pid_t::try_from(pid).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     // SAFETY: rusage_info_v4 is zero-initializable plain data filled by proc_pid_rusage.
     let (ret, info) = unsafe {
@@ -226,8 +226,21 @@ pub(crate) fn process_instructions(pid: u32) -> io::Result<Option<u64>> {
         )
     };
     (ret == 0)
-        .then_some((info.ri_instructions > 0).then_some(info.ri_instructions))
+        .then_some(info)
         .ok_or_else(io::Error::last_os_error)
+}
+
+/// Cumulative retired instructions for `pid` (macOS).
+#[cfg(target_os = "macos")]
+pub(crate) fn process_instructions(pid: u32) -> io::Result<Option<u64>> {
+    let info = rusage_v4(pid)?;
+    Ok((info.ri_instructions > 0).then_some(info.ri_instructions))
+}
+
+/// Bytes this process has written to disk (macOS).
+#[cfg(target_os = "macos")]
+pub(crate) fn self_disk_written() -> Option<u64> {
+    Some(rusage_v4(std::process::id()).ok()?.ri_diskio_byteswritten)
 }
 
 #[cfg(test)]

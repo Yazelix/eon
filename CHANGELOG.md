@@ -14,6 +14,15 @@ names the old key and its replacement.
   its title changes on an otherwise unchanged frame (`eon-erm5a`).
 - `eon-orbit serve` names the expected `libexec/eon-orbit/eon-orbit-worker`
   path when a relocated host cannot find either worker (`eon-dknre`).
+- `eon-bench response --pressure` records each warm case's attainment from
+  after warm-up to before its workers stop, and keeps a failed case record when
+  a window is refused, a worker does not start or a guard trips during
+  warm-up or at the `measure` or `stop` snapshot. The memory profile also
+  refuses an unusable `memory.high`, requires swap room for what the cgroup
+  holds above it, and reports `memory.high` events, reclaim and anonymous
+  refaults. The disk writer rewrites its file in place instead of
+  truncating it, and workers report their disk write and cancelled bytes
+  (`eon-stress-responsive-ap1j6.1.4`).
 - `eon window stop ID --generation GEN [--json]` stops only that exact lifetime
   and leaves newly started siblings in an independent window running. Venus's
   Window menu peer Quit and `eon quit`'s outside-Eon multi-window listing for

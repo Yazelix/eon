@@ -87,6 +87,12 @@ fn workers_stop_on_sigterm_and_report_their_work() {
         let text = std::fs::read_to_string(&report).unwrap();
         assert!(text.contains(&format!("\"kind\": \"{kind}\"")), "{text}");
         assert!(!text.contains("\"work\": 0,"), "{text}");
+        // Bytes sent toward the disk, apart from the page-cache bytes in `work`.
+        let counted = |key| {
+            text.contains(&format!("\"{key}\": ")) && !text.contains(&format!("\"{key}\": null"))
+        };
+        let cancelled = counted("cancelled_write_bytes") || !cfg!(target_os = "linux");
+        assert!(counted("write_bytes") && cancelled, "{text}");
         std::fs::remove_file(&report).unwrap();
     }
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
