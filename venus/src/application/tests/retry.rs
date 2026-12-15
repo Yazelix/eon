@@ -1,20 +1,24 @@
 use super::*;
 
+fn fail(code: FailureCode, detail: &str) -> ServerMessage {
+    ServerMessage::Failure(session::Failure {
+        code,
+        detail: detail.into(),
+    })
+}
+
 #[test]
 fn superseded_preview_preserves_the_current_gesture_without_a_notice() {
-    let arguments = crate::launch::launch_arguments([OsString::from("orbit.sock")], None).unwrap();
-    let mut app = Application::new(arguments, EventSink(Arc::new(|_| true)));
+    let mut app = test_app(&["orbit.sock"], None);
     app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
     let scroll = &mut app.terminal.terminal_scroll;
     scroll.push_lines(1.0, 20.0);
     assert!(scroll.next_request(None, 1, None, 20.0, None).is_some());
     scroll.frame_arrived(Instant::now());
     let retry = scroll.preview_retry_at().unwrap();
-    app.handle_transport(TransportEvent::Server(ServerMessage::Failure(
-        session::Failure {
-            code: FailureCode::PreviewSuperseded,
-            detail: "scroll preview superseded".into(),
-        },
+    app.handle_transport(TransportEvent::Server(fail(
+        FailureCode::PreviewSuperseded,
+        "scroll preview superseded",
     )));
     assert_eq!(app.terminal.terminal_scroll.preview_retry_at(), Some(retry));
     assert!(app.terminal.model.notice().is_none());
@@ -132,7 +136,7 @@ fn only_supervised_orbit_busy_is_retryable() {
         let mut app = test_app(&["orbit.sock"], supervised.then_some("stdin-focus-v2"));
         app.column_views.push(TerminalView::new(None));
         app.handle_transport(TransportEvent::Server(ServerMessage::Busy));
-        app.handle_column_transport(0, TransportEvent::Server(ServerMessage::Busy));
+        app.handle_view_transport(Some(0), TransportEvent::Server(ServerMessage::Busy));
 
         let status = app.status_for(false, app.presentation_candidate());
         let column = &app.column_views[0];
@@ -157,18 +161,13 @@ fn only_supervised_orbit_busy_is_retryable() {
 
 #[test]
 fn protocol_and_terminal_failures_do_not_become_socket_retries() {
-    use orbit_protocol::session::Failure;
-
     for (code, suppressed) in [
         (FailureCode::InvalidInput, false),
         (FailureCode::Protocol, true),
         (FailureCode::Terminal, true),
     ] {
         assert_eq!(
-            server_failure_suppresses_retry(&ServerMessage::Failure(Failure {
-                code,
-                detail: "bounded".into(),
-            })),
+            server_failure_suppresses_retry(&fail(code, "bounded")),
             suppressed
         );
     }
@@ -176,30 +175,23 @@ fn protocol_and_terminal_failures_do_not_become_socket_retries() {
 
 #[test]
 fn retryable_loss_records_state_independently_of_retry_policy() {
-    use orbit_protocol::session::Failure;
-
     let attached = || {
         let mut model = SessionModel::new();
         model.apply(ServerMessage::Attached).unwrap();
         model
     };
-    let fail = |model: &mut SessionModel, code, detail: &str| {
-        model
-            .apply(ServerMessage::Failure(Failure {
-                code,
-                detail: detail.into(),
-            }))
-            .unwrap();
+    let send_fail = |model: &mut SessionModel, code, detail: &str| {
+        model.apply(fail(code, detail)).unwrap();
     };
     let mut suppressed = attached();
-    fail(&mut suppressed, FailureCode::Terminal, "request rejected");
+    send_fail(&mut suppressed, FailureCode::Terminal, "request rejected");
     assert_eq!(
         suppressed.notice(),
         Some("Orbit terminal failure: request rejected")
     );
     suppressed.apply(ServerMessage::Accepted).unwrap();
     assert_eq!(suppressed.notice(), None);
-    fail(
+    send_fail(
         &mut suppressed,
         FailureCode::InvalidInput,
         "later rejected input",
@@ -222,7 +214,7 @@ fn retryable_loss_records_state_independently_of_retry_policy() {
     assert_eq!(suppressed.notice(), None);
 
     let mut protocol_failure = attached();
-    fail(
+    send_fail(
         &mut protocol_failure,
         FailureCode::Protocol,
         "invalid mouse coordinates",
@@ -455,6 +447,48 @@ fn visible_pane_role_swaps_preserve_endpoint_pin_and_retry_state() {
     );
     assert!(app.terminal.orbit_retry.deadline.is_some());
     assert_eq!(app.terminal.endpoint_identity, pin2);
+    let column = &mut app.column_views[0];
+    column.orbit_socket = Some("p1.sock".into());
+    column.retry_suppressed = true;
+    column.pending_return_to_live = true;
+    let epoch = app.presentation.epoch;
+    let _capture = Transport::capture_next();
+    app.input
+        .commit_key(PhysicalKey::Code(KeyCode::KeyA), ElementState::Pressed);
+    app.advance_deadlines(due.unwrap());
+    let column = &mut app.column_views[0];
+    assert!(column.transport.is_some());
+    assert!(!column.retry_suppressed);
+    assert_eq!(column.endpoint_identity, pin1);
+    column.model.apply(ServerMessage::Attached).unwrap();
+    let frame = ServerMessage::Frame(Box::new(crate::transport::tests::encodable_frame(1)));
+    column.model.apply(frame).unwrap();
+    let background = |a: &Application| a.workspace_model.column_backgrounds(false, None)[0];
+    assert_eq!(background(&app), None);
+    install_noop_window(&mut app);
+    app.defer_refresh = true;
+    app.refresh_pending = false;
+    app.native_requests.redraw = false;
+    app.handle_view_transport(Some(0), TransportEvent::Server(ServerMessage::Accepted));
+    assert_eq!(app.presentation.epoch, epoch);
+    assert_eq!(app.input.held_keys(), 1);
+    assert!(app.native_requests.redraw);
+    assert!(!app.refresh_pending);
+    assert!(background(&app).is_some());
+    app.handle_view_transport(Some(0), TransportEvent::InvalidInput("bad".into()));
+    let column = &app.column_views[0];
+    assert!(column.pending_return_to_live);
+    assert_eq!(
+        column.model.notice(),
+        Some("Venus could not encode input: bad")
+    );
+    let protocol_fail = TransportEvent::Server(fail(FailureCode::Protocol, "bad"));
+    app.handle_view_transport(Some(0), protocol_fail);
+    app.handle_view_transport(Some(0), TransportEvent::RetryableLoss("drop".into()));
+    let column = &app.column_views[0];
+    assert!(column.transport.is_none());
+    assert_eq!(column.orbit_retry.deadline, None);
+    assert_eq!(column.model.notice(), Some("Orbit protocol failure: bad"));
     app.set_orbit_attachment(Some(p2), false);
     assert_eq!(app.terminal.endpoint_identity, None);
 }

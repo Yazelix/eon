@@ -312,26 +312,11 @@ pub(super) fn launch_current(
                             return Err(presentation_error);
                         }
                         Ok(_) => continue,
-                        Err(error)
-                            if matches!(
-                                error.kind,
-                                EndpointFailureKind::Dead
-                                    | EndpointFailureKind::Starting
-                                    | EndpointFailureKind::Unreachable
-                            ) =>
-                        {
-                            continue;
-                        }
+                        Err(error) if retryable_probe(&error) => continue,
                         Err(_) => return Err(presentation_error),
                     }
                 }
-                Err(error)
-                    if matches!(
-                        error.kind,
-                        EndpointFailureKind::Dead
-                            | EndpointFailureKind::Starting
-                            | EndpointFailureKind::Unreachable
-                    ) => {}
+                Err(error) if retryable_probe(&error) => {}
                 Err(error) => return Err(error.detail),
             }
             // A live supervisor holds its lifecycle lock for its whole life, so
@@ -456,6 +441,15 @@ fn isolate_launch_descriptors() -> io::Result<Option<OwnedFd>> {
     Ok(display)
 }
 
+fn retryable_probe(error: &EndpointFailure) -> bool {
+    matches!(
+        error.kind,
+        EndpointFailureKind::Dead
+            | EndpointFailureKind::Starting
+            | EndpointFailureKind::Unreachable
+    )
+}
+
 fn attach_competing_supervisor(
     inputs: &Inputs,
     socket: &Path,
@@ -465,36 +459,27 @@ fn attach_competing_supervisor(
     launch_error: &str,
 ) -> Result<i32, String> {
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match probe_supervisor(inputs, socket, generation) {
-            Ok((active_mode, supervisor)) => {
-                if active_mode != mode {
-                    return Err(format!(
-                        "{launch_error}; competing supervisor started in {} mode, requested {} mode",
-                        active_mode.name(),
-                        mode.name()
-                    ));
-                }
-                return present_at(inputs, runtime, generation, mode, supervisor);
-            }
-            Err(error)
-                if matches!(
-                    error.kind,
-                    EndpointFailureKind::Dead
-                        | EndpointFailureKind::Starting
-                        | EndpointFailureKind::Unreachable
-                ) && Instant::now() < deadline =>
-            {
-                thread::sleep(Duration::from_millis(25));
-            }
-            Err(error) => {
-                return Err(format!(
-                    "{launch_error}; competing supervisor did not become attachable: {}",
-                    error.detail
-                ));
-            }
-        }
+    let (active_mode, supervisor) = platform::retry_pausing(
+        deadline,
+        retryable_probe,
+        || probe_supervisor(inputs, socket, generation),
+        Instant::now,
+        |_| thread::sleep(Duration::from_millis(25)),
+    )
+    .map_err(|error| {
+        format!(
+            "{launch_error}; competing supervisor did not become attachable: {}",
+            error.detail
+        )
+    })?;
+    if active_mode != mode {
+        return Err(format!(
+            "{launch_error}; competing supervisor started in {} mode, requested {} mode",
+            active_mode.name(),
+            mode.name()
+        ));
     }
+    present_at(inputs, runtime, generation, mode, supervisor)
 }
 
 fn validate_runtime(inputs: &Inputs, info: &Runtime, generation: &str) -> Result<(), String> {

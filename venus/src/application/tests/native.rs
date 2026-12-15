@@ -663,7 +663,7 @@ fn orbit_focus_follows_column_and_popup_switches() {
         )));
     };
     show(&mut app, &columns);
-    app.handle_column_transport(0, TransportEvent::Server(ServerMessage::Attached));
+    app.handle_view_transport(Some(0), TransportEvent::Server(ServerMessage::Attached));
     assert_eq!(focus(&other), lost, "an unselected column lacks focus");
     for pane in ["p2", "p1"] {
         columns.tabs[0].selected_pane = Some(pane.into());

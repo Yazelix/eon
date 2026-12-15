@@ -4061,7 +4061,7 @@ fn refused_image_reattach_presents_only_the_new_attachment_on_the_same_renderer(
         .chain(grid_fixture(4, size))
     {
         host.app
-            .handle_column_transport(0, TransportEvent::Server(message));
+            .handle_view_transport(Some(0), TransportEvent::Server(message));
     }
     let at_revision = |revision| {
         move |host: &Host| {

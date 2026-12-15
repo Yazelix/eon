@@ -1706,6 +1706,36 @@ impl TerminalView {
             .or_else(|| self.transport.as_ref()?.endpoint_identity());
     }
 
+    /// Reattaches the stored Orbit socket while keeping the last coherent scene and endpoint pin.
+    fn reconnect(&mut self, wake: &Wake, resync_images: bool) -> bool {
+        let Some(socket) = self.orbit_socket.clone() else {
+            return false;
+        };
+        self.transport = None;
+        self.model.prepare_reconnect();
+        self.retry_suppressed = false;
+        self.last_resize = None;
+        if resync_images {
+            self.images_resyncing = true;
+            self.orbit_retry.reset();
+        }
+        self.connect(wake, socket);
+        true
+    }
+
+    /// Reconnects when a backoff deadline is due, clearing stale retry state if already open.
+    fn retry_due(&mut self, now: Instant, wake: &Wake) {
+        if !self.orbit_retry.take_due(now) {
+            return;
+        }
+        if self.transport.is_some() {
+            self.orbit_retry.reset();
+            return;
+        }
+        let reconnected = self.reconnect(wake, false);
+        assert!(reconnected, "Orbit retry has an attachment socket");
+    }
+
     /// Whether this terminal reattaches now to recover its images (VEN-C31): whenever its
     /// attached frame references a resource the budget freed, and for refusals as
     /// [`RefusalResync`] allows.
@@ -4023,9 +4053,10 @@ impl Application {
             })
             .collect::<Vec<_>>();
         for index in resyncs {
-            match index.checked_sub(1) {
-                None => self.resync_terminal_images(),
-                Some(column) => self.resync_column_images(column),
+            if let Some(column) = index.checked_sub(1) {
+                self.column_views[column].reconnect(&self.transport_wake, true);
+            } else {
+                self.resync_terminal_images();
             }
         }
         let views = std::iter::once(&mut self.terminal).chain(&mut self.column_views);
@@ -4052,9 +4083,9 @@ impl Application {
         if self.terminal.model.holds_images() {
             self.resync_terminal_images();
         }
-        for index in 0..self.column_views.len() {
-            if self.column_views[index].model.holds_images() {
-                self.resync_column_images(index);
+        for view in &mut self.column_views {
+            if view.model.holds_images() {
+                view.reconnect(&self.transport_wake, true);
             }
         }
         self.sweep_images();
@@ -4081,37 +4112,16 @@ impl Application {
     /// Reattaches the selected terminal to recover its images (VEN-C31). Until the new
     /// attachment's first frame it shows what a reconnect shows, with markers over its images.
     fn resync_terminal_images(&mut self) {
-        let Some(socket) = self.terminal.orbit_socket.clone() else {
+        if self.terminal.orbit_socket.is_none() {
             return;
-        };
+        }
         if let Some(message) = self.reset_terminal_interaction() {
             self.send(message);
         }
         self.reset_cursor_animation();
-        self.terminal.transport = None;
-        self.terminal.orbit_retry.reset();
-        self.terminal.retry_suppressed = false;
-        self.terminal.model.prepare_reconnect();
-        self.terminal.images_resyncing = true;
-        self.terminal.last_resize = None;
+        self.terminal.reconnect(&self.transport_wake, true);
         self.presentation.invalidate();
-        self.start_orbit(socket);
         self.refresh_client_view();
-    }
-
-    /// Reattaches another column's terminal to recover its images (VEN-C31).
-    fn resync_column_images(&mut self, index: usize) {
-        let view = &mut self.column_views[index];
-        let Some(socket) = view.orbit_socket.clone() else {
-            return;
-        };
-        view.transport = None;
-        view.model.prepare_reconnect();
-        view.images_resyncing = true;
-        view.retry_suppressed = false;
-        view.last_resize = None;
-        view.orbit_retry.reset();
-        view.connect(&self.transport_wake, socket);
     }
 
     fn retry_allowed(&self) -> bool {
@@ -4130,18 +4140,11 @@ impl Application {
             self.terminal.orbit_retry.reset();
             return;
         }
-        self.terminal.model.prepare_reconnect();
         self.reset_terminal_interaction();
         self.reset_cursor_animation();
-        self.terminal.retry_suppressed = false;
-        self.terminal.last_resize = None;
         self.presentation.invalidate();
-        self.start_orbit(
-            self.terminal
-                .orbit_socket
-                .clone()
-                .expect("Orbit retry has an attachment socket"),
-        );
+        let reconnected = self.terminal.reconnect(&self.transport_wake, false);
+        assert!(reconnected, "Orbit retry has an attachment socket");
         self.refresh_client_view();
     }
 
@@ -4184,112 +4187,6 @@ impl Application {
         // Every caller may switch the selected endpoint just before, so this frees the images of
         // the terminals either change leaves, even while redraws are withheld (VEN-C31).
         self.sweep_images();
-    }
-
-    fn handle_column_transport(&mut self, index: usize, event: TransportEvent) {
-        let retryable_busy = managed_busy_is_retryable(self.supervised, &event);
-        let retryable_event = retryable_busy || matches!(&event, TransportEvent::RetryableLoss(_));
-        let view = &mut self.column_views[index];
-        let was_attached = view.model.is_attached();
-        let image_attachment = view.model.image_attachment();
-        let mut schedule_retry = false;
-        let mut image_effect = None;
-        match event {
-            TransportEvent::Server(ServerMessage::Busy) if retryable_busy => {
-                schedule_retry = apply_retryable_loss(
-                    &mut view.model,
-                    MANAGED_BUSY_RETRY_DETAIL.into(),
-                    view.retry_suppressed,
-                );
-            }
-            TransportEvent::Server(message) => {
-                if server_failure_suppresses_retry(&message) {
-                    view.retry_suppressed = true;
-                }
-                let result = view.model.apply(message);
-                if result.is_ok() {
-                    self.workspace_model.record_pane_background(
-                        view.active_endpoint.as_deref(),
-                        view.model.scene(),
-                    );
-                }
-                match result {
-                    Ok(Some(ModelEffect::Clipboard(effect))) => {
-                        let host = (&self.events, &self.window);
-                        write_clipboard_effect(host, &mut view.model, effect);
-                    }
-                    Ok(Some(effect)) => image_effect = Some(effect),
-                    Ok(None) => {}
-                    Err(error) => view.model.mark_lost(error.to_string()),
-                }
-            }
-            TransportEvent::Incompatible { version } => view.model.mark_incompatible(version),
-            TransportEvent::InvalidInput(detail) => view.model.set_venus_notice(
-                LocalNoticeSource::Input,
-                format!("Venus could not encode input: {detail}"),
-            ),
-            TransportEvent::RetryableLoss(detail) => {
-                schedule_retry =
-                    apply_retryable_loss(&mut view.model, detail, view.retry_suppressed);
-            }
-            TransportEvent::Lost(detail) => view.model.mark_lost(detail),
-        }
-        if retryable_event || view.model.is_terminal() {
-            view.transport = None;
-            if schedule_retry {
-                view.orbit_retry.schedule(Instant::now());
-            } else {
-                view.orbit_retry.reset();
-            }
-        }
-        let attached = !was_attached && view.model.is_attached();
-        if attached {
-            view.pin_endpoint();
-            view.orbit_retry.reset();
-            view.last_resize = None;
-            // Orbit forwards focus to applications that request it; this column is unfocused.
-            if let Some(transport) = &view.transport
-                && let Err(error) = transport.send(ClientMessage::Focus(session::FocusEvent::Lost))
-            {
-                view.model
-                    .set_venus_notice(LocalNoticeSource::Queue, error.to_string());
-            }
-        }
-        // Column frames repaint through the renderer's per-column revisions; the selected
-        // terminal's presentation identity, which pairs its input, stays unchanged.
-        if attached {
-            self.send_resize();
-        }
-        if let Some(effect) = image_effect {
-            self.apply_image_effect(effect);
-        }
-        // Detach, `Exited`, loss and reconnect end the attachment's images (VEN-C31).
-        if self.column_views[index].model.image_attachment() != image_attachment {
-            self.sweep_images();
-        }
-        if self.window.is_some() {
-            self.native_requests.redraw = true;
-        }
-    }
-
-    fn retry_column_views(&mut self, now: Instant) {
-        for view in &mut self.column_views {
-            if !view.orbit_retry.take_due(now) {
-                continue;
-            }
-            if view.transport.is_some() {
-                view.orbit_retry.reset();
-                continue;
-            }
-            view.model.prepare_reconnect();
-            view.retry_suppressed = false;
-            view.last_resize = None;
-            let socket = view
-                .orbit_socket
-                .clone()
-                .expect("a column view has an attachment socket");
-            view.connect(&self.transport_wake, socket);
-        }
     }
 
     /// Size every other column's attached terminal to its own column.
@@ -4380,7 +4277,7 @@ impl Application {
                 .as_ref()
                 .map_or_else(Vec::new, Transport::drain_events);
             for event in events {
-                self.handle_column_transport(index, event);
+                self.handle_view_transport(Some(index), event);
             }
         }
         self.drive_terminal_scroll();
@@ -4427,7 +4324,9 @@ impl Application {
             self.refresh_client_view();
         }
         self.retry_orbit(now);
-        self.retry_column_views(now);
+        for view in &mut self.column_views {
+            view.retry_due(now, &self.transport_wake);
+        }
         // Items Eon leaves out of the bar are never read and never wake Venus.
         let shown = |item| self.bar_items.contains(&item);
         let (show_clock, show_cpu, show_ram, show_disk, show_gpu) = (
@@ -5644,21 +5543,54 @@ impl Application {
         }
     }
 
+    fn view_mut(&mut self, column: Option<usize>) -> &mut TerminalView {
+        match column {
+            None => &mut self.terminal,
+            Some(index) => &mut self.column_views[index],
+        }
+    }
+
     fn handle_transport(&mut self, event: TransportEvent) {
         bench_trace("model_begin", "");
-        let retryable_busy = managed_busy_is_retryable(self.supervised, &event);
-        let retryable_event = retryable_busy || matches!(&event, TransportEvent::RetryableLoss(_));
-        let image_attachment = self.terminal.model.image_attachment();
+        self.handle_view_transport(None, event);
+    }
+
+    fn handle_view_transport(&mut self, column: Option<usize>, event: TransportEvent) {
+        let event = if managed_busy_is_retryable(self.supervised, &event) {
+            TransportEvent::RetryableLoss(MANAGED_BUSY_RETRY_DETAIL.into())
+        } else {
+            event
+        };
+        let retryable_event = matches!(&event, TransportEvent::RetryableLoss(_));
+        let view = self.view_mut(column);
+        let (was_attached, image_attachment) =
+            (view.model.is_attached(), view.model.image_attachment());
         let mut schedule_retry = false;
-        match event {
-            TransportEvent::Server(ServerMessage::Busy) if retryable_busy => {
-                schedule_retry = apply_retryable_loss(
-                    &mut self.terminal.model,
-                    MANAGED_BUSY_RETRY_DETAIL.into(),
-                    self.terminal.retry_suppressed,
-                );
+        let mut column_image_effect = None;
+        match (column, event) {
+            (Some(index), TransportEvent::Server(message)) => {
+                let view = &mut self.column_views[index];
+                if server_failure_suppresses_retry(&message) {
+                    view.retry_suppressed = true;
+                }
+                let result = view.model.apply(message);
+                if result.is_ok() {
+                    self.workspace_model.record_pane_background(
+                        view.active_endpoint.as_deref(),
+                        view.model.scene(),
+                    );
+                }
+                match result {
+                    Ok(Some(ModelEffect::Clipboard(effect))) => {
+                        let host = (&self.events, &self.window);
+                        write_clipboard_effect(host, &mut view.model, effect);
+                    }
+                    Ok(Some(effect)) => column_image_effect = Some(effect),
+                    Ok(None) => {}
+                    Err(error) => view.model.mark_lost(error.to_string()),
+                }
             }
-            TransportEvent::Server(message) => {
+            (_, TransportEvent::Server(message)) => {
                 let selection_finished = match &message {
                     ServerMessage::SelectionFinished { frame_revision } => Some(*frame_revision),
                     _ => None,
@@ -5695,7 +5627,6 @@ impl Application {
                 if server_failure_suppresses_retry(&message) {
                     self.terminal.retry_suppressed = true;
                 }
-                let was_attached = self.terminal.model.is_attached();
                 let awaiting_frame = self.terminal.model.awaiting_current_frame();
                 let previous_geometry = self
                     .terminal
@@ -5813,54 +5744,76 @@ impl Application {
                         self.presentation.transition();
                     }
                 }
-                if !was_attached && self.terminal.model.is_attached() {
-                    self.terminal.pin_endpoint();
-                    self.terminal.orbit_retry.reset();
-                    self.reset_terminal_interaction();
-                    self.send_resize();
-                    if let Some(message) = self.input.latest_focus() {
-                        self.send(message);
+            }
+            (_, TransportEvent::Incompatible { version }) => {
+                self.view_mut(column).model.mark_incompatible(version);
+            }
+            (_, TransportEvent::InvalidInput(detail)) => {
+                if column.is_none() {
+                    self.terminal.terminal_scroll.reset();
+                    if matches!(
+                        self.terminal.pending_viewport,
+                        Some(PendingViewportRequest::Scroll { .. })
+                    ) {
+                        self.terminal.pending_viewport = None;
                     }
+                    self.terminal.pending_return_to_live = false;
                 }
-            }
-            TransportEvent::Incompatible { version } => {
-                self.terminal.model.mark_incompatible(version)
-            }
-            TransportEvent::InvalidInput(detail) => {
-                self.terminal.terminal_scroll.reset();
-                if matches!(
-                    self.terminal.pending_viewport,
-                    Some(PendingViewportRequest::Scroll { .. })
-                ) {
-                    self.terminal.pending_viewport = None;
-                }
-                self.terminal.pending_return_to_live = false;
-                self.terminal.model.set_venus_notice(
+                self.view_mut(column).model.set_venus_notice(
                     LocalNoticeSource::Input,
                     format!("Venus could not encode input: {detail}"),
                 );
             }
-            TransportEvent::RetryableLoss(detail) => {
-                schedule_retry = apply_retryable_loss(
-                    &mut self.terminal.model,
-                    detail,
-                    self.terminal.retry_suppressed,
-                );
+            (_, TransportEvent::RetryableLoss(detail)) => {
+                let view = self.view_mut(column);
+                schedule_retry =
+                    apply_retryable_loss(&mut view.model, detail, view.retry_suppressed);
             }
-            TransportEvent::Lost(detail) => self.terminal.model.mark_lost(detail),
+            (_, TransportEvent::Lost(detail)) => self.view_mut(column).model.mark_lost(detail),
         }
-        if retryable_event || self.terminal.model.is_terminal() {
-            self.reset_terminal_interaction();
-            self.reset_cursor_animation();
-            self.terminal.transport = None;
-            self.presentation.invalidate();
-            if schedule_retry && self.retry_allowed() {
-                self.terminal.orbit_retry.schedule(Instant::now());
+        if retryable_event || self.view_mut(column).model.is_terminal() {
+            if column.is_none() {
+                self.reset_terminal_interaction();
+                self.reset_cursor_animation();
+                self.presentation.invalidate();
+            }
+            let schedule = schedule_retry && (column.is_some() || self.retry_allowed());
+            let view = self.view_mut(column);
+            view.transport = None;
+            if schedule {
+                view.orbit_retry.schedule(Instant::now());
             } else {
-                self.terminal.orbit_retry.reset();
+                view.orbit_retry.reset();
             }
         }
-        if self.terminal.pending_return_to_live
+        let view = self.view_mut(column);
+        if !was_attached && view.model.is_attached() {
+            view.pin_endpoint();
+            view.orbit_retry.reset();
+            if column.is_some() {
+                view.last_resize = None;
+                // Orbit forwards focus to applications that request it; this column is unfocused.
+                if let Some(transport) = &view.transport
+                    && let Err(error) =
+                        transport.send(ClientMessage::Focus(session::FocusEvent::Lost))
+                {
+                    view.model
+                        .set_venus_notice(LocalNoticeSource::Queue, error.to_string());
+                }
+                self.send_resize();
+            } else {
+                self.reset_terminal_interaction();
+                self.send_resize();
+                if let Some(message) = self.input.latest_focus() {
+                    self.send(message);
+                }
+            }
+        }
+        if let Some(effect) = column_image_effect {
+            self.apply_image_effect(effect);
+        }
+        if column.is_none()
+            && self.terminal.pending_return_to_live
             && self.terminal.model.is_attached()
             && self.terminal.transport.is_some()
             && self.terminal.pending_viewport.is_none()
@@ -5869,10 +5822,14 @@ impl Application {
             self.send(ClientMessage::ReturnToLive);
         }
         // Detach, `Exited`, loss and reconnect end the attachment's images (VEN-C31).
-        if self.terminal.model.image_attachment() != image_attachment {
+        if self.view_mut(column).model.image_attachment() != image_attachment {
             self.sweep_images();
         }
-        self.refresh_client_view();
+        if column.is_none() {
+            self.refresh_client_view();
+        } else if self.window.is_some() {
+            self.native_requests.redraw = true;
+        }
     }
 
     fn link_scene(&self, identity: PresentationIdentity) -> Option<&Scene> {
@@ -8258,8 +8215,6 @@ fn zoom_target(snapshot: &eon_workspace_protocol::v52::Snapshot) -> Option<ZoomT
     })
 }
 
-/// Live panes of the active tab, except endpoints whose presentation attachment is not
-/// established; none while a popup covers the tab.
 fn server_failure_suppresses_retry(message: &ServerMessage) -> bool {
     matches!(
         message,
