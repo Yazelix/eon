@@ -51,11 +51,17 @@
   ownership on 2026-12-01 (VEN-C4, VEN-C14, VEN-C18, VEN-C20, VEN-C21,
   VEN-C32, `eon-28737`).
 
-- Rune renders the Window menu and close and quit prompts. Both hosts require
-  a fresh Enter after a peer-window Quit prompt presents (VEN-C8, `eon-yp6vg.15`).
-- VEN-C4 and VEN-C31: The Rune candidate rebuilds the hosted renderer and
-  resyncs terminal images on a replacement device (Desk approval 2026-11-29,
-  `eon-yp6vg.74`).
+- Rune is Venus's sole native host (`eon-yp6vg.54`). VEN-C8 keeps a fresh
+  Enter requirement after a peer-window Quit prompt presents. VEN-C4 and
+  VEN-C31 keep Orbit running during renderer rebuild and image resync when
+  Rune supplies a replacement GPU device (`eon-yp6vg.74`).
+- VEN-C1 and VEN-C8: one Rune AccessKit tree exposes chrome, named Open and
+  Copy link actions and bounded failure notices. Native terminal text, caret
+  and selection remain unavailable until `eon-m0vq6`. Exact-candidate reader
+  qualification is pending. VEN-C2, VEN-C5, VEN-C7, VEN-C10, VEN-C13, VEN-C14,
+  VEN-C16, VEN-C17, VEN-C19, VEN-C20 and VEN-C21 record the current host and
+  ownership boundaries. Venus owns the native clipboard worker on both platforms
+  (`eon-yp6vg.55`, Desk approval 2026-12-14).
 - Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
   `Ctrl+Alt+H/L` and a fresh Sessions invocation need presented geometry.
   Final-close and Quit need a fresh Enter after first present (VEN-C8, `eon-mpnuk`).
@@ -121,12 +127,10 @@
   to `eon-9mzm5`). Exhausted fresh windows (0% remaining) stay judged
   (`eon-gz0vi`, `eon-h1vpr`).
 
-- VEN-C14: Present followed by EOF waits, on Wayland, until the compositor has
-  processed the Present's attention request, each wait ending within
-  `SESSION_CLEANUP_TIMEOUT` of its Present; implemented only in the private
-  Rune candidate (`venus-rune-candidate`), the shipping client is unchanged
-  until eon-yp6vg.54 (`eon-yp6vg.7.9`, approved by eon-lead 2026-11-20 and
-  2026-11-21).
+- VEN-C14: On Wayland, Present followed by EOF waits for the compositor to
+  process the attention request, within `SESSION_CLEANUP_TIMEOUT` of its
+  Present. The Rune host carries this policy (`eon-yp6vg.7.9`,
+  `eon-yp6vg.54`).
 
 - VEN-C30: Antigravity (`app=antigravity`) sidebar and attention inbox rows use
   Google Antigravity's official full-colour icon (`Icon`), unaltered and never

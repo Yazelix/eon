@@ -9,8 +9,8 @@ The pointer becomes a hand while that modifier is held. Agent status updates
 in the sidebar preserve hover and a held click on an unchanged link.
 Ctrl+Shift+C on Linux or Command+C on macOS copies the hovered target
 unless the terminal has selected text, in which case it copies that selection.
-Both Command actions on a hovered link are observed natively on Apple Silicon
-in this repository (`VEN-C16`).
+VEN-C16 records native Apple Silicon observations of both Command actions
+on a hovered link on the earlier pre-cutover host.
 Ordinary clicks retain terminal mouse reporting and selection behavior.
 Plain-text detection joins soft-wrapped rows, drops trailing sentence
 punctuation and unmatched closing brackets, and keeps only targets the opener
@@ -190,11 +190,11 @@ does. A close request carries no reason, so a desktop that closes each window
 at logout, such as KDE Plasma, gets the same quit; Alt+Shift+D before logging
 out keeps the terminals there.
 
-On macOS, Command+Q in an Eon window is such a close request, and
-Shortcuts lists it beside Option+Shift+Q. Venus takes the key off winit's app
-menu, whose Quit item stays and still only exits Venus, leaving the window's
-terminals running. A standalone Orbit session keeps AppKit's Command+Q, which
-exits Venus and leaves Orbit live.
+On macOS, Command+Q in an unlocked Eon window is a close request.
+Shortcuts lists it beside Option+Shift+Q. Venus clears the key equivalent
+from AppKit's Quit item after Rune's standard menus settle. Choosing Quit
+from the application menu or Dock follows the same close and confirmation
+policy. AppKit Quit in standalone Venus leaves Orbit live.
 
 In the attention inbox, Left/Right cycle All, Needs input, Error and Finished;
 Up/Down highlight a row. Enter, Space or a row click sends that row's
@@ -417,10 +417,10 @@ and a paste while scrolled back returns to live output, as typing does
 (ORB-C8).
 Terminal programs can also request bounded text writes through Orbit. On Linux,
 Venus sends the standard destination to the ordinary clipboard and sends the
-selection or primary destination to the primary clipboard. The macOS candidate
-uses Command+C and Command+V and maps every destination to the general native
-pasteboard; it does not emulate a primary selection. Native proof in this
-repository covers Unicode Command+C and Command+V and the empty or non-text
-pasteboard notice (`VEN-C16`). Pre-consolidation M1 proof of a terminal
-clipboard write and of PNG-only and oversized rejection awaits re-proof here.
+selection or primary destination to the primary clipboard. The Apple Silicon
+macOS preview uses Command+C and Command+V and maps every destination to the
+general native pasteboard. VEN-C16 records native Unicode copy and paste
+and the empty or non-text notice on the earlier pre-cutover host.
+Pre-consolidation M1 observations cover a terminal clipboard write and PNG-only
+and oversized rejection. Those observations await re-proof here.
 A native host-access failure notice remains unaccepted.

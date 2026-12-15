@@ -27,13 +27,12 @@ seam.
 | Eon | Eon orchestrator | Eon and eonbase assembly, version, defaults, component selection, updates, integration checks, distribution | In-tree subsystems, exact external revisions, and their declared artifacts |
 | Eon (`runtime/`) | Runtime library and EONW | Invocation, terminal lifecycle, session topology, strict configuration parsing, generation identity and canonical EONW codecs | In-tree runtime and canonical codec packages |
 
-Venus hosts its window through Eon's Rune fork (`Yazelix/eon-rune`, epic
-`eon-yp6vg`), which runs on Eon's pinned `winit`. Rune is Venus's only native
-host on `edge` (`eon-yp6vg.54`). Releases through `v0.1.29` use the earlier
-native host. See [Rune dependency](../venus/docs/CRATES.md#rune-dependency)
-for pin and dependency details, and
-[Path to Rune-only rendering](#path-to-rune-only-rendering) for the staged
-renderer migration.
+Rune is Venus's only native host on `edge` (`eon-yp6vg.54`). Eon's fork,
+`Yazelix/eon-rune`, runs on Eon's pinned `winit` and provides native windowing
+and the AccessKit tree. Venus retains the terminal grid and painted chrome
+including the Eon Bar and Agents sidebar. Releases through `v0.1.29` use the
+earlier direct Winit host. See the [Rune dependency](../venus/docs/CRATES.md#rune-dependency)
+and [staged renderer migration](#path-to-rune-only-rendering).
 
 Nova stays independent. Eon may reuse proven ideas from Nova through explicit
 contracts, but the repositories do not share release identity or require each
@@ -608,10 +607,10 @@ Venus reaches `wgpu` two ways:
    `venus/src/render/chrome.rs`, `venus/src/render/fonts.rs`, and
    `venus/src/contour.rs` (plus renderer and sidebar tests).
 
-Rune defaults to `GpuLossPolicy::Recover`. Venus's own renderer (`venus/src/render.rs` and
-`venus/src/render/*.rs`, excluding `render/tests/`) is 21,247 lines at
-`9d49fef7` (plus 1,331 lines in `venus/src/contour.rs` and 10,631 lines in
-`venus/src/render/tests/`).
+Rune defaults to `GpuLossPolicy::Recover`. At `9d49fef7`, Venus's own
+renderer (`venus/src/render.rs` and `venus/src/render/*.rs` outside tests)
+is 21,247 lines, plus 1,331 in `venus/src/contour.rs` and 10,631 in
+`venus/src/render/tests/`.
 
 ### End state ("Without wgpu")
 
@@ -620,10 +619,9 @@ in Milestone 1 is a stepping stone only. Venus keeps the model and scene and
 hands Rune a view, with no render pipeline of its own. Rune alone talks to the
 GPU.
 
-This includes device-loss handling and headless tests. Today
-`venus/src/application/rune_host.rs` reads `gpu_handle().is_lost()`, which
-becomes a Rune event. Rune's own headless path replaces Venus's `wgpu` `noop`
-backend.
+Today `venus/src/application/rune_host.rs` checks `gpu_handle().is_lost()`,
+and headless Venus tests use the `wgpu` `noop` backend. The final stage
+handles device loss as a Rune event and uses Rune's headless test path.
 
 ### Stages
 
@@ -664,10 +662,10 @@ test path.
   comparisons show frame time, input latency, and memory no worse than the
   current renderer.
 - Visual parity with [VISUAL-REFERENCES.md](VISUAL-REFERENCES.md).
-- Existing `rune_candidate` differential tests
-  (`venus/src/render/tests/rune_candidate/differential.rs`) compare old and new
-  paths.
-- The old path stays behind a switch until the new one holds for a release.
+- The `rune_candidate` fixture tests
+  (`venus/src/render/tests/rune_candidate/differential.rs`) compare rendering
+  paths. For later renderer stages, keep the replaced rendering path behind
+  a switch until the new path holds for a release.
 
 ### Upstream engagement
 

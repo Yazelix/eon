@@ -71,8 +71,9 @@ Before installing, you need:
   install has its own
   [host prerequisites](MANUAL-BUNDLE.md#execution-and-host-boundary).
 
-Venus draws with `wgpu` on Vulkan: a hardware adapter uses the GPU, and Mesa
-lavapipe can render in software.
+Rune is Venus's only native host. On Linux, Venus draws with `wgpu` on
+Vulkan using a hardware GPU or Mesa lavapipe in software. The Apple Silicon
+macOS preview uses AppKit and Metal.
 
 Before Eon moved into one repository, the accepted runtime proof used COSMIC
 with systemd and Mesa on Intel hardware. This repository's installed checks so
@@ -80,11 +81,11 @@ far run on a private headless Sway, plus a brief COSMIC launch check; the full
 COSMIC desktop proof awaits re-proof here. Eon does not require systemd or cgroup delegation, but non-systemd use and
 proprietary NVIDIA remain unproved.
 
-From v0.2.0, Apple Silicon macOS is a preview: it installs through the same
-Nix channel, makes no stability promise and is not full support.
+From v0.2.0, Apple Silicon macOS installs as a preview through the same Nix
+channel. Full support and stability guarantees remain outside the preview.
 [EON-C7](CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos)
-records what is proved there, and the README lists its
-[known issues](../README.md#status-and-limits).
+records the platform evidence. The README lists the
+[known issues and screen-reader limits](../README.md#status-and-limits).
 X11, Xwayland, ARM Linux, Intel macOS, macOS direct bundles, Home Manager installation,
 background updates, and release automation are unsupported. Restarting the
 machine ends live terminal process state.

@@ -522,14 +522,14 @@ with the locked crates. A Darwin build that fails mid-test can leave a
 
 Without a Mac, the hand-dispatched
 [macOS proof workflow](../.github/workflows/mac-proof.yml) runs `mac-proof run`
-on a GitHub-hosted Apple Silicon runner, with a 320-minute limit. The revision
-must already be on GitHub, and pushing stays on the maintainer's request.
-`gh workflow run mac-proof.yml --ref edge -f rev=<full commit SHA>` starts it
-(checkout takes a short SHA for a ref name and fails), `gh run
-list --workflow mac-proof.yml` finds the run, and `gh run download <run-id>
---name mac-proof --dir <dir>` fetches the evidence folder, which GitHub keeps
-for 14 days. A run is candidate evidence, and suite proof for ORB-C14, but
-never GUI proof.
+on a GitHub-hosted Apple Silicon runner with a 320-minute limit. The revision
+must already be on GitHub. Pushing stays on the maintainer's request.
+`gh workflow run mac-proof.yml --ref edge -f rev=<full commit SHA>` starts it.
+Checkout requires the full SHA. Use `gh run list --workflow mac-proof.yml` to
+find the run and `gh run download <run-id> --name mac-proof --dir <dir>` to
+fetch evidence, which GitHub keeps for 14 days. The workflow provides ORB-C14
+suite proof and candidate observations for the automated stages it exercises.
+Physical Mac observations use the final check below.
 
 `run` ends with a GUI scenario on the package it built, and `mac-proof scenario
 --package PATH --out DIR` runs that scenario alone. It needs the tool's user
@@ -575,12 +575,13 @@ command and the candidate's packaged `eon` and `hx`; the step then types
 private workspace. When the step fails while its window still runs, its log
 ends with the session, each pane's text, the step's processes and, when
 permitted, a capture; a personal Mac's pane text and screen stay out. The main
-CLI/driver scenario runs separately, and `window-lifecycle` checks packaged
-`eon window new --no-anima` launch of `eon-venus` (`client: "shipping"`),
-live scale-1 window capture (`capture-geometry.json`, requesting `1280×800`),
-hosted focus before reload, kill + `attach` and `reload` with terminal
-liveness, attention on Present, native Quit of a busy and an idle window, and
-clean stop (native proof pending the post-landing `mac-proof` run).
+CLI/driver scenario runs separately. The `window-lifecycle` step checks packaged
+`eon window new --no-anima` launch of `eon-venus` (`client: "shipping"`, the
+default Rune presenter), live capture, focus before reload, kill and attach,
+reload with terminal liveness, attention on Present, native Quit and clean
+Stop as permissions allow. [VEN-C8](../venus/docs/CONTRACTS.md#ven-c8--eon-workspace-presentation)
+records the hosted lifecycle receipt and remaining proof. Managed-command
+resolution requires its own passing `app-bundle` result.
 
 The `macos-app` Nix check builds the bundle and tests the CLI wrapper with a
 relative symlink and a copied wrapper file on Linux and Darwin. The fixture
@@ -599,18 +600,17 @@ single-Dock-app identity under a kernel-pinned supervisor identity, reopen
 while running (behind Finder and hidden), Venus-loss (`SIGKILL`)
 crash-relaunch over surviving supervisor and terminals, and native Quit busy
 deferral (verifying the busy prompt takes terminal focus while the window
-stays alive) plus CLI Stop and cold idle native Quit with full cleanup. When
-Accessibility keys are available (local / physical Mac `eon-mac-launch-kz4p.67`),
-it also runs minimized reopen, keyed `Alt+Shift+D` Detach + no-arg relaunch,
-and busy-Quit `Escape` cancel + `Return` confirm; failed-Stop
-(`stop-incomplete`) recovery stays covered by `.59`'s unit test
-(`venus/src/application/rune_host/tests.rs`,
-`macos_quit_follows_the_close_policy_and_quits_only_an_exiting_venus`). Post-landing acceptance
-requires `app-lifecycle=pass` in the exact-tree `mac-proof.yml` receipt (not
-just workflow green, since a missing GUI login skips `app-lifecycle`);
-physical-Mac Finder and Dock observation stays under `eon-mac-launch-kz4p.67`,
-and Runtime relaunch routes (`update`, `window new`, recovery, CLI-first)
-stay tracked under `eon-j320j`.
+stays alive) plus CLI Stop and cold idle native Quit with full cleanup.
+When Accessibility keys are available, it also checks minimized reopen, keyed
+`Alt+Shift+D` Detach and no-argument relaunch, and busy-Quit `Escape` cancel
+and `Return` confirm. Failed-Stop (`stop-incomplete`) recovery has the unit
+check `macos_quit_follows_the_close_policy_and_quits_only_an_exiting_venus` in
+`venus/src/application/rune_host/tests.rs`. Post-landing acceptance requires
+`app-lifecycle=pass` on the exact tree. Missing GUI login skips that stage.
+[EON-C7](CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos)
+records the hosted lifecycle receipt. Physical Finder and Dock observations
+stay under `eon-mac-launch-kz4p.67`. Runtime relaunch routes (`update`, `window
+new`, recovery and CLI-first) stay under `eon-j320j`.
 
 ### Yu's final check
 
@@ -648,7 +648,9 @@ The automatic part runs first and takes hours. Leave the Mac awake and
 untouched until it rings: the GUI scenario types into Eon. The nine manual
 items are Look, Second display (answer s to skip if you have only one), Typing
 and input methods, Fonts, Keyboard, Yazi images, Agent, Copy out, and Finder
-and Dock. The last item uses the private test app printed by the check:
+and Dock. Physical acceptance is tracked by `eon-mac-launch-kz4p.67`.
+`eon-vkxta` owns the subsequent README and EON-C7 re-check. The last item
+uses the private test app printed by the check:
 restart it from Finder and the Dock, verify `which eon hx`, and open Helix
 with `hx`. Remove this temporary app from the Dock afterward. Its wrapper
 retains the check's private roots even after all its windows are stopped;

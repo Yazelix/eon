@@ -46,9 +46,10 @@ automated proof. Later proof records retain their own exact scope.
   (`--font-family`, repeatable `--font-fallback`, `--font-size`,
   `--line-height`, `--columns`, `--rows`) and optional interface-font startup
   inputs documented in [`LAUNCH.md`](LAUNCH.md#typography-and-initial-size).
-- **Result:** Installed primary monospace and ordered fallback families feed the
-  existing shaper. One `CellMetrics` grid owns rendering, resize, pointer and
-  selection geometry, scrolling, cursor, IME and accessibility. Family names
+- **Result:** Installed primary monospace and ordered fallback families feed
+  the retained terminal shaper. One `CellMetrics` grid owns terminal drawing,
+  resize, pointer and selection geometry, scrolling, cursor and IME. Terminal
+  accessibility follows VEN-C1. Family names
   are nonempty trimmed UTF-8 without controls, at most 128 bytes; at most eight
   fallbacks are accepted. Nominal font size is 6–96 logical px (default 16);
   line height is 1–3 times that size (default 1.125). Named overrides precede
@@ -64,6 +65,8 @@ automated proof. Later proof records retain their own exact scope.
   unavailable or rejected explicit family falls back to the packaged default
   with a stderr diagnostic. Interface-font inputs take effect at startup only
   (no live reload).
+  Rune-rendered chrome uses Venus-resolved UI faces and metrics through Rune's
+  shaper. Venus-painted chrome retains Venus's shaping path.
 - **Accelerando specialty font:** U+100000–U+101FFF route through the existing
   specialty path only when no font override is supplied.
 - **Colour emoji:** A two-cell cluster with emoji presentation (U+FE0F, a
@@ -91,8 +94,12 @@ automated proof. Later proof records retain their own exact scope.
   promise every Unicode glyph or style variant. No live reload is provided.
 - **Owner:** Venus launch, font fitter, `CellMetrics`, and workspace Scene;
   Orbit retains terminal authority and Eon retains product configuration.
-- **Consumes:** ORBF v2 / ORBS v13, canonical EONW, and the selected glyphon
-  0.12.0 / cosmic-text 0.19.0 APIs with exact unicode-script 0.5.8.
+- **Consumes:** Canonical ORBF/ORBS and EONW through the in-tree protocol
+  crates. Venus uses the retained glyphon 0.12.0 / cosmic-text 0.19.0 terminal
+  APIs with exact unicode-script 0.5.8 and the accepted exact-pinned Rune
+  shaper for Rune-rendered chrome. CRATES.md records the exact accepted fork
+  revision and locked chrome shaping dependencies. This does not replace the
+  terminal shaper or alter font admission and fallback.
 - **Supervised startup admission:**
   `EON_VENUS_PRESENTATION_CONTROL=stdin-ready-focus-v2` uses private stdin/stdout.
   Workspace mode first reads one bounded canonical EONW Snapshot from stdin;
@@ -211,7 +218,8 @@ re-proved when that platform or feature is next touched.
 - **Boundary:** No detection of other schemes, other bare hosts, file paths, or
   a URL whose start is above the visible rows; no file/custom-scheme opening,
   URI rewrite beyond the `http://` prefix of a loopback target, browser
-  embedding, new crate, or protocol change. Host GIO and a
+  embedding, new link-policy dependency beyond the accepted Rune host, or
+  protocol change. Host GIO and a
   registered handler are required for Linux opening; copy remains available
   without them. macOS uses fixed `/usr/bin/open -u` and the general pasteboard.
   Product-path accessibility activation remains unaccepted on macOS.
@@ -290,13 +298,23 @@ re-proved when that platform or feature is next touched.
     selected color and receives the same shape-aware contrasting edge when
     Orbit supplies no cursor color; an explicit Orbit cursor color takes
     precedence without that edge.
-  - The immutable Scene alone owns accessible text and selection. Each visible,
-    nonblank canonical head cell is one selectable UTF-8 unit; text above the
-    AccessKit 255-byte unit limit becomes one U+FFFD accessibility unit without
-    changing visual or protocol text. Without selected cells, the authoritative
-    viewport cursor supplies a collapsed accessible caret in those same atomic
-    units. Trimmed padding stops before the row newline; an absent viewport
-    cursor supplies no caret.
+  - The immutable Scene alone owns accessible text and selection data. Each
+    visible, nonblank canonical head cell remains one selectable UTF-8 unit.
+    Text above the AccessKit 255-byte unit limit remains one U+FFFD
+    accessibility unit without changing visual or protocol text. Without
+    selected cells, the authoritative viewport cursor supplies a collapsed
+    caret in those same atomic units. Trimmed padding stops before the row
+    newline. An absent viewport cursor supplies no caret. In the Rune-hosted
+    client, this canonical data remains available to Venus, but terminal text,
+    caret and selection are not exposed to native assistive clients until
+    terminal accessibility is implemented in the accepted Rune host and its
+    Eon integration is proved. eon-m0vq6 owns restoration in Yazelix/eon-rune.
+    Its implementation is offered upstream to Rune issue #542, without waiting
+    for upstream acceptance. Chrome names/actions, each current visible link's
+    named Open and Copy actions under VEN-C5, and bounded failure notices
+    remain accessible through one Rune AccessKit host/tree. The gap changes
+    neither Orbit text nor terminal input or selection. It authorizes no
+    additional accessibility loss.
 - **Important failures:** Invalid frames, topology, cursor profiles, renderer
   admission, focus, occlusion, or presentation failure cannot publish stale draw
   or accessibility state.
@@ -441,11 +459,10 @@ re-proved when that platform or feature is next touched.
   Re-proof of VEN-C2's Linux semantic-input slice on the beta candidate is
   pending under eon-igae.7.5; the separately listed Mac and input-method
   gaps remain open. Native request counts for the native-effects rule on
-  Wayland and AppKit are pending under eon-33cww.4. Before Venus ships on
-  Rune, the Rune host must keep the same equality at its final native setter
-  for the title, pointer icon and input-method settings, after any
-  conversion of its own; that binding and its proof are pending under
-  eon-yp6vg.54.
+  Wayland and AppKit are pending under eon-33cww.4.
+  Rune is the native host. Its final native setters remain subject to the
+  native-effects equality rule for title, pointer icon and input-method
+  settings after conversion.
 
 ## VEN-C3 — Transient client recovery
 
@@ -511,7 +528,7 @@ re-proved when that platform or feature is next touched.
   first-frame progress is quiet inside an accepted workspace; standalone
   attachment retains progress messages. Actual attachment and rendering failures
   remain visible in both modes.
-  In the Rune-hosted candidate, Venus withdraws terminal input when Rune reports
+  In the Rune-hosted client, Venus withdraws terminal input when Rune reports
   loss of the active GPU device. If Rune supplies a replacement, Venus rebuilds
   its renderer in the existing window and re-admits terminal input after a
   current presentation with the selected attachment. If Rune gives up or Venus
@@ -661,8 +678,11 @@ re-proved when that platform or feature is next touched.
   viewport movement, routing, cells, revisions, selection, and copied text.
 - **Consumes:** Orbit `ORB-C4`, `ORB-C5`, `ORB-C6`, `ORB-C8`, and `ORB-C9`
   through canonical ORBF v3 / ORBS v16, with selection ticks in both
-  directions in ORBS v15. Venus also consumes the workspace's patched winit
-  0.30.13, wgpu 30.0.1, and glyphon 0.12.0.
+  directions introduced in ORBS v15. Venus consumes the accepted Rune native
+  host over the workspace's patched winit, wgpu 30.0.1 and the retained
+  glyphon 0.12.0 / cosmic-text 0.19.0 grid. CRATES.md records the exact
+  accepted fork and locked native dependency versions. Clipboard effects use
+  Orbit's frozen selection and this contract's destinations.
 - **Boundary:** Client-owned history caches, bounce, device/source heuristics,
   public physics tuning, presentation feedback, unreleased winit, GPU-layer
   translation, and additional platform support are outside this contract.
@@ -833,8 +853,11 @@ re-proved when that platform or feature is next touched.
     columns draw a static cursor over their own terminal background. A left press on another column's terminal sends
     `FocusId` for its expanded pane and focuses the terminal without
     forwarding the click; the wheel over another column does nothing.
-    Accessibility lists each column's panes left to right and exposes
-    terminal text only for the selected column.
+    Accessibility lists each column's pane and column chrome left to right.
+    Native terminal text is exposed only for the selected column, subject to
+    VEN-C1's Rune-hosted terminal text/caret/selection accessibility gap. The
+    selected-column limit remains when terminal accessibility is restored. All
+    other chrome and link accessibility remains required.
   - Ctrl+Alt+M sends one non-repeating `CreateColumn`. In a tab with one to
     three columns, Venus refuses it locally with a rejected-action notice when
     one more column, at the current window width, would leave a column fewer
@@ -1357,14 +1380,19 @@ re-proved when that platform or feature is next touched.
   announcement of a workspace failure notice.
   Re-proof of VEN-C8 on the beta candidate is pending under eon-igae.7.5;
   its separately recorded Mac and reader gaps remain open.
-  Native Quit and reopen (`eon-mac-launch-kz4p.59`), on the Rune host only
-  (`venus-rune-candidate`; the winit host retires in `eon-yp6vg.54`): Rune host
-  unit tests drive `on_quit_request` through busy, repeated, cancelled,
-  idle-pending, in-flight-Stop, failed-Stop, standalone and pre-window
-  requests, and `on_reopen` and the lane's focus. The mac-proof `rune-preview`
-  step's native Quit, locked Command+Q and `open` reopen checks have not run
-  yet. Dock routing through Eon.app is `eon-mac-launch-kz4p.65` and `.66`; a
-  real Dock click, tracking-menu Quit and logout are `eon-mac-launch-kz4p.67`.
+  The Rune host's unit tests cover busy, repeated, cancelled, idle-pending,
+  in-flight-Stop, failed-Stop, standalone and pre-window Quit requests, and
+  reopen and lane focus. The historical mac-proof `rune-preview` step provides
+  no accepted native Quit or reopen proof. On
+  `2e6a9345d2ee71259c94ca0d7273e5b5692f9e54`, hosted [mac-proof run
+  47803831619](https://github.com/Yazelix/eon/actions/runs/47803831619)
+  records passing `app-lifecycle` and `window-lifecycle` stages. Its hosted
+  `app-lifecycle` observations cover no-argument LaunchServices cold launch,
+  running reopen, Venus-loss relaunch, busy-Quit focus deferral, CLI Stop and
+  idle native Quit. Physical Dock and Finder actions, locked Command+Q,
+  minimized reopen, other Accessibility-gated key checks, the Automation-gated
+  `window-lifecycle` resize, tracking-menu Quit and logout remain open under
+  `eon-mac-launch-kz4p.67`.
   Slow-notice hysteresis (`eon-ih692`): the `accesskit_consumer::Tree` check
   stands in for a screen reader. Real Orca (Linux AT-SPI) and VoiceOver (macOS
   NSAccessibility) confirmation that repeated slow answers are announced once
@@ -1395,9 +1423,10 @@ re-proved when that platform or feature is next touched.
   or overlapping shortcut input fails visibly without duplicate submission.
 - **Owner:** Venus shortcut precedence, native clipboard read, admission bound,
   and visible failure.
-- **Consumes:** Orbit `ORB-C5` and canonical semantic paste, exact winit 0.30.13,
-  and the selected native clipboard owner: wl-clipboard-rs 0.9.3 on Linux or
-  target-only arboard 3.6.1 on macOS.
+- **Consumes:** Orbit `ORB-C5` and canonical semantic paste, the accepted Rune
+  native input host over the workspace's patched winit, and the Venus-owned
+  native clipboard worker. CRATES.md records the exact accepted fork revision
+  and target clipboard backend.
 - **Boundary:** A hardware Paste key and native Wayland without data-control
   remain unproved. A macOS host-access failure notice and overlap behavior
   remain unaccepted.
@@ -1457,8 +1486,11 @@ re-proved when that platform or feature is next touched.
   Scene state or selection-copy behavior.
 - **Owner:** Venus native clipboard effect delivery; Orbit owns terminal
   interpretation and text.
-- **Consumes:** Orbit `ORB-C11` through canonical ORBS v13 and the accepted
-  Linux native clipboard owner; target-only arboard 3.6.1 on macOS.
+- **Consumes:** Orbit `ORB-C11` through canonical ORBS and the Venus-owned
+  native clipboard worker inside the Rune-hosted client. Linux standard maps
+  to the ordinary clipboard and selection/primary to primary selection. macOS
+  maps every destination to the general pasteboard. CRATES.md records the
+  exact accepted fork revision and target clipboard backend.
 - **Boundary:** Ordinary clipboard delivery, Wayland without data-control, and
   broader Linux compositor coverage remain unproved. macOS primary-selection
   emulation stays outside scope, and native write-failure UX remains unaccepted.
@@ -1536,8 +1568,9 @@ re-proved when that platform or feature is next touched.
   remain compositor policy, and the wait never stops Orbit.
 - **Owner:** Venus supervised control stream and native event-loop lifecycle.
 - **Consumes:** Eon `EON-C11`, one bounded private byte stream, Unix EOF, and
-  exact winit 0.30.13 event/exit APIs.
-- **Boundary:** Direct focus and unminimize are unavailable through winit;
+  the accepted Rune native host over the workspace's patched winit. CRATES.md
+  records its exact accepted fork revision and native lifecycle mechanisms.
+- **Boundary:** On Wayland, direct focus and unminimize are unavailable and
   xdg activation remains compositor-controlled.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`
   - **Qualification:** The evidence at
@@ -1578,10 +1611,9 @@ re-proved when that platform or feature is next touched.
     eonbase started and exited with its command.
 - **Open proof:** Pending re-proof in this repository: native Present of an
   existing window that preserves its process and terminal attachment. Focus
-  reports are not proved on Darwin. The attention wait under Important
-  failures is implemented only in the Rune candidate (`venus-rune-candidate`,
-  eon-yp6vg.7.9); the shipping winit client keeps its immediate exit until
-  eon-yp6vg.54 switches Venus to Rune.
+  reports are not proved on Darwin.
+  The Rune-hosted client implements the bounded Wayland attention wait under
+  Important failures (`eon-yp6vg.7.9`, `eon-yp6vg.54`).
   Re-proof of VEN-C14 on the beta candidate is pending under eon-igae.7.5,
   after the remote lifecycle amendments in eon-remote-workspaces-52i4.2 and
   eon-remote-workspaces-52i4.3.
@@ -1600,27 +1632,31 @@ re-proved when that platform or feature is next touched.
 ## VEN-C16 — Native Linux Wayland and Apple Silicon macOS platforms
 
 - **Status:** Partially proved. The x86_64 Linux pre-Bend baseline is
-  candidate evidence; the Apple Silicon macOS foundation and interaction
-  slices are partially re-proved natively in this repository, and macOS
-  remains unsupported.
+  candidate evidence. The Apple Silicon foundation and interaction proofs
+  apply to their recorded revisions and surfaces. EON-C7 owns the Nix-only
+  Apple Silicon preview tier.
 - **Consumer:** Every packaged Venus application launch.
 - **Trigger:** Build or launch the native application on an approved target.
 - **Result:** Venus uses native Wayland with Vulkan on Linux and the native
-  AppKit window lifecycle with Metal on `aarch64-darwin`. Both
-  targets share protocol validation, model, scene, draw inputs, renderer,
-  accessibility tree, semantic actions, and workspace composition; only native
-  host mechanics vary.
+  AppKit window lifecycle with wgpu Metal on `aarch64-darwin`. Both targets
+  share protocol validation, model, terminal Scene, grid draw inputs and
+  renderer, semantic actions, workspace policy, and the Rune
+  chrome/accessibility path. Only native host mechanics vary. VEN-C1 records
+  the temporary terminal text/caret/selection accessibility gap.
 - **Important failures:** An unavailable native host or graphics backend,
   invalid platform mapping, or unsupported target fails before presentation
   attachment with a bounded explicit error. Evaluation or compilation alone is
   not native runtime proof.
 - **Owner:** Venus native host and dependency feature selection.
-- **Consumes:** User-approved `EON-C7`; the workspace's patched winit 0.30.13,
-  wgpu 30.0.1, and wl-clipboard-rs 0.9.3 with ORBF v2 / ORBS v13 and canonical
-  EONW. The macOS path consumes Orbit's `ORB-C14` platform seam.
-  Target-scoped AppKit/AccessKit and Metal features were selected by
-  `ven-qualify-venus-stack-apple-silicon-macos-ili`; the interaction slice adds
-  target-only arboard 3.6.1 for general-pasteboard text.
+- **Consumes:** User-approved `EON-C7` and the accepted, exact-pinned
+  Yazelix/eon-rune native host over the workspace's patched winit, wgpu 30.0.1
+  and the retained glyphon grid, through the in-tree orbit-protocol and
+  eon-workspace-protocol crates. CRATES.md records the exact accepted fork
+  revision, locked versions/features, and native clipboard mechanisms for each
+  target. The macOS path consumes Orbit's `ORB-C14` platform seam. It uses
+  AppKit/AccessKit and wgpu Metal, with all clipboard destinations mapped to
+  the general pasteboard. This host change grants no additional platform,
+  distribution or proof tier.
 - **Boundary:** X11, Xwayland, Intel macOS, signing, notarization, packaging,
   distribution, and other native platforms remain unsupported. Apple Silicon
   IME behavior beyond the Kotoeri Roman-to-kanji path, held-key repeat,
@@ -1741,16 +1777,17 @@ re-proved when that platform or feature is next touched.
 - **Consumer:** Eon, eonbase, or one approved eonbase composition.
 - **Trigger:** The caller supplies one optional validated application ID before
   Venus creates its window.
-- **Result:** The accepted value becomes winit's Wayland general name and native
-  xdg-toplevel app ID; omission remains `eon`; Orbit-authored titles remain
-  independent presentation state.
+- **Result:** The accepted value becomes the native Wayland general name and
+  xdg-toplevel app ID through the accepted Rune host. Omission remains `eon`.
+  Orbit-authored titles remain independent presentation state.
 - **Important failures:** Empty, non-UTF-8, oversized, or non-token values fail
   before window creation; Venus never infers identity from child argv,
   environment, titles, executable names, runtime paths, or desktop files.
 - **Owner:** The caller owns identity choice and desktop metadata; Venus owns
   direct CLI validation and native Wayland materialization.
-- **Consumes:** The workspace's patched winit 0.30.13; Eon owns the selected
-  value.
+- **Consumes:** The accepted Rune native host over the workspace's patched
+  winit. Eon owns the selected value. CRATES.md records exact accepted
+  dependency identities.
 - **Boundary:** Native mapping only; no branding framework or mutable identity.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`
   - **Qualification:** The evidence at
@@ -2007,8 +2044,9 @@ re-proved when that platform or feature is next touched.
   0.1.0.
 - **Boundary:** No Orbit Session, Eon configuration parsing, child-application
   shortcuts, action execution from rows, search, filtering, rebinding,
-  tutorial, telemetry, persistence, momentary timer, second renderer, generic
-  modal framework, dependency, or platform-support expansion.
+  tutorial, telemetry, persistence, momentary timer, second renderer,
+  dependency or framework beyond the accepted Rune host, or platform-support
+  expansion.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
@@ -2235,21 +2273,25 @@ re-proved when that platform or feature is next touched.
   overlap. A failed native drag is consumed without workspace action, terminal
   input, crash, or state mutation. Existing stale-presentation and stable-target
   gates continue to reject obsolete actions.
-- **Owner:** Venus Scene owns header geometry and hit identity; the renderer
-  owns its native presentation; the application owns input, local viewer state,
-  and action routing; AccessKit projects the same rectangles and identities.
-  Eon retains session topology and action-policy ownership; winit and the
-  compositor own native window movement.
-- **Consumes:** VEN-C8, VEN-C20, canonical EONW, ORBF v2 / ORBS v13, and the
-  workspace's patched winit 0.30.13.
+- **Owner:** Venus Scene owns Eon Bar geometry and hit identity. Venus paints
+  the bar in the Rune-hosted frame and owns input policy, local viewer state
+  and semantic action routing. Rune projects the presented bar controls into
+  the native AccessKit tree using their Venus-owned geometry and identities.
+  Eon owns session topology and action policy. The Rune host and compositor
+  carry out native window movement.
+- **Consumes:** VEN-C8, VEN-C20, canonical EONW and Orbit presentation through
+  the in-tree protocol crates, and the accepted exact-pinned Rune host over
+  the workspace's patched winit. CRATES.md records exact accepted dependency
+  identities.
 - **Boundary:** The bar reads EON-C27 quota facts and failure state from
   Runtime snapshots and uses Runtime's resolved EON-C32 widget settings.
   Runtime owns configuration and quota polling. Venus samples the native
   system readings EON-C32 defines, including GPU readings, and presents them
-  with those settings. No second row, widget framework, Nova compatibility,
-  inactive-tab close, protocol change, dependency, native-decoration policy,
-  platform-support expansion, or other status data. The bar also uses the
-  EON-C31 tab attention marker and the EON-C33 session
+  with those settings.
+  No second row, Nova compatibility, inactive-tab close, protocol change,
+  dependency or framework beyond the accepted Rune host, native-decoration
+  policy, platform-support expansion, or other status data.
+  The bar also uses the EON-C31 tab attention marker and the EON-C33 session
   label and its badge from the snapshot Venus already polls, the
   `--animate-working-badge` launch argument, and the EON-C10 input-lock state
   and toggle chord for the status and shortcut labels.

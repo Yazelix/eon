@@ -139,9 +139,9 @@ Venus targets for `aarch64-apple-darwin`. On Linux the command uses the dev shel
 pinned Zig for `cc` build scripts such as `blake3` and `psm` (which assembles
 `src/arch/aarch_aapcs64.s` with `-xassembler-with-cpp`). A non-empty
 `CC_aarch64_apple_darwin` or `AR_aarch64_apple_darwin` overrides that tool's
-default. On Apple Silicon the command uses the native C tools. `mac-proof`'s
-`window-lifecycle` step checks the Darwin package's `eon-venus` lifecycle and
-capture (native run pending post-landing `mac-proof`).
+default. On Apple Silicon the command uses the native C tools. The hosted
+`window-lifecycle` stage checks the packaged Rune presenter at the recorded
+scope in [VEN-C8](CONTRACTS.md#ven-c8--eon-workspace-presentation).
 
 ### Resolved workspace geometry
 
@@ -150,9 +150,10 @@ Rune tree. Each visible expanded pane, or the covering popup, gets a keyed
 terminal effect. The shared Venus scene supplies snapped physical edges for
 each slot. The applied native size and scale determine its full viewport
 before an Orbit resize, including during native occlusion. The compositor
-verifies the exact viewport, clip, origin, scale, and attachment against the
-effect drawn by Rune at pin `7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2`.
-Pointer and caret geometry become eligible after the matching frame.
+checks viewport, clip, origin, scale, and attachment against the effect Rune
+draws. The recorded geometry witness uses Rune
+`7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2`. Pointer and caret geometry
+become eligible after the matching frame.
 Zoom-hidden columns keep their attachments and last sizes. A covering popup
 releases the covered Venus views.
 
@@ -165,9 +166,9 @@ Enter after their first draw.
 
 Rune draws the heading controls: pane titles with their Zoom and Close, the
 scrollback pill, popup and Agents Hide, Stack labels and Stack Close. The
-hosted build captures each one where the earlier winit host painted it, with
-its snapped rect, fitted text and the colours of each visual state, and the host binds
-that capture apart from the slot layout. A frame attests the controls when
+hosted build captures each control with its snapped rect, fitted text and
+visual-state colours. Venus supplies the placement and interaction state. The
+host binds that capture apart from the slot layout. A frame attests the controls when
 every one drew at its rect, clipped as its kind expects and outside any
 layer, and only an attested capture takes pointer, keyboard or accessibility
 input. A capture that only drops controls or input, as when a tooltip takes
@@ -196,19 +197,21 @@ and compare them with the earlier winit host's phase split (releases through
 
 The fixture steps in `src/rune_candidate/fixtures.rs` serve tests only.
 
-The Rune host passes the configured cursor tail to Venus's existing painter
-in `src/render/cursor_trail.rs`. The locked Rune revision
-`eb9801aa4ffd961b9068736f1772934255c05655` supplies `Frame::dt` and
-`Compositor::animating` in `crates/rune/src/compose.rs`. The latter keeps
-frames coming while the tail moves. Blink still uses the application's `Tx::wake_after` deadline
-in `crates/rune/src/el/tx.rs`.
+The Rune host passes the configured cursor tail to Venus's painter in
+`src/render/cursor_trail.rs`. The cursor-tail API witness is Rune
+`eb9801aa4ffd961b9068736f1772934255c05655` (`Frame::dt` and
+`Compositor::animating` in `crates/rune/src/compose.rs`). Animation keeps
+frames coming while the tail moves. Blink uses the application's
+`Tx::wake_after` deadline.
 
 The fixture check needs a real adapter and the packaged fonts. On lavapipe
 it draws every fixture step through the test-only `GridCompositor` into an
 offscreen Rune target and compares it with Venus's hosted renderer drawing
-the same step offscreen, at scales 1 and 2. The shipping window draws through
-`HostCompositor` instead, which this check does not cover. It also checks an inset slot cut by a clipping ancestor,
-painter order, and a refused frame on a second device. Set `EON_RUNE_PROOF_DIR` to keep every image pair:
+the same step offscreen, at scales 1 and 2. Normal native windows draw through
+`HostCompositor`, which this check does not cover. The fixture also checks
+an inset slot cut by a clipping ancestor, painter order, and a refused frame
+on a second device. Set
+`EON_RUNE_PROOF_DIR` to keep every image pair:
 
 ```sh
 VK_ICD_FILENAMES=<mesa>/share/vulkan/icd.d/lvp_icd.x86_64.json \

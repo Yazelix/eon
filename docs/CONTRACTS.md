@@ -535,14 +535,15 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Boundary:** Supported: x86_64 Linux on native Wayland. Apple Silicon
   macOS (`aarch64-darwin`) is a labelled preview from v0.2.0, for people who
   want Eon on an Apple Silicon Mac and will report what breaks. It installs
-  only through the same Nix channel. It rests on the Apple Silicon proof
-  below, where full Eon ran natively and Venus drew at scale 2, and it is not
-  full support: its known gaps are this contract's Apple Silicon open proof,
-  `VEN-C16`'s open items and the macOS gaps that
-  [README](../README.md#status-and-limits) lists. The preview sits outside
-  Eon's promises: `EON-C37` (upgrades within 0.x) and `EON-C28` (1.x
-  stability) cover only x86_64 Linux on native Wayland. Orbit `ORB-C14` is
-  proved natively on Apple Silicon at
+  only through the same Nix channel.
+  The earlier native scale-2 observations apply to their recorded pre-cutover
+  artifact. The Rune-hosted preview is qualified by the native receipts
+  recorded below. Full macOS support remains open. The preview's known gaps
+  are this contract's Apple Silicon open proof, `VEN-C16`'s open items and the
+  macOS gaps that [README](../README.md#status-and-limits) lists.
+  The preview sits outside Eon's promises: `EON-C37` (upgrades within 0.x)
+  and `EON-C28` (1.x stability) cover only x86_64 Linux on native Wayland.
+  Orbit `ORB-C14` is proved natively on Apple Silicon at
   `0e47d26df690c7ff4b2f1a000e174b307a17e656`; Venus `VEN-C16` and full Eon
   have partial native proofs in this repository. X11, Xwayland, Intel macOS,
   signing, notarization, direct bundles, and macOS distribution outside Nix
@@ -612,19 +613,25 @@ names its socket. CLI JSON names a session `session` and a terminal
   EON-C8 records reader qualification as pending. Wider compositors,
   fractional/HiDPI coverage, proprietary NVIDIA and installed non-systemd
   behavior remain unproved. Machine-restart recovery is not supported.
-  On Apple Silicon, a physical Retina panel, a second display, input methods,
-  the agent sidebar with Claude Code and Command+C to another app are
-  unobserved, as are VEN-C16's open items.
-  `eon-prove-full-eon-apple-silicon-macos-t8o` owns the full-Eon proof and
-  full macOS support, and compile/evaluation is insufficient.
-  Finder/Dock bundle launch and its managed-command environment are unproved
-  until the exact candidate passes mac-proof's LaunchServices bundle check
-  and Yu's Dock check; Linux build and Darwin evaluation alone do not prove
-  this behavior.
-  The no-argument Finder/Dock launch and a click while Eon runs are unproved;
-  `eon-mac-launch-kz4p.59` owns native reopen/Quit, and
-  `eon-mac-launch-kz4p.65` owns the dispatcher and bundled Venus presenter.
-  `eon-mac-launch-kz4p.66` owns the isolated app-copy proof.
+  On Apple Silicon, the earlier receipts do not observe a physical Retina
+  panel, a second display, input methods, the agent sidebar with Claude Code
+  or Command+C to another app. VEN-C16 records the remaining Venus items.
+  `eon-prove-full-eon-apple-silicon-macos-t8o` owns full-Eon proof and full
+  macOS support. Evaluation and compilation alone are insufficient. The native
+  Rune preview harness receipt is [mac-proof run
+  47266853627](https://github.com/Yazelix/eon/actions/runs/47266853627) on
+  `a0fcb53a0f3a97f0f48d63cdc0d5d75a4197b044` (`eon-yp6vg.58`). The isolated
+  app-copy lifecycle receipt is [mac-proof run
+  47803831619](https://github.com/Yazelix/eon/actions/runs/47803831619) on
+  `2e6a9345d2ee71259c94ca0d7273e5b5692f9e54` (`eon-mac-launch-kz4p.66`). Its
+  passing hosted lifecycle stages apply to their observed surfaces.
+  Managed-shell resolution of packaged `eon` and `hx` remains open for the
+  candidate and needs an exact-artifact pass of the keyboard-gated mac-proof
+  `app-bundle` stage. Physical Finder and Dock actions and the remaining
+  hands-on observations stay under `eon-mac-launch-kz4p.67`. `eon-vkxta` owns
+  the subsequent README and EON-C7 re-check. Earlier receipts apply only to
+  their named revision, artifact and surfaces. The labelled Nix-only preview
+  tier is unchanged.
   Re-proof of EON-C7's Linux half on the beta candidate is pending under
   eon-igae.7.5; eon-prove-full-eon-apple-silicon-macos-t8o retains the
   full-Eon Apple Silicon proof.
@@ -1173,11 +1180,17 @@ names its socket. CLI JSON names a session `session` and a terminal
   private headless Sway (`eon-splits-opwv` slice 4) observed live columns,
   traversal into tabs, click selection, per-column resize, column removal,
   detach and reattach, popups over columns, and both refusal notices.
-  Pending re-proof in this repository: bounded Linux reader
-  qualification with unmodified upstream Orca
-  `d13f83dcf230fe1e66f1ed6dbfbf057840f55a6a`, which includes
-  [the #757 correction](https://gitlab.gnome.org/GNOME/orca/-/commit/f0189cbf9e97208b7aceada7602bf00d2172aad3);
-  native selected-Orbit crash continuation and the rejected-action notice.
+  Bounded Linux reader qualification remains pending. The Rune-hosted Venus
+  client leaves terminal text, caret and selection unavailable to native
+  assistive clients pending eon-m0vq6's Yazelix/eon-rune implementation and
+  accepted Eon integration proof under VEN-C1. This work does not wait on
+  upstream. Earlier Orca observations, including those with unmodified
+  upstream Orca `d13f83dcf230fe1e66f1ed6dbfbf057840f55a6a` and [the #757
+  correction](https://gitlab.gnome.org/GNOME/orca/-/commit/f0189cbf9e97208b7aceada7602bf00d2172aad3),
+  apply only to their recorded pre-cutover client. Chrome accessibility, named
+  Open/Copy link actions, and all workspace, CLI and consent guarantees remain
+  required. Native selected-Orbit crash continuation and the rejected-action
+  notice retain their separately scoped proof requirements.
   Cards (`eon-gapped-rounded-cards-txco`, whose commit is the revision): Venus
   `column_backgrounds_cover_the_gaps_between_cards` and the card geometry in
   `columns_sit_side_by_side_and_keep_the_selected_column_primary`,
@@ -1259,9 +1272,16 @@ names its socket. CLI JSON names a session `session` and a terminal
   first would have left t2 active. Escape on the prompt kept the tab, and
   Enter on the last tab ended only the private window. No automated test
   drives Venus's `send_close`.
-  Re-proof of EON-C8 on the beta candidate is pending under eon-igae.7.5;
-  eon-igae.7.1 retains crash-continuation and rejected-action observations,
-  and eon-igae.8.2 retains bounded reader qualification.
+  Re-proof of EON-C8 on the Rune-hosted beta candidate remains under
+  eon-igae.7.5. eon-igae.7.1 retains crash-continuation and rejected-action
+  observations. eon-igae.8 and eon-igae.8.2 retain beta reader qualification
+  for chrome names/actions, named Open/Copy link actions and bounded failure
+  notices, including the Orbit-loss alert when the selected attachment has no
+  current Scene. The alert and left-to-right heading order have landed
+  implementation coverage. Native reader observation on the exact beta
+  candidate remains pending. Terminal text, caret and selection are the
+  explicit VEN-C1 gap. eon-m0vq6 owns restoration. No earlier reader receipt
+  proves the Rune client.
   Typed IDs (`eon-tlam2`): extend
   `notice_names_the_window_counts_terminals_and_falls_back_to_targeted_stop`
   and `failed_stop_names_the_exact_window_to_retry`. The v52 parser must

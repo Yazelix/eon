@@ -156,8 +156,10 @@ for one zero-payload semantic action without a new dependency or adapter.
   advertises `NSUnderline` and `NSMarkedClauseSegment`, and `setMarkedText:`
   reads the marked text's clauses (`marked_clauses`) into the `CLAUSES`
   thread-local, which that host never read. By the source, its
-  `Ime::Preedit` and `Ime::Commit` payloads were unchanged. The native proof
-  is eon-yp6vg.59 and the post-landing mac-proof. A later pin keeps
+  `Ime::Preedit` and `Ime::Commit` payloads stay unchanged. The hosted Rune
+  harness (`eon-yp6vg.58`) and lifecycle (`eon-mac-launch-kz4p.66`) receipts
+  cover their recorded native checks. Physical input and IME proof remain
+  under `eon-mac-launch-kz4p.67`. A later pin keeps
   `c7b36f8a` in its ancestry (`git merge-base --is-ancestor`) and repeats the split-axis
   and compact-frame scroll regressions.
 - **Wayland backports for Rune `59471bc8e`:** `f49b5985` (eon-yp6vg.73) is
@@ -261,7 +263,7 @@ for one zero-payload semantic action without a new dependency or adapter.
   [wgpu 30.0.1 release notes](https://github.com/gfx-rs/wgpu/releases/tag/v30.0.1)
 - **Shared storage:** HarfRust, wgpu and the Linux Wayland stack reach
   smallvec 1.16.2 through the workspace lock (eon-yp6vg.7.13). This is
-  the minimum selected for the future host's Parley and Fontique 0.12.0.
+  the selected minimum for Rune's Parley and Fontique 0.12.0.
   Smallvec owns inline storage and heap spill under MIT OR Apache-2.0.
   Advance it through a reviewed lock update and repeat the affected
   rendering proof. Cargo drops the entry when its last consumer goes.
@@ -290,13 +292,14 @@ for one zero-payload semantic action without a new dependency or adapter.
 ### Accessibility
 
 - **Selected shape:** AccessKit 0.25.2 through Rune's `accessibility` feature
-  with the Unix async-io adapter (the earlier direct `winit` host through
-  `v0.1.29` used `accesskit_winit` 0.34.2)
+  with the Unix async-io adapter. The earlier direct Winit host through
+  `v0.1.29` uses `accesskit_winit` 0.34.2.
 - **Status:** Active
-- **Owner consequence:** Venus derives native accessibility updates from each accepted
-  immutable scene without creating another presentation model. The locked Linux
-  adapter exposes standard Click actions but not model-level custom actions, so
-  distinct Open and Copy nodes use that supported path.
+- **Owner consequence:** Venus derives names, chrome actions, links and status
+  notices from its presented state and Rune projects them through one native
+  tree. The Scene retains terminal text, caret and selection data. VEN-C1
+  records the native terminal reading gap. The Linux adapter exposes standard
+  Click actions, so Open and Copy use distinct nodes.
 
 The Linux cache-signal correction ships in accesskit_unix 0.24.1 (upstream
 `bffadac`, AccessKit PR #819). Its signal helper wraps each cache structure as
@@ -310,24 +313,21 @@ adapters apply.
 
 ### Native text clipboard
 
-- **Selected shape:** Venus's own clipboard worker
-  (`venus/src/application/clipboard.rs`) over wl-clipboard-rs 0.9.3 on Linux
-  and target-only arboard 3.6.1 on macOS, both with default features disabled,
-  as on the earlier winit host. Both packages were already locked behind Rune,
-  so the direct edges add no resolved package. Venus does not call Rune's
-  clipboard (eon-yk31b.4)
-- **Status:** Active on native Linux Wayland. Implemented on unsupported Apple
-  Silicon macOS, with a partial native proof in this repository on the earlier
-  host (`VEN-C16`)
-- **Owner consequence:** The host reads ordinary clipboard text once after an explicit paste
-  shortcut and writes canonical bounded `CopiedText` and `ClipboardWrite` effects through
-  Wayland data-control or the general macOS pasteboard. All macOS destinations collapse to
-  that one pasteboard. Orbit owns paste encoding and terminal text. Native unavailability
-  remains a visible bounded failure; there is no X11 or macOS primary-selection fallback.
-  One lazily started worker thread runs reads and writes in submission order, so the UI
-  thread never waits on the clipboard. A Wayland read takes only a plain-text type, reads at
-  most the limit plus one byte, and gives up after 5 s, so a stalled provider costs that
-  read, not later writes.
+- **Selected shape:** Venus's clipboard worker (`venus/src/application/clipboard.rs`)
+  uses wl-clipboard-rs 0.9.3 on Linux and target-only arboard 3.6.1 on macOS
+  with default features disabled. Both packages already exist in the lock.
+  Venus owns native clipboard I/O (`eon-yk31b.4.1`).
+- **Status:** Active on native Linux Wayland and in the Apple Silicon macOS
+  preview. VEN-C16 records partial native proof for the earlier host.
+- **Owner consequence:** Venus reads ordinary clipboard text once after an
+  explicit paste shortcut and writes bounded canonical `CopiedText` and
+  `ClipboardWrite` effects. Linux uses Wayland data-control. macOS maps every
+  destination to the general pasteboard. Orbit owns paste encoding and terminal
+  text. Native unavailability is a bounded visible failure.
+  One lazily started worker handles requests in order without blocking the UI.
+  A Wayland read admits only plain text, reads at most the limit plus one byte,
+  and gives a stalled transfer up to 5 s. Venus uses no window data-device
+  fallback.
 
 The ORBF v2 / ORBS v11 advance keeps one direct package with no transitive, native, build,
 feature, or Nix change. Orbit's canonical codec owns bounded metadata values,
@@ -426,30 +426,27 @@ dependency decision does not establish public-distribution proof.
   standing approval rule, relayed by eon-overseer. Venus also reaches these
   crates through arboard on macOS. objc2 and objc2-app-kit are MIT, and
   objc2-foundation is Zlib OR Apache-2.0 OR MIT.
-- **Capability:** in an Eon workspace window, on the main thread, find the
-  main-menu item whose action is `terminate:` and clear its key equivalent, so
-  Command+Q reaches Venus as a key. Venus relies on AppKit's documented
-  `NSApplication`, `NSMenu` and `NSMenuItem` API and on winit building its
-  default menu before the first `resumed`. These 0.3 bindings are safe, so
-  Venus adds no unsafe code.
-- **Rejected:** winit's own objc2-app-kit 0.2.2, whose menu calls are
-  `unsafe fn` and would add a second unsafe site; `with_default_menu(false)`,
-  which drops the whole app menu (About, Services, Hide, Show All);
-  `applicationShouldTerminate:` interception, which also catches the Dock's
-  Quit and logout and needs runtime class changes; and raw libobjc calls
+- **Capability:** the earlier direct Winit host clears the `terminate:` item's
+  key equivalent after Winit builds its default menu. The current Rune host
+  keeps the AppKit menu and clears the key again after Rune's menus settle, as
+  described under [Rune dependency](#rune-dependency).
+- **Rejected for the earlier host:** winit's own objc2-app-kit 0.2.2 with
+  unsafe menu calls, `with_default_menu(false)` which drops the whole app
+  menu (About, Services, Hide, Show All), `applicationShouldTerminate:`
+  interception which also catches Dock Quit and logout and needs runtime
+  class changes, and raw libobjc calls
   through libc.
 - **Version policy:** the workspace lock selects objc2 0.6.5 for Venus
-  and mac-proof (eon-yp6vg.7.13), meeting the future host's Fontique 0.12.0
+  and mac-proof (eon-yp6vg.7.13), meeting Rune's Fontique 0.12.0
   minimum. Objc2 0.6.5 corrects retention of autoreleased Objective-C
   results. mac-proof pins it exactly. Venus's compatible range is an
   approved exception to the exact manifest pin in
   [Verification](../../docs/AGENT-RULES.md#verification), as approved by Lucca
   for `eon-1cyzr` on 2026-11-11 (relayed through eon-desk: "i agree").
   Advance the locked release through a reviewed update with native proof.
-- **Exit:** replacing the menu binding costs one macOS function in
-  `src/application.rs`. Remove the menu edges when winit can leave
-  Command+Q off its default menu or Venus owns the menu. Reassess the
-  shared generation when arboard moves.
+- **Exit:** reassess the AppKit bindings when Rune can reserve Command+Q while
+  keeping its standard Quit item, or when arboard moves to another generation
+  of the bindings.
 
 ### Subscription readiness
 
@@ -472,10 +469,11 @@ dependency decision does not establish public-distribution proof.
   `default-features = false` and `features = ["accessibility"]`. Rune is
   Venus's only native host (eon-yp6vg.54): the `eon-venus` package and its
   tests build it on Linux and Apple Silicon macOS.
-  `mac-proof`'s `window-lifecycle` step verifies packaged lifecycle and
-  capture once executed natively. Releases through `v0.1.29` ship the earlier
-  winit host. `v0.1.29` also carries Rune at `c22cc2d4` behind the non-default
-  `candidate-rune` feature; `v0.1.28` and earlier have no Rune feature.
+  Hosted [mac-proof run 47803831619](https://github.com/Yazelix/eon/actions/runs/47803831619)
+  on `2e6a9345` records the `window-lifecycle` stage at its observed scope.
+  Releases through `v0.1.29` use the earlier direct Winit host. That tag also
+  carries Rune at `c22cc2d4` behind the non-default `candidate-rune` feature.
+  Releases through `v0.1.28` have no Rune feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
   `156ec07c4945fe575635c0c9fe0e28a6e0dd722c` (tree
@@ -506,11 +504,12 @@ dependency decision does not establish public-distribution proof.
   pre-AppKit threads (#3098, #3052), which replaces the fork's three eon-octk1
   and eon-9ekh7 launch patches. Upstream's atlas uploads keep explicit dirty
   rows (#4083), and a Wayland window recovers from GPU loss during present
-  (#4084), which replaces eon-yp6vg.83's patch. Upstream's #2188 keeps X11
-  optional, and #3219 bounds Wayland data-control clipboard pipe reads by its
-  2 s `READ_TIMEOUT` (the window data-device fallback has a separate 1.5 s
-  pipe deadline). Venus owns its plain-text clipboard (`eon-yk31b.4.1`), so
-  the fork carries no clipboard patch. Upstream #4144 puts Adwaita
+  (#4084), which replaces eon-yp6vg.83's patch. Upstream #2188 keeps X11
+  optional. In Rune's own clipboard implementation, #3219 bounds the Wayland
+  data-control pipe with a 2 s deadline and its window data-device fallback
+  with a 1.5 s deadline. Venus uses its [own clipboard worker](#native-text-clipboard)
+  with a 5 s Wayland read deadline and no window fallback.
+  Upstream #4144 puts Adwaita
   client-side frames behind the default `wayland-csd-frame` feature, which
   Venus leaves off, replacing the fork's no-Adwaita patch.
   `rune-text` keeps the eon-91hs6 fast paths: panic-safe zero-alloc `lend` /
@@ -579,11 +578,11 @@ dependency decision does not establish public-distribution proof.
   | `accesskit_atspi_common` | AT-SPI item roles | not applied: keep the registry release |
   | `accesskit_windows` | Windows only | not applied |
   | `winit` | Windows taskbar and placement; macOS IME APIs (`set_ime_text`, `take_ime_clauses`, `take_ime_replacement`); Wayland finger and continuous scroll gain ×12; Wayland WM state, output filtering, monitor dedupe and closed-window reaping; xkb lock, AltGraph, Hyper and Meta modifiers; macOS first-mouse query; Wayland key repeat for live focused windows; macOS keys after an IME commit (#2763); Wayland text input across seat changes (#2746); macOS swipe buttons | IME APIs, the four Wayland backports, the xkb modifiers, the first-mouse query and #2746 applied: root winit `21ff1ca4` (eon-yp6vg.47/.57/.73/.94/.85) has them; #2746's proof is eon-yp6vg.85's close record. Key repeat not applied yet: it changes Venus input. #2763 not applied: it changes Venus input and needs its own IME proof (eon-yp6vg.84). Swipe buttons not applied (a product decision). Taskbar and placement not applied (Windows only). Scroll gain not applied: root winit `21ff1ca4` lacks it. The root winit decision is eon-yp6vg.7.2's |
-  | `accesskit_macos` | `AXHeading`, a main-thread borrow panic guard, text runs past 64 KiB | not applied. A root patch would replace Darwin Venus's registry `accesskit_macos 0.27.2`. Gap for Darwin qualification (eon-yp6vg.58) |
+  | `accesskit_macos` | `AXHeading`, a main-thread borrow panic guard, text runs past 64 KiB | Registry `accesskit_macos 0.27.2` remains selected. The hosted probe (`eon-yp6vg.58`) and registry adapter do not establish `AXHeading` roles or text runs past 64 KiB. Those checks and physical VoiceOver acceptance remain open under `eon-mac-launch-kz4p.67`. |
 
   `rune-tiny-skia-path` is vendored from the same rev and carries its own
   BSD-3-Clause license.
-- **Lock:** 490 packages. Rune's source packages add the `stacker`/`psm`
+- **Lock:** Rune's source packages add the `stacker`/`psm`
   chain, with `ar_archive_writer`/`object` as host build dependencies. Existing shared
   package versions and checksums are preserved. The lock retains unselected
   X11 packages through target-specific dependencies, and since the eon-yp6vg.73 rebase
@@ -648,7 +647,8 @@ dependency decision does not establish public-distribution proof.
   from Eon's root winit pin. On Linux `eon-venus` requires `WAYLAND_DISPLAY`
   or `WAYLAND_SOCKET`.
   Related work:
-  - eon-yp6vg.58 owns the `accesskit_macos` gap.
+  - `eon-yp6vg.58` records automated Apple Silicon qualification. Physical
+    VoiceOver observations stay under `eon-mac-launch-kz4p.67`.
   - Native input goes through Rune's raw winit event hook into Venus's input
     policy. Venus keeps root winit's unscaled Wayland finger and continuous
     axis deltas, as the earlier winit host did. Rune's vendored winit
@@ -830,24 +830,18 @@ replacement path.
 
 ## Selected owner seam
 
-One pure scene reducer maps canonical complete Orbit frames to immutable,
+One Venus Scene reducer maps canonical complete Orbit frames to immutable,
 revision-tagged quads, exact grapheme runs, cursor data, and accessibility
-inputs. It owns no socket, window, GPU, or terminal handle.
-The Rune host maps native input into `orbit-protocol` terminal messages for
-Orbit and into EONW workspace actions for Eon Runtime, keeps transport outside
-the renderer, and sends typed wakeups through Rune's
-`AppHandle`. The selected shape adds no general async application runtime.
-The same host owns one native clipboard adapter. It reads after an explicit
-paste shortcut and writes the exact `CopiedText` or `ClipboardWrite` effect
-returned by Orbit.
+inputs. Venus owns transport outside the renderer, translates native input
+into Orbit and EONW actions, and sends typed wakeups via Rune's `AppHandle`.
+The Venus clipboard worker reads after an explicit shortcut and delivers the
+exact `CopiedText` or `ClipboardWrite` effect from Orbit.
 
-Venus derives drawing, accessibility, and deterministic contract snapshots from
-the latest accepted scene. After a successful GPU present, the renderer
-enables pointer events until resize or surface recovery invalidates that
-presentation. AccessKit may publish the accepted scene while the surface is
-occluded or recovering because assistive technology must not wait for GPU
-presentation. Both views derive from the same scene and keep no independent
-content model.
+Presented geometry admits pointer and accessible actions. Resize or surface
+recovery can invalidate that presentation. Venus supplies chrome and links
+from the admitted state and Rune publishes the tree. Bounded status notices
+use a separate alert even when the selected attachment lacks a Scene. VEN-C1
+records which terminal data stays in the Scene.
 
 The renderer caches shaped cell layers for equal rows at the same terminal and
 row slot. Fractional scrolling rebuilds placement and clipping from those layers;
@@ -871,6 +865,6 @@ the grid key. Native and hosted presentation share this preparation path.
 
 If corpus and native checks show that glyphon cannot preserve exact graphemes,
 cell alignment, clipping, color glyphs, or acceptable sustained redraw latency,
-retain the protocol, scene, winit, wgpu, and AccessKit owners and reopen only
-the text-renderer gate against an owned cosmic-text atlas and current
-Sugarloaf. Do not replace the application architecture.
+retain the protocol, Scene, Rune native host, Winit, wgpu, and AccessKit
+owners. Reopen only the text-renderer gate against an owned cosmic-text atlas
+and current Sugarloaf. Do not replace the application architecture.

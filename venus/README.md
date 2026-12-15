@@ -1,8 +1,9 @@
 # Venus
 
-Venus is Eon's native client: it renders Orbit Sessions and sends user input
-back to their authoritative runtime. In an Eon window, Venus draws the tabs,
-side-by-side pane columns, and popups from Eon's session state.
+Venus is Eon's native client. It hosts its window through Rune, renders Orbit
+Sessions, sends semantic input to Orbit and sends EONW workspace actions to
+Eon Runtime. In an Eon window, Venus draws tabs, side-by-side pane columns,
+and popups from Eon's session state.
 
 ## Demo
 
@@ -12,8 +13,10 @@ side-by-side pane columns, and popups from Eon's session state.
 
 ## Run locally
 
-The proved host is **x86_64 Linux on native Wayland with Vulkan**. With an Orbit
-server running, point Venus at its Unix socket:
+The supported Linux target is **x86_64 Linux on native Wayland with Vulkan**.
+[VEN-C16](docs/CONTRACTS.md#ven-c16--native-linux-wayland-and-apple-silicon-macos-platforms)
+records platform proof by revision. With an Orbit server running, point Venus
+at its Unix socket:
 
 ```sh
 cargo run --locked -- /path/to/orbit.sock

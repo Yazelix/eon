@@ -261,10 +261,10 @@ names the old key and its replacement.
 - On Apple Silicon, Eon.app hands off launch to the selected Eon package and
   runs its Venus presenter from inside the app bundle. Launch errors are
   recorded in Eon's state logs under `app-launch.log` (`eon-mac-launch-kz4p.65`).
-- Eon's window uses Rune rebased onto upstream `d7e116763c93` with 12 Eon
-  patches, down from 15 (`eon-yk31b.4.3`), with Rune's fixes for glyph atlas
-  uploads and for Wayland windows losing the GPU while presenting
-  (`eon-yp6vg.94`).
+- Eon's window uses Rune at `156ec07c`, based on the rebase onto upstream
+  `d7e116763c93`. The upstream fixes cover glyph atlas uploads and Wayland
+  windows losing the GPU while presenting. The maintained fork drops three
+  fork-only test harnesses (`eon-yk31b.4.3`, `eon-yp6vg.94`, `eon-yk31b.4.2`).
 - Eon's window builds Rune's patched wgpu-hal instead of the crates.io
   release. On Linux, when direct driver loading succeeds, it loads only the
   compositor GPU's Vulkan driver, so a hybrid laptop's discrete GPU is not
@@ -273,9 +273,10 @@ names the old key and its replacement.
   also no longer panics when the GPU is lost while a frame is held. On macOS
   a failed Metal command buffer in a tracked GPU submission counts as GPU
   loss (`eon-yp6vg.95`).
-- On Linux Wayland, a data-control clipboard paste from an owner that stops
-  sending ends after 2 s, Rune's read limit, instead of 5 s (the window
-  data-device fallback uses a separate 1.5 s pipe deadline; `eon-yp6vg.94`).
+- On Linux Wayland, Venus's clipboard worker gives a stalled data-control
+  paste up to 5 s. If data-control is unavailable or the paste times out,
+  Venus reports that native clipboard text is unavailable. The worker has
+  no window data-device fallback (`eon-yk31b.4.1`).
 - On Linux Wayland, the Meta keys report as Meta, and Hyper or Meta on Mod3,
   or on Mod4 where that bit has no Super mapping, no longer count as Super.
   Layouts that keep Alt on Mod1 and Super on Mod4 are unchanged (`eon-yp6vg.94`).
@@ -323,12 +324,12 @@ names the old key and its replacement.
   default 90; optional `[pane].wrapper`), and registering `--bead` launches
   with the request inbox. Older `eon agent`/`rota` builds reject `[pane]`, so
   stage with `EON_CONFIG_HOME` or upgrade shared readers before adding it.
-- Idle Rune preview windows stop drawing frames for unchanged workspace
-  refreshes (`eon-l213x`).
-- On macOS, the Rune preview (`eon window new --rune-preview`) treats a Dock or
-  application-menu Quit as the window's close request, asking first while a
-  command runs, and a Dock click or `open` while it runs brings back its
-  existing window (VEN-C8, `eon-mac-launch-kz4p.59`).
+- Idle Rune windows stop drawing frames for unchanged workspace refreshes
+  (`eon-l213x`).
+- On macOS, a Dock or application-menu Quit follows the Eon window's close
+  policy, including confirmation while a command runs. A Dock click or
+  LaunchServices reopen raises the existing window according to its state
+  (VEN-C8, `eon-mac-launch-kz4p.59`).
 - On macOS, Venus now identifies an Orbit that turns it away while another
   client negotiates and handles its `Busy` as on Linux (a workspace pane
   retries) instead of ending the terminal as an unverifiable peer: Orbit holds
@@ -464,14 +465,12 @@ names the old key and its replacement.
   guards. Output past a fixed limit is an error instead of growing without
   bound or being cut off silently (`eon update`: 17 MiB; Boat: 1 MiB)
   (`eon-57t2p.4`).
-- On macOS, the Rune preview window that `eon window new --rune-preview` opens
-  no longer gets stuck inactive at launch: before, it was often in front but
-  inactive at first, and in rare launches it never became active, so typing
-  never reached it. When the preview's process does not start with the role
-  Launch Services gives the apps it starts (the timing follows that initial
-  role), its first frame now arrives about 0.1 s later (`eon-octk1`).
-- The Rune preview shows the Window menu and close and quit confirmations.
-  Quitting another window requires a fresh Enter after the prompt appears.
+- On macOS, Rune's earlier preview launch fix addressed windows that appear
+  before becoming active. That preview's first frame could arrive about 0.1 s
+  later when the process lacked LaunchServices' initial app role (`eon-octk1`).
+  The current Rune pin uses upstream AppKit launch ordering.
+- Rune renders the Window menu and close and quit confirmations. Quitting
+  another window requires a fresh Enter after the prompt appears.
 - Copied selections keep a combining mark, such as a decomposed accent, that
   sits on a trailing space, and no longer end in a stray line feed after a row
   of spaces (`eon-0nn1p.14`).
@@ -493,12 +492,14 @@ names the old key and its replacement.
   run the command, a later start in that tab opens the normal shell
   (`eon-quick-search-parity-23y9.8`).
 - When Rune supplies a replacement GPU device, Venus rebuilds the renderer
-  and recovers terminal images in the same window while Orbit keeps running
-  (`eon-yp6vg.74`). The Rune preview also recovers when the GPU is lost during
-  Wayland presentation (`eon-yp6vg.83`).
-- In Rune preview windows, screen readers can navigate the painted session tabs,
-  Agents sidebar, bar facts, shortcut hints, attention inbox and terminal links
-  (`eon-yp6vg.80`).
+  and resynchronizes terminal images in the same window while Orbit keeps
+  running (`eon-yp6vg.74`). The earlier Wayland receipt also observes
+  recovery from a loss during presentation (`eon-yp6vg.83`).
+- The Rune-hosted client has a screen-reader gap. Terminal text, caret and
+  selection are unavailable. Chrome names and actions, link Open/Copy actions
+  and bounded failure notices remain in the beta reader scope. Native reader
+  qualification is pending on the exact candidate. Terminal reading is
+  planned in our Rune fork after v0.2.0.
 - Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
   `Ctrl+Alt+H/L` and a fresh Sessions invocation need presented geometry.
   Final-close and Quit require a fresh Enter after their first frame (`eon-mpnuk`).
@@ -588,37 +589,27 @@ names the old key and its replacement.
   a hidden Files. The same Yazi moves in place, so its tabs and history stay
   and H goes back to where you were. Alt+Shift+Y from quick search keeps
   Files where it is (`eon-dm8m6`, EON-C10).
-- `eon window new --rune-preview` opens a window on the Rune preview client,
-  beside the shipping client, which stays the default. Both Linux and Apple
-  Silicon macOS profiles ship the preview client; Linux also installs an
-  "Eon (Rune preview)" desktop entry that runs it.
-  `eon session --json` names each running window's `client` (`shipping` or
-  `rune-preview`). The preview is temporary: `eon-yp6vg.54` removes the flag
-  and the entry when Rune becomes the client (`eon-yp6vg.7.4`, `eon-yp6vg.71`).
-- Touchpad scrolling in the Rune preview moves the terminal between Orbit's
-  whole-row updates (`eon-yp6vg.69`).
-- The packaged Rune preview displays split workspace columns, popups, and
-  workspace controls, including the window menu and confirmation dialogs
-  (`eon-yp6vg.9`).
-- The packaged Rune preview draws pane titles with their Zoom and Close buttons,
-  Stack labels and Close, the popup and Agents Hide buttons, and the scrollback
-  pill. They take pointer, keyboard and accessibility input only once drawn
-  (`eon-yp6vg.12`).
-- The packaged Rune preview uses the rebased Rune engine, including Rune's
-  upstream window-close handling (`eon-yp6vg.67`).
-- On macOS, `eon window attach` of an open, unfocused Rune preview window
-  requests informational attention (a Dock bounce) without taking focus, as
-  the shipping client does; before, the preview ignored it (`eon-yp6vg.78`).
-- On Linux, a Rune preview paste from a clipboard owner that stops sending
-  ends after 5 s with the "Native clipboard text is unavailable" notice, and
-  later copies and pastes work; before, it blocked them (`eon-yp6vg.68`).
-- The packaged Rune preview uses Rune rebased onto upstream `59471bc8e`
+- Rune is Venus's sole native host. `eon window new --rune-preview` and the
+  "Eon (Rune preview)" desktop entry retire without aliases.
+  `eon session --json` reports `"client": "shipping"` for the default presenter
+  (`eon-yp6vg.54`, `eon-yp6vg.7.4`, `eon-yp6vg.71`, `eon-yp6vg.55`).
+- Touchpad scrolling interpolates between Orbit's whole-row updates
+  (`eon-yp6vg.69`).
+- The Rune host displays split workspace columns and popups, including the
+  Window menu and confirmation dialogs. Pane titles, Zoom and Close buttons,
+  Stack controls, popup and Agents Hide buttons, and the scrollback pill
+  admit pointer, keyboard and accessibility input after they draw
+  (`eon-yp6vg.9`, `eon-yp6vg.12`).
+- Rune uses upstream window-close handling (`eon-yp6vg.67`). On macOS,
+  `eon window attach` requests informational attention for an open unfocused
+  window without taking focus (`eon-yp6vg.78`).
+- Earlier Rune preview builds used the rebase onto upstream `59471bc8e`
   (`eon-yp6vg.73`).
 - On Linux, a starting Eon window no longer takes a display the compositor
   removed as its own when it admits its first scale, and entering or leaving
   a display wakes it without waiting for another event (`eon-yp6vg.73`).
-- The Rune preview draws the configured Venus cursor tail and lets the
-  window rest once the tail settles (`eon-qofz0`).
+- The Rune host draws the configured Venus cursor tail and lets the window
+  rest once the tail settles (`eon-qofz0`).
 - The Agents sidebar shows a pane's tag (`eon pane rename PANE NAME --tag TAG`)
   at the end of its row's second line, such as `1h · p25 · eon-igae.25`. On a
   narrow sidebar only the tag shortens, with `…`, and screen readers hear the

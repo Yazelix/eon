@@ -775,14 +775,12 @@ Orbit                   -> PTYs, terminal state, session lifetime, wire authorit
 ```
 
 Venus consumes EONW v52 through the in-tree `eon-workspace-protocol` 0.1.0
-crate. Eon supplies popup definitions,
-commands and geometry defaults. The runtime validates configuration and owns
-live session and popup state, Session mappings, and provider quota collection
-and normalization. Venus consumes
-the in-tree `orbit-protocol` 0.1.0 crate with ORBF v3 and ORBS v16. One reducer turns complete canonical
-frames into immutable scene data used by drawing and accessibility. The native
-host owns the local socket, window, input mapping, and redraw lifecycle; it owns
-no terminal state.
+crate. Eon supplies popup definitions, commands and geometry defaults. The
+runtime validates configuration and owns live session and popup state,
+Session mappings, and provider quota collection and normalization. Venus
+consumes ORBF v3 and ORBS v16 through the in-tree `orbit-protocol` 0.1.0 crate.
+Venus owns presentation sockets, its Scene reducer and semantic input mapping.
+Rune hosts the native window and redraw lifecycle. Orbit owns terminal state.
 
 Each Eon pane references an independent Orbit terminal. Venus keeps
 the EONW connection for workspace state/actions and one presentation connection
@@ -791,11 +789,13 @@ metadata observers for panes in every tab and session and supplies semantic
 labels over EONW. Venus opens no separate label observers. Hidden terminals keep
 running; the columns that zoom hides retain their presentation connections.
 
-Terminal accessibility text and selection come from the same accepted Scene.
-Atomic units retain their terminal columns, and AccessKit projects their
-positions and widths through the rendered grid and visible clipping. Scoped
-Linux Orca line-review evidence predates this repository and awaits re-proof
-under VEN-C1; complete composed screen-reader qualification and native reader-key delivery remain separate.
+The accepted Scene retains atomic terminal text, caret and selection data.
+Rune's single native AccessKit tree exposes pane and column chrome from left
+to right, named Open and Copy actions for visible links, and bounded failure
+notices including Orbit loss when the selected attachment lacks a Scene.
+Native readers cannot read terminal text, caret or selection (VEN-C1).
+[EON-C8](../../docs/CONTRACTS.md#eon-c8--durable-tab-and-pane-workspace)
+records pending exact-candidate reader qualification.
 
 Pane labels come from Runtime: the pane ID, then a pinned name, otherwise its
 sanitized terminal title, otherwise its compact working directory. A differing
@@ -813,15 +813,19 @@ policy, persistent Venus configuration, background images, plugins, remote or
 web access, packaging, and distribution.
 Blur strength and live blur changes are also outside its scope.
 
-Venus hosts its window through Rune on the pinned winit, with wgpu, glyphon,
-and AccessKit. Linux uses native Wayland and Vulkan. The unsupported Apple
-Silicon host reuses the same renderer/model path with AppKit and Metal. Venus
-owns the native plain-text clipboard on both, through wl-clipboard-rs on Linux
-and target-only arboard on macOS. Releases through `v0.1.29` use the earlier
-winit host. The proved Linux host is that earlier host, and the Apple Silicon
-opaque foundation and a bounded clipboard/key slice were partially re-proved
-natively on it in this repository (`VEN-C16`). Retina-scale redraw,
+Rune on the pinned Winit is Venus's sole native host. Linux uses native
+Wayland and Vulkan. The Apple Silicon Nix-only preview uses AppKit and Metal
+with the same Venus model and renderer. Venus owns the native clipboard
+through wl-clipboard-rs on Linux and arboard on macOS. Linux uses data-control
+for ordinary and primary selections. macOS maps all destinations to the
+general pasteboard.
+
+Releases through `v0.1.29` use the earlier direct Winit host. The partial
+Apple Silicon foundation, clipboard and key observations in VEN-C16 apply
+to their recorded artifacts. Apple Silicon proof for Retina-scale redraw,
 renderer recovery, Kotoeri and other IMEs, dead keys, held-key repeat, focus
-loss, physical trackpad gesture quality, the PNG-only and oversize-pasteboard
-notices, the OSC 52 write, a host-access failure notice, lifecycle acceptance,
-effects, and Eon composition remain open.
+loss, physical trackpad gestures, the PNG-only and oversize-pasteboard
+notices, OSC 52 writes, a host-access failure notice, lifecycle acceptance,
+effects, Eon composition and native reader use remains open at the scopes
+recorded in VEN-C16 and
+[EON-C7](../../docs/CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos).

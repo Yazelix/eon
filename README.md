@@ -83,20 +83,25 @@ The **Planned** column below records intent only, with no dates or promises.
 
 | Works today | Being wired up | Planned |
 |---|---|---|
-| Native x86_64 Linux Wayland workspace (`wgpu` on Vulkan): multiple sessions per window (`Alt+Shift+S`), project tabs, up to four columns per tab, persistent Orbit terminals, `Alt+Shift+D` detach and `eon window attach`. | **Apple Silicon macOS 14+ preview (Nix-only):** full Eon runs natively including at Retina scale 2, with open proof and known gaps listed below ([EON-C7](docs/CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos)). | **SSH remote workspaces:** a local Eon window driving terminals, editor and agents on a headless Linux server; first milestone after beta ([Remote access](docs/ARCHITECTURE.md#remote-access)). |
+| Native x86_64 Linux Wayland workspace (`wgpu` on Vulkan): multiple sessions per window (`Alt+Shift+S`), project tabs, up to four columns per tab, persistent Orbit terminals, `Alt+Shift+D` detach and `eon window attach`. On `edge`, Rune is Venus's sole native host. Releases through `v0.1.29` use the earlier direct Winit host ([Architecture](docs/ARCHITECTURE.md#product-boundary)). | **Apple Silicon macOS 14+ preview (Nix-only):** [EON-C7](docs/CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos) records the native receipts and open proof. Known gaps are listed below. | **SSH remote workspaces:** a local Eon window driving terminals, editor and agents on a headless Linux server. First milestone after beta ([Remote access](docs/ARCHITECTURE.md#remote-access)). |
 | Agents sidebar, attention inbox (`Alt+Q`), `Alt+G` attention walk across sessions, background-work tracking and Linux desktop attention notices (`[attention] notify`). | **Nix-free Linux installer and signed archive:** prepared for the planned v0.2.0 beta; checked on earlier Fedora 44 and Ubuntu 26.04 VMs under Sway, pending release-asset qualification ([installer limits](docs/INSTALLER.md#limits-of-the-published-install)). | **0.x upgrade compatibility guarantee ([EON-C37](docs/CONTRACTS.md#eon-c37--upgrades-within-0x)) and in-place updates:** binds from the public announcement; today installing an update leaves existing windows on their older build rather than upgrading live supervisors in place. |
 | Pinned Helix, Yazi, LazyGit, Nushell, Starship, Zoxide and Anima, with per-tab Files, Git, Editor, Agent, Commands and Scrollback popups plus `eon tutor` lessons. | **Managed agent admission (`eon agent`, Linux preview):** Linux-only CLI for admitting interactive and headless agent runs against live quota and project caps ([Agent commands](docs/USAGE.md#agent-commands), [EON-C40](docs/CONTRACTS.md#eon-c40--managed-agent-admission-and-execution)). Preview: commands, flags and `agent.toml` keys may change in any release. | **Worktree tabs ([EON-C42](docs/CONTRACTS.md#eon-c42--worktree-tabs)):** creating, listing and removing Git worktree tabs directly through `eon tab create --worktree` and `eon worktree`. |
 | Eon Bar with Codex and Claude [quota](docs/CONFIGURATION.md#agent-quota) chips (Google opt-in via `agy`), system chips, clock, bottom shortcut hints and `Alt+/` Shortcuts viewer. | **Desk-style agent orchestration workflows (experimental):** multi-agent coordination on top of `eon agent`, slot scheduling and `eon events` for supervising worker fleets from one host. Experimental: workflows and surfaces may change without a deprecation period; CHANGELOG still names each change. | **Full macOS support and notification sounds:** closing Apple Silicon preview gaps (Finder/Dock launch, physical Retina, second display, VoiceOver, macOS notices) and Linux sound playback where compositors mute theme hints. |
-| Scriptable `eon` CLI (`eon session --json`, `eon pane read`/`send`, `eon events`, `eon keys`, `eon update --check`/`--install`, `eon window reload`, `eon import nova`) and embedded `eon --skill`. | **Rune UI host:** Venus on `edge` hosts its window through Eon's Rune fork. Releases through `v0.1.29` use the earlier native host ([Architecture](docs/ARCHITECTURE.md#product-boundary)). | **Schema-aware config editing ([EON-C44](docs/CONTRACTS.md#eon-c44--configuration-schema-and-named-key-editing)) and verified tutor checks:** named-key editing through Ratconfig and optional verification for `eon tutor`. |
-| Nix installation (`main`, `edge`, and `#no-helix` from v0.2.0), plus `eonbase` standalone exact-command terminal (Nix-only). | **Full desktop and reader re-proof:** installed checks in this repository currently run on headless Sway plus a brief COSMIC launch; full COSMIC proof and bounded Orca qualification await re-proof ([EON-C8](docs/CONTRACTS.md#eon-c8--durable-tab-and-pane-workspace)). | **1.x stability promise ([EON-C28](docs/CONTRACTS.md#eon-c28--1x-stability)):** applies only once Eon reaches 1.0. |
+| Scriptable `eon` CLI (`eon session --json`, `eon pane read`/`send`, `eon events`, `eon keys`, `eon update --check`/`--install`, `eon window reload`, `eon import nova`) and embedded `eon --skill`. | **Full desktop re-proof:** installed checks cover headless Sway and a brief COSMIC launch. Full COSMIC proof remains pending. | **Schema-aware config editing ([EON-C44](docs/CONTRACTS.md#eon-c44--configuration-schema-and-named-key-editing)) and verified tutor checks:** named-key editing through Ratconfig and optional verification for `eon tutor`. |
+| Nix installation (`main`, `edge`, and `#no-helix` from v0.2.0), plus `eonbase` standalone exact-command terminal (Nix-only). | **Bounded Orca qualification:** native reader observation remains pending ([EON-C8](docs/CONTRACTS.md#eon-c8--durable-tab-and-pane-workspace)). | **1.x stability promise ([EON-C28](docs/CONTRACTS.md#eon-c28--1x-stability)):** applies only once Eon reaches 1.0. |
 
 On Linux, Eon installs without Nix or through Nix. The Mac preview installs
-through Nix. Eon was proved on COSMIC and private Sway before the move to one
-repository. Here, installed checks so far run on a private headless Sway, plus
-a brief COSMIC launch check; the full desktop proofs and the bounded Orca
+through Nix. Earlier desktop proof covers COSMIC and private Sway. In this
+repository, installed checks cover private headless Sway and a brief COSMIC
+launch. Full desktop proof and bounded Orca
 [reader qualification](docs/CONTRACTS.md#eon-c8--durable-tab-and-pane-workspace)
-await re-proof. Other compositors, non-systemd hosts and proprietary NVIDIA
+remain pending. Other compositors, non-systemd hosts and proprietary NVIDIA
 drivers are unproved. Restarting the machine ends live terminals.
+
+In the Rune-hosted v0.2.0 client, screen readers cannot read terminal text,
+caret or selection. Pending beta reader qualification covers chrome names and
+actions, link Open/Copy actions and bounded failure notices on the exact
+candidate.
 
 **Linux without Nix:** earlier development archives were checked on Fedora 44
 and Ubuntu 26.04, in virtual machines with software rendering under Sway. Those
@@ -106,11 +111,11 @@ work, though they are not yet tested from the archive; reports welcome. The
 archive leaves out eonbase, which stays Nix-only. The installer guide lists
 [every limit](docs/INSTALLER.md#limits-of-the-published-install).
 
-**Mac (preview):** From v0.2.0, Eon runs on Apple Silicon Macs as a preview,
-installed with the same Nix command; until v0.2.0 is out, install
-`github:Yazelix/eon/edge`. It needs macOS 14 or later and was checked on macOS
-15, 26 and 27. The preview makes no stability promise and is not full support.
-Full Eon runs natively on Apple Silicon Mac minis, including at Retina scale 2.
+**Mac (preview):** From v0.2.0, Eon runs on Apple Silicon Macs as a Nix-only
+preview. Until v0.2.0 is out, install `github:Yazelix/eon/edge`. Eon needs
+macOS 14 or later. Earlier builds have observations on macOS 15, 26 and 27,
+including a scale-2 HiDPI mode. Those observations apply to their recorded
+builds. Full support and stability guarantees remain outside the preview.
 Known issues:
 
 - No notice appears when a detached window keeps running; `eon window ls` lists
