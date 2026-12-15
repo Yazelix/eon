@@ -205,11 +205,14 @@ directly inside a live Eon session's environment because they start supervisors
 and helper processes.
 Without arguments it runs the workspace executable tests, workspace doctests
 through `cargo test --doc`, then the installer's executable tests. A failed step
-prevents later steps; nextest finishes all selected tests within its step, without
-retries. Executable-test counts appear in nextest's
+prevents later steps. Nextest finishes all selected tests within its step and
+retries a failure once when the test has a bead-linked retry exception.
+Executable-test counts appear in nextest's
 `Summary [...] N tests run: N passed, M skipped` lines; `test result:` lines
 belong to the separate doctest step. Executable test failures exit 100; build
 failures exit 101. Use the exit status to decide whether the run passed.
+A test that passes on its bead-linked retry still appears as `FLAKY` and counts
+toward `(K flaky)` in the summary, and the proof record names it with its flake bead.
 
 Stress runs (`--stress-count`, `--stress-duration`) invoke the pinned patched
 `cargo-nextest` directly with `--no-fail-fast`, printing `Summary [...] ...
@@ -226,7 +229,10 @@ runs do not include doctests. `list` and `--doc` must be the first argument to
 `eon-test list` to build and discover tests without executing them.
 Use native nextest controls: `--run-ignored only`, `--test-threads N` and
 `--no-capture` before `--`, and `--cargo-profile NAME` for the Cargo profile.
-`.config/nextest.toml` defines workspace test locks and Orbit's metadata observer timing.
+`.config/nextest.toml` defines workspace test locks, Orbit's metadata observer timing,
+and which tests have a bead-linked retry exception. An initial failure outside
+those exceptions still fails the run even when an explicitly requested retry passes.
+The change that fixes a flake also deletes its retry exception from `.config/nextest.toml`.
 Separate `--manifest-path` workspaces use their own config. Default workspace runs
 exclude eon-bench's `gate` binary (profile `bench-gate`) and soak-named tests (profile `soak`).
 

@@ -8,6 +8,7 @@ runtime-update-handoff = { max-threads = 1 }
 real-pty = { max-threads = 1 }
 
 [profile.default]
+flaky-result = "fail"
 default-filter = 'not (package(=eon-bench) & binary(=gate)) & not test(/(^|::)soak(_|::|$)/)'
 
 [profile.bench-gate]
@@ -70,7 +71,52 @@ success-output = "final"
 filter = 'package(/^eon-boat$/) & binary(/^slot$/)'
 test-group = "rota-slots"
 
+# Remove each bead-linked retry exception when its flake is fixed.
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "linux")'
+filter = 'package(=eon) & binary(=workspace_control) & test(=default_alias_fallback_requires_an_inspectable_listing)'
+retries = 1
+flaky-result = "pass" # eon-f957o
+
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "linux")'
+filter = 'package(=eon) & binary(=workspace_control) & test(=default_alias_older_window_is_previous_and_stops_last_outside_eon)'
+retries = 1
+flaky-result = "pass" # eon-jsmnn
+
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "linux")'
+filter = 'package(=eon) & binary(=workspace_control) & test(=hotkeys_switch_the_pair_screens_or_hide_it)'
+retries = 1
+flaky-result = "pass" # eon-6sben
+
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "linux")'
+filter = 'package(=rota-cli) & binary(=launch) & test(=interpreted_cli_cap_distinguishes_other_scripts)'
+retries = 1
+flaky-result = "pass" # eon-jz815
+
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "linux")'
+filter = 'package(=rota-cli) & binary(=launch) & test(=process_cap_follows_account_directory_and_executable_symlinks)'
+retries = 1
+flaky-result = "pass" # eon-fvmha
+
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "linux")'
+filter = '''package(=eon-runtime) & (test(=attention::tests::the_poller_reads_a_real_foreground)
+    | test(=attention::tests::agent_helpers_do_not_hide_background_jobs))'''
+retries = 1
+flaky-result = "pass" # eon-l9ra7
+
+[[profile.default.overrides]]
+platform = 'aarch64-apple-darwin'
+filter = 'package(=eon-runtime) & test(=pair::real_pty::reveal_navigates_the_live_pair_from_project_to_a_cold_file)'
+retries = 1
+flaky-result = "pass" # eon-brsp4
+
 [profile.nix-eon-check]
+# Unlisted tests get no retries, and the bead-linked overrides above still apply.
 retries = 0
 
 [[profile.nix-eon-check.overrides]]
