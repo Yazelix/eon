@@ -10,6 +10,8 @@
 # editing this file never invalidates a landed record.
 
 # Effort levels, as the harnesses name them.
+# A [harness.<name>] `efforts` overrides this list (serde/toml `struct Harness`).
+# Omitting `efforts` falls back to this top-level list.
 efforts = ["low", "medium", "high", "xhigh", "max"]
 
 platforms = ["x86_64-linux", "aarch64-linux", "aarch64-darwin", "x86_64-darwin"]
@@ -116,3 +118,7 @@ models = ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.3-astra"]
 
 [harness.agy]
 models = ["gemini-4-hydrogen", "gemini-4-neon", "claude-opus-5-5"]
+
+[harness.opencode]
+models = ["deepseek-v4.1-flash"]
+efforts = ["default"]

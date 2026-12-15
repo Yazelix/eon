@@ -30,6 +30,8 @@ pub struct Policy {
 #[serde(deny_unknown_fields)]
 struct Harness {
     models: Vec<String>,
+    #[serde(default)]
+    efforts: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -47,6 +49,13 @@ impl Policy {
     /// The policy compiled into this tool.
     pub fn load() -> Result<Self> {
         toml::from_str(TEXT).map_err(|error| format!("record-policy.toml: {error}").into())
+    }
+
+    fn efforts_for(&self, harness: &str) -> &[String] {
+        self.harness
+            .get(harness)
+            .and_then(|listed| listed.efforts.as_deref())
+            .unwrap_or(&self.efforts)
     }
 }
 
@@ -125,7 +134,10 @@ pub fn problems(record: &Record, policy: &Policy, facts: &Facts) -> Vec<String> 
             policy,
             [&session.harness, &session.harness_version, &session.model],
         ));
-        if !policy.efforts.contains(&session.effort) {
+        if !policy
+            .efforts_for(&session.harness)
+            .contains(&session.effort)
+        {
             problems.push(format!("{name}: unknown effort {:?}", session.effort));
         }
     }
@@ -261,7 +273,7 @@ fn review_problems(name: &str, review: &Review, policy: &Policy) -> Vec<String> 
         if !VERDICTS.contains(&round.verdict.as_str()) {
             problems.push(format!("{name}: unknown verdict {:?}", round.verdict));
         }
-        if !policy.efforts.contains(&round.effort) {
+        if !policy.efforts_for(&review.harness).contains(&round.effort) {
             problems.push(format!("{name}: unknown effort {:?}", round.effort));
         }
     }
@@ -543,5 +555,44 @@ mod tests {
             named("base", "nowhere"),
             ["proof 1: `on` must be candidate or landed, not \"base\""]
         );
+    }
+
+    #[test]
+    fn opencode_uses_only_its_listed_model_and_default_effort() {
+        let facts = facts();
+        let mut record = input();
+        let set = |r: &mut Record, h: &str, m: &str, e: &str| {
+            r.builder[0].harness = h.into();
+            r.builder[0].model = m.into();
+            r.builder[0].effort = e.into();
+            r.review[0].harness = h.into();
+            r.review[0].model = m.into();
+            r.review[0].rounds[0].effort = e.into();
+        };
+        set(&mut record, "opencode", "deepseek-v4.1-flash", "default");
+        record.builder[0].harness_version = "2.5.0".into();
+        record.review[0].harness_version = "2.5.0".into();
+        record.review[0].rounds[1].effort = "default".into();
+        assert_eq!(problems_of(&record, &facts), Vec::<String>::new());
+        record.builder[0].model = "deepseek-v4.1-pro".into();
+        assert_problem(&record, &facts, "not a listed opencode model");
+        set(&mut record, "opencode", "deepseek-v4.1-flash", "high");
+        assert_problem(&record, &facts, "builder 1: unknown effort \"high\"");
+        assert_problem(&record, &facts, "review 1: unknown effort \"high\"");
+        for (harness, model) in [
+            ("claude-code", "claude-opus-5-5"),
+            ("codex-cli", "gpt-6.2-sol"),
+            ("agy", "gemini-4-neon"),
+        ] {
+            let mut record = input();
+            set(&mut record, harness, model, "default");
+            assert_eq!(
+                problems_of(&record, &facts),
+                [
+                    "builder 1: unknown effort \"default\"",
+                    "review 1: unknown effort \"default\"",
+                ]
+            );
+        }
     }
 }
