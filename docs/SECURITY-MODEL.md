@@ -199,12 +199,13 @@ independent backend processes bypass that admission, although subsequent scans
 can count them (`eon/crates/eon-agent/README.md:201`). Resource caps do not
 provide an execution sandbox.
 
-The built-in fallback Agent popup commands omit approval-bypass flags and use
-`codex resume --no-daemon`. When a rota configuration is available, the popup
-uses that configured launch route instead
-(`eon/crates/eon/src/product.rs:228`,
-`eon/crates/eon/src/product.rs:257`,
-`runtime/crates/eon-runtime/src/managed_environment.rs:2456`). The example
+The built-in Agent popup selects an executable from Eon's terminal PATH and
+passes its default argv without approval-bypass flags. Codex runs with
+`--no-daemon` to keep Eon's terminal context. On Linux, an agent configuration
+source routes `auto` through managed launch
+(`eon/crates/eon/src/product.rs:229`,
+`eon/crates/eon/src/product.rs:259`,
+`runtime/crates/eon-runtime/src/managed_environment.rs:2184`). The example
 agent configuration contains agy permission-bypass and Codex
 approval-and-sandbox-bypass flags.
 These are example configuration choices, not flags imposed on every launch

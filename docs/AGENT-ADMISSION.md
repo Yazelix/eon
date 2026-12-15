@@ -261,7 +261,7 @@ equivalence, arbitrary wrapper behavior, sign-out or switches at the same path.
 | `...enabled` | Boolean; true | False means no check, quota query, count or launch. |
 | `...roles` | Distinct role array; `["implement"]` | Interactive eligibility; empty permits fallback-only entry. Headless roles come from run.commands. |
 | `...commands.medium`, `...commands.high` | Both required for CLI interactive entries; absent for popup-only/run-only entries | Exactly one whole {prompt}; optional whole {cwd}. No shell/NUL/placeholder executable. Supplied brief excludes entries lacking these commands. |
-| `...commands.popup` | Optional argv; absent uses high with prompt omitted | Agent auto's no-brief command; no prompt placeholder. Built-ins keep current launch/resume argv. |
+| `...commands.popup` | Optional argv, defaults to high with its prompt omitted | Agent auto's no-brief command has no prompt placeholder. The draft defaults below supply popup argv. |
 | `...env` | String map; `{}` | Child/probe account environment; not printed. Values may be secret: private files preferred. |
 | `...unset_env` | Exact-name array; `[]` | Remove inherited backend variables before env. Conflicting set/unset names fail config validation. |
 | `...guard` | Optional argv; absent | If configured, successful read-only check required. Absence means no Eon guard requirement, never a claim of protection. |
@@ -370,8 +370,8 @@ model/effort defaults initially; they become distinct only through user argv.
 Built-ins enforce positive headroom where usable quota exists and permit
 unavailable quota otherwise, with a warning. Users with credits can explicitly
 choose inclusive 0% as Lucca does. No built-in cap/guard or headless command.
-Grok/OpenCode/Pi defaults are popup-only: their no-brief argv comes from today's
-popup owner, not evidence of a prompt CLI format. Users configure
+Grok, OpenCode and Pi defaults in this draft are popup-only. EON-C10 describes
+the delivered built-in popup defaults. Users configure
 medium/high commands to make those entries eligible for CLI launch with briefs.
 Review requires explicit role/run configuration; Eon ships no implicit crew.
 

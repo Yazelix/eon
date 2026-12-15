@@ -1673,11 +1673,13 @@ On Linux with an agent configuration source, Agent's `auto` command uses the
 supervisor build's `eon agent launch --popup` in the popup's own terminal and
 tab launch directory. Source precedence is the same as [agent commands](#agent-commands).
 An invalid or unreadable source, or a managed refusal, never retries through
-the built-ins. Without a source, and on macOS, `auto` runs the first of
-`codex resume --no-daemon`, `grok`, `opencode`, `pi` and `claude --resume`
-available on the terminal PATH. Showing a live Agent reuses its terminal
-without another choice. Built-in Codex popup commands disable its shared
-daemon so its `eon` commands act for the Agent popup's own terminal (see
+the built-ins. On Linux without a source and on macOS, `auto` runs the first
+command with an executable on the terminal PATH in the order `claude --resume`,
+`codex resume --no-daemon`, `agy --continue`, `opencode --continue`, `grok`,
+`pi`. Each provider handles first-run and resume behavior. To choose a command
+directly, set `[popups.agent] command` to its argv. Showing a live Agent reuses
+its terminal without another choice. The built-in Codex popup disables its
+shared daemon so its `eon` commands act for the popup's own terminal (see
 [Codex's shared daemon](USAGE.md#sending-to-a-terminal)).
 Files opens Yazi with Eon's own popup keys on Alt+Shift+Y and reads no Yazi
 configuration of yours. It is the tab's directory pair, so it is required and

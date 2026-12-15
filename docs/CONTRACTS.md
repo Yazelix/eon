@@ -2798,10 +2798,12 @@ names its socket. CLI JSON names a session `session` and a terminal
   Agent defaults to `auto` on Alt+Shift+L. On Linux, when an Eon agent
   configuration source exists, a new Agent popup invokes that supervisor
   build's `eon agent launch --popup`, under EON-C40, in the popup's launch
-  directory and exact terminal context. Missing configuration on Linux and
-  the macOS preview retain existing first-available-provider selection in
-  Codex, Grok, OpenCode, Pi, Claude order. A managed refusal or invalid or
-  unreadable configuration never retries through this built-in path.
+  directory and exact terminal context. On Linux without a configuration
+  source and on macOS, a new Agent `auto` popup runs the first command with
+  an executable on the terminal PATH in the order `claude --resume`,
+  `codex resume --no-daemon`, `agy --continue`, `opencode --continue`, `grok`,
+  `pi`. A managed refusal or invalid or unreadable configuration never retries
+  through this built-in path.
   Venus never chooses a backend.
   EON-C40's optional `popup_backend` setting pins managed Agent popup
   starts to the configured backend that owns the person's resume store.
@@ -8979,8 +8981,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   executable, never another `eon` from PATH or a profile. Runtime supplies
   the tab launch directory and exact popup terminal/tab identity; Venus
   supplies no backend choice. After managed routing, a failure never retries
-  through unmanaged built-ins. Without configuration, and on macOS,
-  existing built-in selection and argv remain unchanged. Showing or hiding
+  through unmanaged built-ins. On Linux without a configuration source and
+  on macOS, EON-C10 defines built-in selection and argv. Showing or hiding
   an existing keep-alive terminal does not re-admit or advance rotation.
   Explicit `[popups.agent]` argv remains a generic exact command outside
   managed selection.
@@ -9188,10 +9190,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     failure precedes pane creation. Creation success is not backend admission.
   - **Agent popup.** `auto` admits implement/high at the tab's launch
     directory, with no brief. If its keep-alive terminal exists, showing or
-    hiding it reuses that terminal without a new pick. The built-in Codex
-    popup command is `codex resume --no-daemon`; the built-in Claude popup
-    command is `claude --resume`. Grok, OpenCode and Pi retain their current
-    product-owned popup argv. A failed admission starts no replacement/fallback
+    hiding it reuses that terminal without a new pick. EON-C10 owns built-in
+    selection and argv. A failed admission starts no replacement/fallback
     shell and surfaces the refusal. Explicit `[popups.agent] command = [...]`
     is an exact generic popup command outside managed selection; it is not a
     cap bypass hidden behind `auto`. No default backend command bypasses
@@ -9351,8 +9351,8 @@ implementation slices land.
 > New keys in existing `[agents]` configure managed agents, resolved by Runtime
 > for EON-C40. Its backend array order is selection order: the first
 > eligible backend is admitted; a supplied array
-> replaces built-ins rather than merging them. Built-in popup candidates keep
-> Codex, Grok, OpenCode, Pi, Claude order and current launch/resume commands.
+> replaces built-ins rather than merging them.
+> EON-C10 owns the built-in popup selection order and argv.
 > Built-in Codex launch and popup commands disable the shared daemon so
 > commands from the agent retain the launching terminal's Eon context.
 > They use normal provider permissions, no fallback, cap, headless command or
@@ -9373,13 +9373,15 @@ implementation slices land.
 
 ### Planned EON-C10 amendment — replace only the Agent selection clause
 
-Replace “Agent defaults to the first available provider in the accepted Nova
-order on Alt+Shift+L” in Runtime policy with:
+Replace the sentence beginning “On Linux, when an Eon agent configuration
+source exists” in Runtime policy with:
 
-> Agent defaults to EON-C40's shared picker on Alt+Shift+L, using its popup
-> command and unavailable-quota policy; current Codex/Grok/OpenCode/Pi/Claude
-> popup candidates remain, with Codex using `codex resume --no-daemon` and
-> Claude using `claude --resume`.
+> On Linux, when an Eon agent configuration source exists, a new Agent popup
+> uses EON-C40's shared picker with its popup command and unavailable-quota
+> policy in the popup's launch directory and exact terminal context.
+
+Keep the next sentence, which defines built-in dispatch, order and argv on
+Linux without a configuration source and on macOS.
 
 No general placement amendment remains. All other C10 rules stay as written,
 including its empty-tab first-pane exception. --pane is defined only by

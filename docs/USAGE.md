@@ -188,8 +188,9 @@ owning the desired resume store; omission keeps dynamic selection. For
 Claude sessions in `~/.claude`, use that store's configured backend, clearing
 an inherited `CLAUDE_CONFIG_DIR` through its `unset_env`. A refused pin never
 selects another backend. Ordinary launch and run selection are unchanged. Use
-`eon agent launch --popup --dry-run` to inspect that choice. Without an agent
-configuration file, and on macOS, Agent retains its built-in provider order.
+`eon agent launch --popup --dry-run` to inspect that choice. On Linux without an
+agent configuration source and on macOS, Agent uses the first available command
+in the [built-in order](CONFIGURATION.md#popups).
 Invalid configuration and managed refusals never retry through the built-ins.
 Showing a live Agent popup reuses it without another admission.
 An interactive popup-mode error stays visible until Enter or EOF, then exits

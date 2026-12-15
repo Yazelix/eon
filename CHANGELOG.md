@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- On Linux without agent configuration and on macOS, the Agent popup starts
+  the first available command in the order `claude --resume`,
+  `codex resume --no-daemon`, `agy --continue`, `opencode --continue`, `grok`,
+  `pi` (`eon-8zcoe`).
 - Screen readers hear a visible unfocused terminal's updated title when only
   its title changes on an otherwise unchanged frame (`eon-erm5a`).
 - `eon-orbit serve` names the expected `libexec/eon-orbit/eon-orbit-worker`

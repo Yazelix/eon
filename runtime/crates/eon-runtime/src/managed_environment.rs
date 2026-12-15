@@ -2197,7 +2197,7 @@ pub(crate) fn prepare_popup_command(
                     });
                 }
             }
-            return Err("no supported Agent executable is available on Eon's terminal PATH; install codex, grok, opencode, pi, or claude, or configure popups.agent.command".into());
+            return Err("no supported Agent executable is available on Eon's terminal PATH (install one or set popups.agent.command)".into());
         }
     };
     popup_executable(&argv[0], programs.shell_bin.as_deref(), directory)?.ok_or_else(|| {
@@ -5344,6 +5344,11 @@ label = "Browse"
             .contains("cannot construct Eon terminal PATH")
         );
         let mut defaults = crate::fixtures::inputs().defaults;
+        assert!(
+            agent(&defaults)
+                .unwrap_err()
+                .contains("set popups.agent.command")
+        );
         defaults.agent_commands = &[
             &["./preferred-agent", "--preferred"],
             &["./tool", "--fallback"],

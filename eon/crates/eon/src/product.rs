@@ -227,12 +227,13 @@ pub(crate) fn inputs(launch: Result<eon_runtime::LaunchInputs, String>) -> Input
             editor_kind: eon_runtime::EditorKind::Auto,
             editor_open_in: eon_runtime::EditorOpenIn::Popup,
             agent_commands: &[
+                &["claude", "--resume"],
                 // Codex's shared daemon would run this terminal's eon commands as another terminal.
                 &["codex", "resume", "--no-daemon"],
+                &["agy", "--continue"],
+                &["opencode", "--continue"],
                 &["grok"],
-                &["opencode"],
                 &["pi"],
-                &["claude", "--resume"],
             ],
             agent_launch: agent_popup_launch,
         },
@@ -308,17 +309,17 @@ mod tests {
     }
 
     #[test]
-    fn agent_popup_starts_codex_without_its_shared_daemon() {
-        let codex = inputs(Err("unwrapped test".into()))
-            .defaults
-            .agent_commands
-            .iter()
-            .filter(|argv| argv[0] == "codex")
-            .collect::<Vec<_>>();
-        assert!(!codex.is_empty());
-        for argv in codex {
-            assert!(argv.contains(&"--no-daemon"), "{argv:?}");
-        }
+    fn agent_popup_defaults_use_resume_order() {
+        let expected: &[&[&str]] = &[
+            &["claude", "--resume"],
+            &["codex", "resume", "--no-daemon"],
+            &["agy", "--continue"],
+            &["opencode", "--continue"],
+            &["grok"],
+            &["pi"],
+        ];
+        let defaults = inputs(Err("unwrapped test".into())).defaults;
+        assert_eq!(defaults.agent_commands, expected);
     }
 
     #[test]

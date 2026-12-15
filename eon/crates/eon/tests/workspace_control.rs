@@ -15977,6 +15977,7 @@ fn check_agent_auto_popup(primary: bool, relative_in_tab: Option<bool>, pin: boo
     // A PATH eon must never receive the popup's dispatch.
     executable(&window.root.join("session-bin/eon"), "#!/bin/sh\nexit 77\n");
     symlink(&provider, window.root.join("session-bin/codex")).unwrap();
+    symlink(&provider, window.root.join("session-bin/claude")).unwrap();
     let state = window.root.join("agent-state");
     let decisions = window.root.join("agent-decisions");
     let fallback = match relative_in_tab {
@@ -16055,11 +16056,11 @@ fn check_agent_auto_popup(primary: bool, relative_in_tab: Option<bool>, pin: boo
         .unwrap();
     let lines = wait_for_lines(&launched, 1);
     let context = lines[0].split('|').collect::<Vec<_>>();
+    assert_eq!(
+        &context[..3],
+        &["1", "--resume", window.home.to_str().unwrap()]
+    );
     if relative_in_tab == Some(false) {
-        assert_eq!(
-            &context[..3],
-            &["2", "resume --no-daemon", window.home.to_str().unwrap()]
-        );
         assert!(
             !decisions.exists(),
             "supervisor cwd must not select managed admission"
@@ -16076,10 +16077,6 @@ fn check_agent_auto_popup(primary: bool, relative_in_tab: Option<bool>, pin: boo
         window.stop_generation(&mut supervisor);
         return;
     }
-    assert_eq!(
-        &context[..3],
-        &["1", "--resume", window.home.to_str().unwrap()]
-    );
     assert!(
         context[3].starts_with(&format!("{}.", popup.session)),
         "{context:?}"
