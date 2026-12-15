@@ -7936,9 +7936,13 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     a command or flag leaves the documented help, an exit-status mapping
     changes, a key or built-in popup leaves the schema or the prefix
     changes, and the flake checks fail when a Nix output changes; additions
-    pass. Parser acceptance of each pinned flag joins the 1.0 parse corpus
-    (`eon-igae.11`). An entry leaves only in the release that removes it under
-    the deprecation rule.
+    pass. The v0.2.0 CLI smoke tests below check pinned command lines at the
+    Runtime parsers and the product update selector and parser, and exercise
+    the remaining fixture rows with the built `eon`. The 1.0 parse corpus
+    (`eon-igae.11`) still needs checks for the outer launch flag gate, the
+    `events` dispatch, and whether a pinned flag is accepted but ignored.
+    An entry leaves only in the release that removes it under the
+    deprecation rule.
     Preview pins explicitly marked in the fixture (such as `config schema --json`'s
     `schema_version`) follow preview change rules rather than the 60-day deprecation rule.
 - **Important failures:** A release that fails on, or silently changes the
@@ -7969,6 +7973,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   `eon-bilf4` adds its `[json]` reply keys, checked against their serializers.
   `eon-nnu42` pins the preview `config schema --json` version the same way.
   `eon-z0w0p` adds its `[events]` kinds and fields, checked the same way.
+  `eon-9hp1w` adds the pinned-flag smoke tests `v0_2_0_pinned_runtime_cli_parses`,
+  `v0_2_0_pinned_update_cli_parses`, and `v0_2_0_pinned_inline_cli_accepts`.
 - **Open proof:** The durable-state migration corpus, one installed
   skip-version observation (floor release to new release), and one rollback
   observation per minor release. Before v0.2.0, the fixture gains further JSON
