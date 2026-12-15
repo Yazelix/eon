@@ -161,6 +161,7 @@ fn stop_behind_subjob(ignore_hup: bool, stop_helper: bool) {
         signal(server.child, libc::SIGSTOP);
         wait_stopped(server.child as u32);
     }
+    lease.set_timeout(STOP_ANSWER);
     let reply = lease.send(&management::ClientMessage::Stop);
     let cmd_alive = proc_info(cmd_pid as u32).is_some_and(|p| !p.ended);
     let sub_alive = proc_info(sub_pid as u32).is_some_and(|p| !p.ended);
