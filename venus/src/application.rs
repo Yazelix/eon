@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-#[cfg(test)]
-use crate::Accessibility;
 use crate::{
     AccessibilityTarget, AttentionFilter, BarItem, BarLoad, BenchTrace, CellMetrics, CellText,
     ClipboardEffect, Color, ConnectionState, CpuReadings, CpuTimes, CpuUse, DialogKind,
@@ -13,7 +11,7 @@ use crate::{
     WorkspaceEvent, WorkspaceFocus, WorkspaceHeaderControl, WorkspaceHit, WorkspaceModel,
     WorkspaceScene, WorkspaceTransport, active_popup, attention_only_change, bench_trace,
     bench_tracing, focused_terminal, labels_only_change, read_eon_icon, shown_workspace,
-    transport::PeerIdentity, validate_copy_uri, validate_open_uri, wrapped_lines,
+    transport::PeerIdentity, validate_copy_uri, validate_open_uri,
 };
 use crate::{Result, launch::LaunchArguments};
 use crate::{WindowCommand, external_command};
@@ -36,7 +34,7 @@ use std::cell::Cell;
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+    collections::{HashSet, VecDeque},
     ffi::OsString,
     io::{self, Read, Write},
     net::Shutdown,
@@ -376,10 +374,6 @@ struct DrawView {
     dialog: Option<Rc<DialogScene>>,
     candidate: PresentationIdentity,
     shown: Option<LinkFocus>,
-    #[cfg(test)]
-    hover_changed: bool,
-    #[cfg(test)]
-    scene_ns: u64,
 }
 
 /// The bounded notice when GPU recovery leaves Venus on a software adapter (VEN-C4).
@@ -753,8 +747,6 @@ struct RuneWindow {
     headings: RefCell<rune_host::headings::Bound>,
 
     heading_binding: Cell<u64>,
-    #[cfg(test)]
-    accessibility: Option<Accessibility>,
 }
 
 impl RuneWindow {
@@ -1919,9 +1911,6 @@ struct Application {
     zoom: Option<ZoomTarget>,
     workspace: Option<Rc<WorkspaceScene>>,
     workspace_update: u8,
-    /// The open dialog's texts measured in its row typography, with the metrics they were
-    /// measured at.
-    dialog_texts: DialogTexts,
     dialog: Option<Rc<DialogScene>>,
     tab_scroll: f32,
     pane_scroll: f32,
@@ -2084,7 +2073,6 @@ impl Application {
             zoom: None,
             workspace: None,
             workspace_update: 0,
-            dialog_texts: DialogTexts::default(),
             dialog: None,
             tab_scroll: 0.0,
             pane_scroll: 0.0,
@@ -2320,13 +2308,13 @@ impl Application {
 
     /// The open dialog, using the cached Rune layout for hosted dialogs.
     fn dialog_scene(&self) -> Option<Rc<DialogScene>> {
-        // Without a window `dialog_text` is none, so the fallback would return `self.dialog` too.
         if self.rune_dialog_open() {
             return self.dialog.clone();
         }
-        self.dialog
-            .clone()
-            .or_else(|| self.dialog_scene_with(&self.dialog_text()?).map(Rc::new))
+        self.dialog.clone().or_else(|| {
+            let metrics = self.window.as_ref()?.renderer.metrics();
+            self.dialog_scene_with(&CellText(metrics)).map(Rc::new)
+        })
     }
 
     fn prepare_dialog(&mut self) -> Option<Rc<DialogScene>> {
@@ -2334,7 +2322,11 @@ impl Application {
             return self.dialog.clone();
         }
         if self.dialog.is_none() && self.dialog_open() {
-            self.dialog = self.measure_dialog_texts().map(Rc::new);
+            self.dialog = self
+                .window
+                .as_ref()
+                .and_then(|state| self.dialog_scene_with(&CellText(state.renderer.metrics())))
+                .map(Rc::new);
             if let Some(dialog) = &self.dialog
                 && *dialog.kind() == DialogKind::AttentionInbox
             {
@@ -2390,67 +2382,6 @@ impl Application {
                         || before.released_shortcuts != after.released_shortcuts)
             }
         }
-    }
-
-    /// Dialog text as the renderer measured it, estimated where it has not yet.
-    fn dialog_text(&self) -> Option<MeasuredText<'_>> {
-        Some(
-            self.dialog_texts
-                .at(self.window.as_ref()?.renderer.metrics()),
-        )
-    }
-
-    /// Measures what the open dialog lays out that the renderer has not measured yet, so its
-    /// scene sizes rows as they are drawn. Measured widths can move the wrap widths a layout
-    /// asks for, so a few passes settle it; the measurements last while the dialog stays open
-    /// at the same metrics.
-    fn measure_dialog_texts(&mut self) -> Option<DialogScene> {
-        let state = self.window.as_ref()?;
-        if self.attention_inbox.open && !self.window_menu.open {
-            return self.dialog_scene_with(&self.dialog_text()?);
-        }
-        let metrics = state.renderer.metrics();
-        if self.dialog_texts.metrics != Some(metrics) {
-            self.dialog_texts = DialogTexts {
-                metrics: Some(metrics),
-                ..DialogTexts::default()
-            };
-        }
-        for _ in 0..4 {
-            let asked = RefCell::default();
-            let dialog = self.dialog_scene_with(&MeasuredText {
-                asked: Some(&asked),
-                ..self.dialog_texts.at(metrics)
-            });
-            let Asked { widths, lines } = asked.into_inner();
-            self.dialog_texts
-                .widths
-                .retain(|text, _| widths.contains(text));
-            self.dialog_texts.lines.retain(|key, _| lines.contains(key));
-            let state = self.window.as_mut()?;
-            let mut measured = false;
-            for text in widths {
-                if let Entry::Vacant(entry) = self.dialog_texts.widths.entry(text) {
-                    let width = state.renderer.measure_header_text(entry.key()).1;
-                    entry.insert(width);
-                    measured = true;
-                }
-            }
-            for key in lines {
-                if let Entry::Vacant(entry) = self.dialog_texts.lines.entry(key) {
-                    let (text, width) = entry.key();
-                    let count = state
-                        .renderer
-                        .dialog_text_lines(text, f32::from_bits(*width));
-                    entry.insert(count);
-                    measured = true;
-                }
-            }
-            if !measured {
-                return dialog;
-            }
-        }
-        self.dialog_scene_with(&self.dialog_text()?)
     }
 
     fn dialog_scene_with(&self, measure: &dyn DialogText) -> Option<DialogScene> {
@@ -2954,9 +2885,6 @@ impl Application {
         change(self);
         self.dialog = None;
         self.next_dialog_age = None;
-        if !self.dialog_open() {
-            self.dialog_texts = DialogTexts::default();
-        }
         let inbox_changed = inbox != self.attention_inbox.open;
         if inbox_changed {
             self.workspace_update |= LAYOUT_WORKSPACE;
@@ -6200,8 +6128,6 @@ impl Application {
         // The compositor measures held Rune dialogs at draw.
         if self.window.is_some() {
             self.prepare_rune_dialog();
-        } else {
-            self.prepare_dialog();
         }
         let workspace = self.workspace_scene();
         let candidate = self.presentation_candidate();
@@ -6223,15 +6149,7 @@ impl Application {
         {
             self.links.pressed = Some(LinkPress::Retired);
         }
-        #[cfg(test)]
-        let link_generation = self.link_scene(candidate).map(|_| candidate.generation);
-        #[cfg(test)]
-        let status = self.status_for(self.links.unshifted, candidate);
-        #[cfg(test)]
-        let scrollback_label = self.scrollback_label();
         let scrollback_rect = self.scrollback_rect(workspace.as_deref());
-        #[cfg(test)]
-        let projected_focus = self.projected_focus();
         let ime_allowed = self.terminal_ime_allowed();
         if !ime_allowed || self.input_locked() || self.window.is_none() {
             self.paste_target = None;
@@ -6279,21 +6197,6 @@ impl Application {
         window
             .cursor
             .set(Some(self.pointer_icon(self.dialog_open(), scrollback_rect)));
-        #[cfg(test)]
-        if let Some(accessibility) = &window.accessibility {
-            accessibility.update(
-                self.terminal.model.current_scene(),
-                workspace.as_deref(),
-                None,
-                projected_focus,
-                &status,
-                scrollback_label.as_deref(),
-                scrollback_rect,
-                state.renderer.size(),
-                state.renderer.metrics(),
-                link_generation,
-            );
-        }
         self.native_requests.redraw = true;
     }
 
@@ -6921,7 +6824,7 @@ impl Application {
         overlay
     }
 
-    fn draw_view(&mut self, unshifted: bool, #[cfg(test)] scene_started: Option<u64>) -> DrawView {
+    fn draw_view(&mut self, unshifted: bool) -> DrawView {
         let workspace = self.workspace_scene();
         if let Some(workspace) = &workspace {
             // shortcut: only the stock default, use the resolved RGB when terminal themes ship.
@@ -6936,8 +6839,6 @@ impl Application {
                 ));
         }
         let dialog = self.prepare_dialog();
-        #[cfg(test)]
-        let scene_ns = crate::frame_elapsed(scene_started);
         let candidate = self.presentation_candidate();
         // The frame drawn now carries its own hover, so output does not blink the highlight.
         let _hover_changed = self.hover_link(unshifted, workspace.as_deref());
@@ -6950,140 +6851,6 @@ impl Application {
             dialog,
             candidate,
             shown,
-            #[cfg(test)]
-            hover_changed: _hover_changed,
-            #[cfg(test)]
-            scene_ns,
-        }
-    }
-
-    #[cfg(test)]
-    fn render(&mut self) {
-        self.prepare_workspace();
-        bench_trace("render_begin", "");
-        self.sync_images();
-        let kinetic_active = self.advance_terminal_scroll(Instant::now());
-        self.reset_cursor_animation_for_frame();
-        let scroll_offset = self.terminal_scroll_offset();
-        let unshifted = scroll_offset == 0.0;
-        let scene_started = crate::frame_time();
-        let DrawView {
-            workspace,
-            dialog,
-            candidate,
-            shown,
-            hover_changed,
-            scene_ns,
-            ..
-        } = self.draw_view(unshifted, scene_started);
-        let owned_status;
-        let status = if let Some(notice) = self.render_notice.as_deref() {
-            notice
-        } else {
-            owned_status = self.status_for(unshifted, candidate);
-            owned_status.as_str()
-        };
-        let preedit = self.input.preedit();
-        let projected_focus = self.projected_focus();
-        let scrollback_label = self.visible_scrollback_label(workspace.as_deref());
-        let prior_scrollback_target = self.scrollback_rect(workspace.as_deref());
-        let highlighted_link = shown.as_ref().map(|link| (link.row, link.column));
-        let refresh;
-        let mut presented = false;
-        let Some(state) = &mut self.window else {
-            return;
-        };
-        state.renderer.set_hyperlink(highlighted_link);
-        state
-            .renderer
-            .set_scrollback_label(scrollback_label.clone());
-        match state.renderer.render(
-            self.terminal.model.current_scene(),
-            self.terminal.model.scroll_preview(),
-            scroll_offset,
-            workspace.as_deref(),
-            &column_scenes(
-                &self.workspace_model,
-                &self.column_views,
-                workspace.as_deref(),
-            ),
-            dialog.as_deref(),
-            projected_focus.unwrap_or(WorkspaceFocus::Terminal),
-            status,
-            self.blink_visible,
-            preedit,
-            candidate.generation,
-        ) {
-            Ok(outcome @ PresentOutcome::Presented(_)) => {
-                if scene_started.is_some() {
-                    let revision = self
-                        .terminal
-                        .model
-                        .current_scene()
-                        .map(|scene| scene.revision);
-                    let receive_ns = revision.and_then(|revision| {
-                        self.terminal
-                            .transport
-                            .as_ref()?
-                            .frame_received_ns(revision)
-                    });
-                    self.frame_timings.record(
-                        outcome,
-                        revision,
-                        receive_ns,
-                        scene_ns + take_scene_build_ns(&mut self.terminal, &mut self.column_views),
-                        || state.renderer.frame_adapter(),
-                    );
-                }
-                // `dialog` is the scene this call built and drew, so its list is now on screen.
-                if let Some(prompt) = &mut self.close_prompt {
-                    prompt.presented(
-                        dialog.as_deref().map(DialogScene::kind),
-                        Instant::now(),
-                        self.turns,
-                    );
-                }
-                presented = true;
-                refresh = self.render_notice.take().is_some()
-                    || state.renderer.presented_scrollback_rect() != prior_scrollback_target;
-                self.presentation.publish(candidate);
-                if let Some(revision) = candidate.revision {
-                    self.terminal.selection_presented(revision, Instant::now());
-                }
-                self.links.unshifted = unshifted;
-                self.links.shown = shown;
-                if kinetic_active {
-                    state.native.request_redraw();
-                }
-                if let Some(revision) = candidate.revision {
-                    self.flush_deferred_selection(revision);
-                }
-            }
-            Err(error) => {
-                if state.renderer.device_lost() {
-                    self.paste_target = None;
-                    state.native.sync_ime(false, None);
-                    native_ime_message(&mut self.input, &mut self.terminal.model, Ime::Disabled);
-                }
-                self.terminal
-                    .terminal_scroll
-                    .cancel(&mut self.terminal.pending_viewport);
-                refresh = record_render_failure(
-                    &mut self.render_notice,
-                    &mut self.presentation,
-                    error,
-                    |title| state.native.set_title(title),
-                    |message| report(message),
-                )
-                .is_some();
-            }
-        }
-        if refresh || hover_changed {
-            self.refresh_client_view();
-        }
-        if presented {
-            self.trace_presented(candidate);
-            self.inspect_pointer_link(workspace.as_deref());
         }
     }
 
@@ -8320,24 +8087,6 @@ fn refuse_queued(model: &mut WorkspaceModel, error: SendError) -> bool {
     model.mark_unavailable(format!("Cannot queue Eon workspace action: {error}"), true)
 }
 
-#[cfg(test)]
-fn record_render_failure<'a>(
-    render_notice: &'a mut Option<String>,
-    presentation: &mut PresentationState,
-    error: impl std::fmt::Display,
-    set_title: impl FnOnce(&str),
-    report: impl FnOnce(&str),
-) -> Option<&'a str> {
-    presentation.withdraw();
-    if render_notice.is_some() {
-        return None;
-    }
-    let notice = format!("Venus renderer failure: {error}");
-    set_title(&notice);
-    report(&notice);
-    Some(render_notice.insert(notice).as_str())
-}
-
 /// Consume the window's scene work once, before any later selection swaps its models.
 fn take_scene_build_ns(terminal: &mut TerminalView, columns: &mut [TerminalView]) -> u64 {
     std::iter::once(terminal)
@@ -9105,21 +8854,6 @@ fn pointer_sequence_needs_cancel(
 
 type PasteResult = std::result::Result<ClientMessage, String>;
 
-#[cfg(test)]
-fn clipboard_paste_message(input: impl Read) -> PasteResult {
-    let mut text = Vec::new();
-    input
-        .take(session::MAX_PASTE_BYTES as u64 + 1)
-        .read_to_end(&mut text)
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::TimedOut => CLIPBOARD_UNAVAILABLE.into(),
-            _ => error.to_string(),
-        })?;
-    check_clipboard_paste_size(text.len())?;
-    std::str::from_utf8(&text).map_err(|_| CLIPBOARD_INVALID_UTF8.to_string())?;
-    Ok(ClientMessage::Paste(text))
-}
-
 fn check_clipboard_paste_size(size: usize) -> std::result::Result<(), String> {
     if size == 0 {
         return Err(CLIPBOARD_EMPTY.into());
@@ -9340,66 +9074,5 @@ fn send_focus(mailbox: &FocusMailbox, mut output: impl Write) -> io::Result<()> 
     Ok(())
 }
 
-/// Dialog texts the renderer measured at `metrics`: widths, and line counts by text and wrap
-/// width bits.
-#[derive(Debug, Default)]
-struct DialogTexts {
-    metrics: Option<CellMetrics>,
-    widths: HashMap<String, f32>,
-    lines: HashMap<(String, u32), usize>,
-}
-
-impl DialogTexts {
-    /// These measurements for a layout at `metrics`; measurements taken at other metrics give
-    /// way to the cell estimate until they are taken again.
-    fn at(&self, metrics: CellMetrics) -> MeasuredText<'_> {
-        MeasuredText {
-            texts: (self.metrics == Some(metrics)).then_some(self),
-            estimate: CellText(metrics),
-            asked: None,
-        }
-    }
-}
-
-/// The measured dialog texts, estimating any not measured yet and, with `asked`, noting every
-/// width and wrap a layout asks for.
-struct MeasuredText<'a> {
-    texts: Option<&'a DialogTexts>,
-    estimate: CellText,
-    asked: Option<&'a RefCell<Asked>>,
-}
-
-/// The widths and wraps a dialog layout asked for.
-#[derive(Default)]
-struct Asked {
-    widths: HashSet<String>,
-    lines: HashSet<(String, u32)>,
-}
-
-impl MeasuredText<'_> {
-    fn known_width(&self, text: &str) -> f32 {
-        self.texts
-            .and_then(|texts| texts.widths.get(text).copied())
-            .unwrap_or_else(|| self.estimate.width(text))
-    }
-}
-
-impl DialogText for MeasuredText<'_> {
-    fn width(&self, text: &str) -> f32 {
-        if let Some(asked) = self.asked {
-            asked.borrow_mut().widths.insert(text.to_owned());
-        }
-        self.known_width(text)
-    }
-
-    fn lines(&self, text: &str, width: f32) -> usize {
-        let key = (text.to_owned(), width.to_bits());
-        let lines = self.texts.and_then(|texts| texts.lines.get(&key).copied());
-        if let Some(asked) = self.asked {
-            asked.borrow_mut().lines.insert(key);
-        }
-        lines.unwrap_or_else(|| wrapped_lines(text, width, |text| self.known_width(text)))
-    }
-}
 #[cfg(test)]
 mod tests;

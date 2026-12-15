@@ -1757,28 +1757,6 @@ pub(super) fn measure_reading_width(fonts: &mut FontSystem, metrics: CellMetrics
         .fold(0.0, f32::max)
 }
 
-/// Lines `text` takes in dialog row typography wrapped to `width` pixels.
-pub(super) fn dialog_text_lines(
-    fonts: &mut FontSystem,
-    metrics: CellMetrics,
-    cell_font: super::cells::CellFont,
-    text: &str,
-    width: f32,
-) -> usize {
-    super::shape_styled_text(
-        fonts,
-        metrics,
-        cell_font,
-        text,
-        width,
-        f32::MAX,
-        DrawStyleKind::Status(Wrap::WordOrGlyph),
-    )
-    .layout_runs()
-    .count()
-    .max(1)
-}
-
 fn measure_monospace_text(
     fonts: &mut FontSystem,
     metrics: CellMetrics,
@@ -2054,18 +2032,6 @@ impl Renderer {
             self.metrics,
             self.cell_font,
             text,
-        )
-    }
-
-    /// Lines `text` takes in dialog row typography wrapped to `width` pixels, as a dialog row
-    /// draws it.
-    pub fn dialog_text_lines(&mut self, text: &str, width: f32) -> usize {
-        dialog_text_lines(
-            &mut self.fonts.font_system,
-            self.metrics,
-            self.cell_font,
-            text,
-            width,
         )
     }
 
@@ -2530,70 +2496,6 @@ impl Renderer {
                 Backing::Surface(palette::DARK.dialog_background),
                 rectangles,
             );
-        }
-        let headings = viewer
-            .groups
-            .iter()
-            .map(|group| (group, group.heading))
-            .chain(
-                viewer
-                    .continued
-                    .iter()
-                    .map(|(group, heading)| (&viewer.groups[*group], *heading)),
-            );
-        for (group, heading) in headings {
-            if !group.title.is_empty() {
-                self.push_text_clipped(
-                    &group.title,
-                    heading.left,
-                    heading.top,
-                    heading.width,
-                    heading.width,
-                    heading.height,
-                    palette::DARK.secondary_text,
-                    DrawStyleKind::PopupLabel,
-                    viewer.content,
-                );
-            }
-        }
-        let row_style = if matches!(viewer.kind(), crate::DialogKind::Shortcuts { .. }) {
-            DrawStyleKind::DialogShortcut
-        } else {
-            DrawStyleKind::Status(Wrap::WordOrGlyph)
-        };
-        for group in &viewer.groups {
-            for row in &group.rows {
-                if row.focused {
-                    rectangles.push_rounded(
-                        row.rect,
-                        tokens::dialog_row_radius(self.metrics),
-                        palette::DARK.control_hover,
-                    );
-                }
-                self.push_text_clipped(
-                    &row.shortcut,
-                    row.rect.left,
-                    row.rect.top,
-                    row.label_width,
-                    row.label_width,
-                    row.rect.height,
-                    palette::DARK.shortcut_key_text,
-                    row_style,
-                    viewer.content,
-                );
-                let action_left = row.rect.left + row.label_width + viewer.label_gap;
-                self.push_text_clipped(
-                    &row.action,
-                    action_left,
-                    row.rect.top,
-                    (row.rect.right() - action_left).max(1.0),
-                    (row.rect.right() - action_left).max(1.0),
-                    row.rect.height,
-                    palette::DARK.shortcut_action_text,
-                    row_style,
-                    viewer.content,
-                );
-            }
         }
         if viewer.max_scroll > 0.0 {
             let track = SceneRect {
@@ -10170,60 +10072,51 @@ mod tests {
                     && text.color == color(palette::DARK.hint_popup_text)));
             }
             grey_text(painted);
-            let dialog = DialogScene::new(
-                crate::DialogKind::Shortcuts { locked: false },
-                vec![crate::ShortcutGroup::new(
-                    "Chrome group",
-                    (0..200)
-                        .map(|_| crate::ShortcutRow::new("Ctrl+Q", "Chrome action"))
-                        .collect(),
-                )],
+            let mut inbox_snapshot = popup_sidebar_snapshot();
+            let entry_attention = inbox_snapshot.tabs[0].columns[0].panes[0]
+                .attention
+                .clone()
+                .unwrap();
+            inbox_snapshot.attention_queue = (0..40)
+                .map(|index| eon_workspace_protocol::v52::QueueEntry {
+                    workspace: inbox_snapshot.workspace.clone(),
+                    tab: "t1".into(),
+                    target: format!("p{index}"),
+                    attention: entry_attention.clone(),
+                })
+                .collect();
+            let dialog = DialogScene::attention_inbox(
+                &inbox_snapshot,
+                crate::scene::AttentionFilter::All,
+                None,
                 size,
                 metrics,
                 0.0,
-                &crate::CellText(metrics),
+                1,
             );
             assert!(dialog.max_scroll > 0.0);
             renderer.text.clear();
             let mut batch = RectangleBatch::new(1600, 900);
             renderer.build_dialog(&dialog, &mut batch);
-            for (label, expected) in [
-                ("Chrome group", palette::DARK.secondary_text),
-                ("Ctrl+Q", palette::DARK.shortcut_key_text),
-                ("Chrome action", palette::DARK.shortcut_action_text),
-            ] {
-                assert!(
-                    renderer
-                        .text
-                        .iter()
-                        .any(|text| source(text) == label && text.color == color(expected)),
-                    "painted dialog {label}"
-                );
-            }
-            grey_text(&renderer.text);
-            let mut neutral_thumb = false;
-            for vertex in vertex_chunks(&batch.bytes) {
-                let rgb = [2, 3, 4].map(|i| {
-                    (f32::from_ne_bytes(vertex[i * 4..i * 4 + 4].try_into().unwrap()) * 255.0)
-                        .round() as u8
-                });
-                assert_ne!(
-                    rgb,
-                    [
-                        palette::DARK.accent.r,
-                        palette::DARK.accent.g,
-                        palette::DARK.accent.b
-                    ],
-                    "dialog thumb is not focus"
-                );
-                neutral_thumb |= rgb
-                    == [
-                        palette::DARK.dialog_scroll_thumb.r,
-                        palette::DARK.dialog_scroll_thumb.g,
-                        palette::DARK.dialog_scroll_thumb.b,
-                    ];
-            }
-            assert!(neutral_thumb, "painted neutral scroll thumb");
+            let track = SceneRect {
+                left: dialog.content.right() - metrics.scale * 3.0,
+                top: dialog.content.top,
+                width: metrics.scale * 2.0,
+                height: dialog.content.height,
+            };
+            let thumb = scroll_thumb(
+                track,
+                dialog.content.height,
+                dialog.scroll,
+                dialog.max_scroll,
+            );
+            let mut scrollbar = RectangleBatch::new(batch.width, batch.height);
+            scrollbar.clip = Some(dialog.content);
+            let radius = tokens::capsule_radius(track.width);
+            scrollbar.push_rounded(track, radius, palette::DARK.scrollbar_track);
+            scrollbar.push_rounded(thumb, radius, palette::DARK.dialog_scroll_thumb);
+            assert_ne!(palette::DARK.dialog_scroll_thumb, palette::DARK.accent);
+            assert!(batch.bytes.ends_with(&scrollbar.bytes), "painted scrollbar");
         }
 
         let mut fonts = FontSetup::new(&FontSettings::default()).unwrap();
@@ -10256,7 +10149,6 @@ mod tests {
             },
         )
         .unwrap();
-        renderer.headless_present = true;
         let snapshot = Snapshot {
             focus: None,
             released_shortcuts: Default::default(),
@@ -11256,9 +11148,8 @@ mod tests {
 
     #[test]
     fn quota_bar_dot_and_accessibility_hold_reanchor_through_blip_at_1280x800() {
-        use crate::{Accessibility, BarItem, EonBar, HeaderText, WorkspaceModel};
+        use crate::{BarItem, EonBar, HeaderText, WorkspaceModel};
         use CodexQuotaState::{Blocked, Fresh};
-        use accesskit::ActivationHandler;
         use eon_workspace_protocol::v52::{CodexQuota, CodexQuotaState, QuotaWindow, Response};
         let sz = PhysicalSize::new(1280, 800);
         let mut r = chrome_renderer((1280, 800), 1.0);
@@ -11342,10 +11233,8 @@ mod tests {
             assert_eq!(tip.join("\n"), q.tooltip);
             assert_eq!(q.tooltip.contains(want_tip), crit);
             assert!(crit || !q.tooltip.contains("Runs out"));
-            let a11y = Accessibility::new(sz, false);
-            let f = Some(tf);
-            a11y.update(None, Some(&ws), None, f, "", None, None, sz, m, None);
-            let tree = a11y.activation().request_initial_tree().unwrap();
+            let mut a11y = crate::accessibility::Snapshot::rune(false);
+            let tree = a11y.rune_update(Some(&ws), None, None, None, Some(tf), None, sz, m);
             let want_lbl = Some(&*q.accessible_label);
             let (_, n) = tree
                 .nodes

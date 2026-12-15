@@ -852,7 +852,8 @@ fn rune_host_pointer_cursor_follows_links_chrome_and_leave() {
     let snap = busy_window_snapshot(vec![]);
     h.app.workspace_model.apply(Response::Snapshot(snap));
     h.app.set_window_menu(true);
-    let dlg = Rc::new(h.app.measure_dialog_texts().unwrap());
+    let metrics = h.app.window.as_ref().unwrap().renderer.metrics();
+    let dlg = Rc::new(h.app.dialog_scene_with(&CellText(metrics)).unwrap());
     let r = dlg.menu_rows().last().unwrap().rect;
     let receipt = DialogReceipt {
         generation: h.rune_window().unwrap().dialog_generation.get(),
@@ -2268,16 +2269,35 @@ fn paste_requires_current_focus_attachment_and_device() {
 
 #[test]
 fn clipboard_read_outcomes_map_to_bounded_paste_results() {
+    let payload = "first\n界\0second";
     assert_eq!(
-        paste_result(Outcome::Text("x".into())),
-        Ok(ClientMessage::Paste(b"x".to_vec()))
+        paste_result(Outcome::Text(payload.into())),
+        Ok(ClientMessage::Paste(payload.as_bytes().to_vec()))
     );
     for (outcome, error) in [
-        (Outcome::Empty, CLIPBOARD_EMPTY.to_owned()),
-        (Outcome::NonText, CLIPBOARD_EMPTY.to_owned()),
-        (Outcome::TooLarge, clipboard_paste_limit()),
-        (Outcome::InvalidUtf8, CLIPBOARD_INVALID_UTF8.to_owned()),
-        (Outcome::Unavailable, CLIPBOARD_UNAVAILABLE.to_owned()),
+        (
+            Outcome::Empty,
+            "The native clipboard contains no text".to_owned(),
+        ),
+        (
+            Outcome::NonText,
+            "The native clipboard contains no text".to_owned(),
+        ),
+        (
+            Outcome::TooLarge,
+            format!(
+                "Native clipboard text exceeds the {} byte paste limit",
+                session::MAX_PASTE_BYTES
+            ),
+        ),
+        (
+            Outcome::InvalidUtf8,
+            "stream did not contain valid UTF-8".to_owned(),
+        ),
+        (
+            Outcome::Unavailable,
+            "Native clipboard text is unavailable".to_owned(),
+        ),
     ] {
         assert_eq!(paste_result(outcome), Err(error));
     }
@@ -4359,6 +4379,7 @@ struct HeadingRig {
     device: wgpu::Device,
     queue: wgpu::Queue,
     ui: rune::render::Renderer,
+    size: (u32, u32),
     target: rune::render::Offscreen,
     compositor: HostCompositor,
     /// The window's drawn bits after the last frame rendered, before its receipt.
@@ -4371,8 +4392,12 @@ impl HeadingRig {
     }
 
     /// A rig whose renderer captures heading controls for Rune, or paints them itself.
-    fn capturing(mut host: Host, headings: bool) -> Self {
-        let (size, format) = (NATIVE.size, rune::render::OFFSCREEN_FORMAT_LINEAR);
+    fn capturing(host: Host, headings: bool) -> Self {
+        Self::capturing_at(host, headings, NATIVE)
+    }
+
+    fn capturing_at(mut host: Host, headings: bool, geometry: Geometry) -> Self {
+        let (size, format) = (geometry.size, rune::render::OFFSCREEN_FORMAT_LINEAR);
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let mut fonts = FontSetup::with_directories(&FontSettings::default(), None).unwrap();
         let font = fonts.rune_dialog_font().unwrap();
@@ -4381,7 +4406,7 @@ impl HeadingRig {
             queue.clone(),
             format,
             size,
-            NATIVE.scale,
+            geometry.scale,
             fonts,
         )
         .unwrap();
@@ -4392,12 +4417,15 @@ impl HeadingRig {
         host.app.window.as_mut().unwrap().renderer = renderer;
         host.rune_window().unwrap().dialog_font.replace(Some(font));
         host.app.initial_scale_pending = false;
-        host.apply_geometry(NATIVE);
+        host.apply_geometry(geometry);
         let mut rt = rune::Runtime::new(
             host,
             view,
-            (size.0 as f32, size.1 as f32),
-            rune::Env::new(true, 1.0),
+            (
+                size.0 as f32 / geometry.scale as f32,
+                size.1 as f32 / geometry.scale as f32,
+            ),
+            rune::Env::new(true, geometry.scale as f32),
         );
         rt.track_marks = true;
         rt.set_srgb_blend(false);
@@ -4410,6 +4438,7 @@ impl HeadingRig {
             device,
             queue,
             ui,
+            size,
             target,
             compositor,
             rendered: 0,
@@ -4477,7 +4506,7 @@ impl HeadingRig {
             (&self.device, &self.queue),
             &mut self.ui,
             &mut self.rt,
-            (NATIVE.size, &self.target),
+            (self.size, &self.target),
             (0.0, false),
             |frame| {
                 // A later device leaves the identity stale, as device loss does.
@@ -4655,6 +4684,15 @@ fn ax_focus(rt: &rune::Runtime<Host>) -> Option<String> {
         .and_then(|(_, node)| node.author_id().map(str::to_owned))
 }
 
+fn ax_focus_label(rt: &rune::Runtime<Host>) -> Option<String> {
+    let tree = rt.accessibility_tree();
+    let focus = tree.focus;
+    tree.nodes
+        .iter()
+        .find(|(id, _)| *id == focus)
+        .and_then(|(_, node)| node.label().map(str::to_owned))
+}
+
 fn has_tabs(tree: &accesskit::TreeUpdate) -> bool {
     tree.nodes
         .iter()
@@ -4743,7 +4781,38 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
     let frame = rig.bound();
     let close = HeadingTarget::PaneAction("p1".into(), PaneHeaderAction::Close);
     // Rune's focus follows Venus's to a heading only once a frame attests it.
-    let mut waiting = HeadingRig::new(busy_host(|| {}));
+    let mut waiting = HeadingRig::capturing_at(busy_host(|| {}), true, FULL);
+    let mut attention_snap = waiting
+        .rt
+        .state
+        .app
+        .workspace_model
+        .snapshot()
+        .unwrap()
+        .clone();
+    attention_snap.sidebar = eon_workspace_protocol::v52::Sidebar::Open;
+    attention_snap.tabs[0].columns[0].panes[0].attention =
+        Some(eon_workspace_protocol::v52::Attention {
+            state: eon_workspace_protocol::v52::AttentionState::NeedsInput,
+            record: Some(eon_workspace_protocol::v52::AttentionRecord {
+                kind: None,
+                progress: None,
+                app: "claude-code".into(),
+                name: String::new(),
+                title: "Review".into(),
+                message: "Allow edits?".into(),
+                changed_at: 1,
+                stale: false,
+                others: 0,
+            }),
+        });
+    attention_snap.tabs[0].attention_rollup =
+        Some(eon_workspace_protocol::v52::AttentionState::NeedsInput);
+    waiting
+        .rt
+        .state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(attention_snap)));
     waiting.rt.state.app.bar_items.clear();
     waiting.rt.state.window_event(WindowEvent::Focused(true));
     waiting.frame();
@@ -4831,6 +4900,7 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
     };
     for (start, clock_tick) in [
         (WorkspaceFocus::Tabs, false),
+        (WorkspaceFocus::Sidebar, false),
         (heading, false),
         (heading, true),
     ] {
@@ -4839,9 +4909,20 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
             TEST_LOCAL_TIME.with(|time| time.replace(Some(minute(1_800_014_400))));
             waiting.settle();
         }
-        waiting.rt.state.app.set_workspace_focus(start);
+        if start == WorkspaceFocus::Sidebar {
+            waiting.rt.state.app.focus_sidebar_rows();
+        } else {
+            waiting.rt.state.app.set_workspace_focus(start);
+        }
         waiting.frames(4);
         let before = ax_focus(&waiting.rt).unwrap();
+        let before_label = ax_focus_label(&waiting.rt).unwrap();
+        if start == WorkspaceFocus::Sidebar {
+            assert!(
+                before_label.contains("Allow edits?"),
+                "expected focused sidebar row, got {before_label}"
+            );
+        }
         waiting.rt.state.app.set_attention_inbox(true);
         waiting.frames(1);
         let app = &mut waiting.rt.state.app;
@@ -4856,6 +4937,8 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
             waiting.poll();
             assert_ne!(clock(&waiting), before_clock);
             waiting.draw(None, false);
+        } else {
+            waiting.rt.state.app.render_notice = Some("pending jump notice".into());
         }
         waiting.settle();
         let tree = waiting.rt.accessibility_tree();
@@ -4863,6 +4946,12 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
         assert_eq!(tree.focus, tree.tree.unwrap().root);
         assert!(!has_ring(&waiting));
         assert_eq!(painted(&waiting), Some(WorkspaceFocus::Terminal));
+        if !clock_tick {
+            assert!(tree.nodes.iter().any(|(_, n)| {
+                n.role() == Role::Alert && n.label() == Some("pending jump notice")
+            }));
+            waiting.rt.state.app.render_notice = None;
+        }
         let rejected = WorkspaceEvent::Answered {
             ticket,
             accepted: false,
@@ -4873,6 +4962,7 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
         assert_eq!(has_ring(&waiting), start == heading);
         assert_eq!(painted(&waiting), Some(start));
         assert_eq!(ax_focus(&waiting.rt).as_deref(), Some(&*before));
+        assert_eq!(ax_focus_label(&waiting.rt).as_deref(), Some(&*before_label));
     }
     TEST_LOCAL_TIME.with(|time| time.replace(None));
     let tree = rig.rt.accessibility_tree();
@@ -5015,6 +5105,307 @@ fn rune_heading_accessibility_reads_columns_left_to_right() {
         );
         assert!(read.is_sorted(), "{selected} selected reads {columns:?}");
     }
+
+    // Independent pane-heading, unavailable-action, disabled-zoom, and stack-close labels,
+    // ordering, and Focus vs Click routing on the Rune heading path.
+    use crate::{HeadingAction, PaneHeaderAction};
+    use accesskit::{Action, Role};
+
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    let mut snap = heading_snapshot(3, 1, false, false);
+    snap.tabs[0].selected_pane = Some("p2".into());
+    snap.tabs[0].columns[0].panes[0].label = "p1  offline".into();
+    snap.tabs[0].columns[0].panes[0].live = false;
+    snap.tabs[0].columns[1].panes[0].label = "p2  Review · ../repo".into();
+    snap.tabs[0].columns[1].panes[0].live = true;
+    let extra = eon_workspace_protocol::v52::Pane {
+        id: "p4".into(),
+        label: "p4  unavailable".into(),
+        pinned_name: None,
+        tag: None,
+        session: "s4".into(),
+        endpoint: b"/tmp/p4.sock".to_vec(),
+        live: false,
+        attention: None,
+    };
+    snap.tabs[0].columns[2].panes.insert(0, extra);
+    snap.tabs[0].columns[2].panes[1].label = "p3  unavailable".into();
+    snap.tabs[0].columns[2].panes[1].live = false;
+    snap.tabs[0].columns[2].expanded = "p3".into();
+    let (ws, queued) = WorkspaceTransport::capture();
+    rig.rt.state.app.workspace_transport = Some(ws);
+    rig.rt
+        .state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snap)));
+    let _link = activate_a11y(&mut rig.rt);
+    rig.rt.state.window_event(WindowEvent::Focused(true));
+    rig.frames(4);
+    assert!(rig.attested());
+    let tree = rig.rt.accessibility_tree();
+    let nodes: std::collections::HashMap<_, _> =
+        tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let mut order = Vec::new();
+    let mut pending = vec![tree.tree.unwrap().root];
+    while let Some(node) = pending.pop().map(|id| nodes[&id]) {
+        pending.extend(node.children().iter().rev());
+        if let Some(key) = node.author_id() {
+            order.push((key.to_owned(), node));
+        }
+    }
+    let find = |key: &str| {
+        order
+            .iter()
+            .position(|(k, _)| k == key)
+            .map(|pos| (pos, order[pos].1))
+            .unwrap_or_else(|| panic!("missing heading {key}"))
+    };
+    assert_eq!(
+        find(&HeadingTarget::Pane("p1".into()).key()).1.label(),
+        Some("p1  offline")
+    );
+    assert_eq!(
+        find(&HeadingTarget::Pane("p2".into()).key()).1.label(),
+        Some("p2  Review · ../repo")
+    );
+    let close_p3 = HeadingTarget::PaneAction("p3".into(), PaneHeaderAction::Close);
+    let zoom_p4 = HeadingTarget::PaneAction("p4".into(), PaneHeaderAction::Zoom);
+    assert_eq!(
+        find(&close_p3.key()).1.label(),
+        Some("Close pane p3  unavailable")
+    );
+    assert_eq!(
+        find(&zoom_p4.key()).1.label(),
+        Some("Zoom pane p4  unavailable")
+    );
+    assert!(find(&zoom_p4.key()).1.supports_action(Action::Click));
+    assert!(find(&zoom_p4.key()).1.supports_action(Action::Focus));
+
+    // Columns read left-to-right with each Close Stack button grouped at the end of its column,
+    // separating Focus from Click.
+    let mut column_positions = Vec::new();
+    for (index, (panes, expanded)) in [
+        (vec!["p1"], "p1"),
+        (vec!["p2"], "p2"),
+        (vec!["p4", "p3"], "p3"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for pane in panes {
+            column_positions.push(find(&HeadingTarget::Pane(pane.into()).key()).0);
+        }
+        let close = HeadingTarget::Heading(HeadingAction::CloseStack(index));
+        let key = close.key();
+        let (close_pos, close_node) = find(&key);
+        column_positions.push(close_pos);
+        assert_eq!(close_node.role(), Role::Button);
+        assert_eq!(
+            close_node.label(),
+            Some(format!("Close Stack {}", index + 1).as_str())
+        );
+        assert!(close_node.supports_action(Action::Click));
+        assert!(close_node.supports_action(Action::Focus));
+        assert!(rig.rt.accessibility_action(&key, Action::Focus, None));
+        rig.frames(3);
+        assert_eq!(
+            rig.rt.state.app.workspace_focus,
+            WorkspaceFocus::HeadingAction(HeadingAction::CloseStack(index))
+        );
+        assert!(queued.try_recv().is_err(), "Focus does not dispatch close");
+        assert!(rig.rt.accessibility_action(&key, Action::Click, None));
+        rig.frame();
+        assert_eq!(
+            queued.try_recv().unwrap().0,
+            Outgoing::Action(WorkspaceAction::CloseColumn {
+                pane: expanded.into(),
+                consent: None,
+            })
+        );
+    }
+    assert!(
+        column_positions.windows(2).all(|w| w[0] < w[1]),
+        "columns and Close Stack buttons read left to right: {column_positions:?}"
+    );
+
+    // A lone pane's Zoom button is disabled and ignores Click.
+    let lone = heading_snapshot(1, 1, false, false);
+    rig.rt
+        .state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(lone)));
+    rig.frames(4);
+    assert!(rig.attested());
+    let lone_tree = rig.rt.accessibility_tree();
+    let zoom_p1 = HeadingTarget::PaneAction("p1".into(), PaneHeaderAction::Zoom).key();
+    let zoom_node = &lone_tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.author_id() == Some(zoom_p1.as_str()))
+        .unwrap()
+        .1;
+    assert!(zoom_node.is_disabled());
+    assert!(!zoom_node.supports_action(Action::Click));
+}
+
+#[test]
+fn rune_hide_buttons_publish_their_bounds_and_route_actions() {
+    use crate::HeadingAction::{HidePopup, HideSidebar};
+    use accesskit::{Action, Rect, Role};
+    use eon_workspace_protocol::v52::PopupTarget;
+
+    for (action, label, snapshot, request) in [
+        (
+            HideSidebar,
+            "Hide agent sidebar",
+            heading_snapshot(1, 1, false, true),
+            WorkspaceAction::SetSidebar { open: false },
+        ),
+        (
+            HidePopup,
+            "Hide popup Files",
+            heading_snapshot(1, 1, true, false),
+            WorkspaceAction::DismissPopup(PopupTarget {
+                tab: "t1".into(),
+                instance: "u1".into(),
+            }),
+        ),
+    ] {
+        let mut rig = HeadingRig::capturing_at(busy_host(|| {}), true, FULL);
+        let (transport, queued) = WorkspaceTransport::capture();
+        rig.rt.state.app.workspace_transport = Some(transport);
+        rig.rt
+            .state
+            .app
+            .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
+        let _link = activate_a11y(&mut rig.rt);
+        rig.rt.state.window_event(WindowEvent::Focused(true));
+        rig.frames(4);
+        assert!(rig.attested());
+
+        let key = HeadingTarget::Heading(action).key();
+        let tree = rig.rt.accessibility_tree();
+        let (_, button) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some(key.as_str()))
+            .unwrap_or_else(|| panic!("missing {label} in Rune accessibility tree"));
+        assert_eq!(button.role(), Role::Button);
+        assert_eq!(button.label(), Some(label));
+        let workspace = rig.rt.state.app.workspace_scene().unwrap();
+        let [left, top, right, bottom] = workspace
+            .heading_action(action)
+            .unwrap()
+            .covered()
+            .edges()
+            .map(f64::from);
+        assert_eq!(button.bounds(), Some(Rect::new(left, top, right, bottom)));
+
+        assert!(button.supports_action(Action::Focus));
+        assert!(rig.rt.accessibility_action(&key, Action::Focus, None));
+        rig.frames(3);
+        assert_eq!(ax_focus(&rig.rt).as_deref(), Some(key.as_str()));
+        assert!(queued.try_recv().is_err());
+        assert!(button.supports_action(Action::Click));
+        assert!(rig.rt.accessibility_action(&key, Action::Click, None));
+        rig.frame();
+        assert_eq!(queued.try_recv().unwrap().0, Outgoing::Action(request));
+    }
+}
+
+#[test]
+fn rune_alerts_stay_assertive_beside_terminal_and_when_standalone() {
+    use accesskit::{Live, Role};
+
+    // Standalone window with terminal and a notice: terminal stays exposed beside assertive alert.
+    let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
+    host.app.initial_scale_pending = false;
+    host.apply_geometry(NATIVE);
+    let _peer = Transport::capture_next();
+    let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 1.0));
+    let _link = activate_a11y(&mut rt);
+    rt.frame(0.0);
+    let window = rt.state.rune_window().unwrap();
+    let viewport = window.layout.borrow().selected().unwrap().viewport;
+    let metrics = rt.state.app.window.as_ref().unwrap().renderer.metrics();
+    let size = surface_size(rect_screen(viewport), metrics).unwrap();
+    rt.state
+        .app
+        .handle_transport(TransportEvent::Server(ServerMessage::Attached));
+    rt.state
+        .app
+        .handle_transport(TransportEvent::Server(ServerMessage::Frame(Box::new(
+            text_frame("shell", "terminal-content", (size.cols, size.rows)),
+        ))));
+    rt.state.app.render_notice = Some("renderer failure".into());
+    let id = prepare(&mut rt.state);
+    assert!(id.revision.is_some());
+    present_at(&mut rt.state, native_slot(), id);
+    rt.invalidate();
+    rt.frame(0.0);
+    let tree = rt.accessibility_tree();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Terminal && n.label() == Some("shell"))
+    );
+    // VEN-C1 records the native text gap, so check the painted text and its canonical data.
+    assert!(
+        rt.state
+            .app
+            .window
+            .as_ref()
+            .unwrap()
+            .renderer
+            .test_has_drawn_text("terminal-content")
+    );
+    assert_eq!(
+        rt.state
+            .app
+            .terminal
+            .model
+            .current_scene()
+            .unwrap()
+            .accessible_text()
+            .trim(),
+        "terminal-content"
+    );
+    assert!(tree.nodes.iter().any(|(_, n)| {
+        n.role() == Role::Alert
+            && n.label() == Some("renderer failure")
+            && n.live() == Some(Live::Assertive)
+    }));
+
+    // Standalone window after Orbit loss: no workspace and no terminal, assertive alert stays.
+    rt.state.app.render_notice = None;
+    rt.state
+        .app
+        .handle_transport(TransportEvent::Lost("drop".into()));
+    let id = prepare(&mut rt.state);
+    assert!(id.revision.is_none());
+    present_at(&mut rt.state, native_slot(), id);
+    rt.invalidate();
+    rt.frame(0.0);
+    let lost = rt.accessibility_tree();
+    assert!(lost.nodes.iter().all(|(_, n)| n.role() != Role::Terminal));
+    assert!(
+        lost.nodes
+            .iter()
+            .all(|(_, n)| n.label() != Some("Eon session tabs"))
+    );
+    assert!(
+        lost.nodes.iter().any(|(_, n)| {
+            n.role() == Role::Alert
+                && n.label() == Some("Orbit connection lost: drop")
+                && n.live() == Some(Live::Assertive)
+        }),
+        "alerts: {:?}",
+        lost.nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Alert)
+            .map(|(_, n)| (n.label(), n.value(), n.live()))
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -6674,7 +7065,6 @@ fn reattach_hides_cached_terminal_from_rune_draw_and_accessibility() {
         &mut rt,
         |rt| &mut rt.state.app,
         (size.cols, size.rows),
-        false,
         |rt, shown| {
             let id = prepare(&mut rt.state);
             assert_eq!(id.revision.is_some(), shown);

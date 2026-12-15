@@ -1308,12 +1308,7 @@ impl Host {
             workspace,
             candidate,
             shown,
-            ..
-        } = app.draw_view(
-            unshifted,
-            #[cfg(test)]
-            started,
-        );
+        } = app.draw_view(unshifted);
         let scene = app.terminal.model.current_scene();
         let columns = column_scenes(
             &app.workspace_model,

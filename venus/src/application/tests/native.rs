@@ -11,36 +11,10 @@ fn focus_frame(window_focused: bool) -> Vec<u8> {
 
 use super::*;
 use crate::launch;
-#[cfg(target_os = "linux")]
 #[test]
 fn renderer_failure_uses_non_gpu_diagnostics_until_success() {
-    let mut notice = None;
-    let mut presentation = PresentationState::default();
-    let candidate = presentation.candidate(Some(7));
-    presentation.publish(candidate);
-    let mut titles = Vec::new();
-    let mut diagnostics = Vec::new();
-    let mut alerts = 0;
-
-    for error in ["the Venus glyph atlas is full", "a later renderer failure"] {
-        if record_render_failure(
-            &mut notice,
-            &mut presentation,
-            error,
-            |title| titles.push(title.to_owned()),
-            |message| diagnostics.push(format!("venus: {message}")),
-        )
-        .is_some()
-        {
-            alerts += 1;
-        }
-    }
-
     let failure = "Venus renderer failure: the Venus glyph atlas is full";
-    assert!(!presentation.has_presented_geometry());
-    assert_eq!(titles, [failure]);
-    assert_eq!(diagnostics, [format!("venus: {failure}")]);
-    assert_eq!(alerts, 1);
+    let mut notice = Some(failure.to_owned());
     assert_eq!(
         window_title(Some("Orbit title"), notice.as_deref()),
         failure
@@ -537,17 +511,16 @@ fn gpu_loss_withdraws_terminal_text_from_a_live_attachment() {
     assert!(app.begin_paste());
     let state = app.window.as_ref().unwrap();
     state.renderer.lose_device_for_test();
-    app.render();
+    app.refresh_client_view();
     assert!(app.reading_paste && app.paste_target.is_none());
     let notice = app.terminal.model.notice().map(str::to_owned);
     assert!(!app.begin_paste());
     assert_eq!(app.terminal.model.notice(), notice.as_deref());
-    let composition_cleared = app.input.preedit().is_empty();
     app.route_window_event(WindowEvent::Focused(false));
     app.route_window_event(WindowEvent::Focused(true));
     app.handle_transport(frame(3));
     app.route_window_event(resize(962));
-    app.render();
+    app.refresh_client_view();
     assert!(app.terminal.model.is_attached());
     app.send(key(session::KeyAction::Release, None));
     app.route_window_event(ime("落"));
@@ -557,12 +530,7 @@ fn gpu_loss_withdraws_terminal_text_from_a_live_attachment() {
         [],
         "terminal text leaked after loss"
     );
-    assert!(composition_cleared && app.input.preedit().is_empty());
     assert_eq!(app.window.as_ref().unwrap().native.ime_area.get(), None);
-    assert_eq!(
-        app.render_notice.as_deref(),
-        Some("Venus renderer failure: the Venus GPU device was lost")
-    );
     app.route_window_event(WindowEvent::CloseRequested);
     assert!(app.native_requests.exit);
 }

@@ -411,31 +411,8 @@ fn a_paste_retires_when_terminal_eligibility_is_interrupted() {
     assert!(super::terminal_input_through_marker(&mut app, &stream).is_empty());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn native_clipboard_text_becomes_one_bounded_semantic_paste() {
-    let text = "first\n界\0second";
-    assert_eq!(
-        clipboard_paste_message(text.as_bytes()),
-        Ok(ClientMessage::Paste(text.as_bytes().to_vec()))
-    );
-    assert_eq!(
-        clipboard_paste_message(&b""[..]).unwrap_err(),
-        "The native clipboard contains no text"
-    );
-    let mut oversized = io::Cursor::new(vec![b'x'; session::MAX_PASTE_BYTES + 2]);
-    assert_eq!(
-        clipboard_paste_message(&mut oversized).unwrap_err(),
-        format!(
-            "Native clipboard text exceeds the {} byte paste limit",
-            session::MAX_PASTE_BYTES
-        )
-    );
-    assert_eq!(oversized.position(), session::MAX_PASTE_BYTES as u64 + 1);
-    assert_eq!(
-        clipboard_paste_message(&[0xff][..]).unwrap_err(),
-        "stream did not contain valid UTF-8"
-    );
     assert_eq!(
         clipboard_paste_notice("display unavailable"),
         "Venus could not paste from the native clipboard: display unavailable"

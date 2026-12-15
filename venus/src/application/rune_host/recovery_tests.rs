@@ -65,6 +65,7 @@ fn check_word(
     host.identity = Some(targets[0]);
     host.app.presentation = PresentationState::default();
     host.app.input = InputState::default();
+    host.app.render_notice = None;
     host.app.terminal.model = SessionModel::new();
     host.rune_window()
         .unwrap()
@@ -95,11 +96,20 @@ fn check_word(
             }),
             (OldDraw, _) => Some(old),
             (Loss, false) => {
+                host.window_event(WindowEvent::Focused(true));
+                host.window_event(WindowEvent::Ime(Ime::Preedit("x".into(), None)));
+                assert_eq!(host.app.input.preedit(), "x");
                 host.withdraw_device();
+                assert_eq!(host.app.status(), "Recovering GPU renderer");
+                assert!(
+                    host.app.input.preedit().is_empty(),
+                    "GPU loss clears active IME composition"
+                );
                 admitted = false;
                 None
             }
             (ReplacementDraw, false) if !admitted => {
+                assert_eq!(host.app.status(), "Recovering GPU renderer");
                 host.identity = Some(targets[1]);
                 restore(host);
                 chrome = true;
@@ -134,6 +144,9 @@ fn check_word(
             host.frames.report(FrameOutcome::Drawn, None);
         }
         let live = host.begin();
+        if matches!(event, ReplacementDraw) && draw.is_some() {
+            assert!(host.app.render_notice.is_none());
+        }
         if live && images && chrome && matches!(event, ReplacementDraw | OldDraw) {
             let window = host.rune_window().unwrap();
             assert_eq!(window.drawn.get() & (1 << SELECTED), 0);

@@ -1414,26 +1414,6 @@ fn quit_key_lists_hints_and_yields_to_a_popup() {
 }
 
 #[test]
-fn dialog_texts_measured_at_other_metrics_give_way_to_the_estimate() {
-    let measured = CellMetrics::for_scale(1.0);
-    let texts = DialogTexts {
-        metrics: Some(measured),
-        widths: HashMap::from([("Alt+H".to_owned(), 99.0)]),
-        lines: HashMap::from([(("Focus".to_owned(), 50.0f32.to_bits()), 7)]),
-    };
-    let current = texts.at(measured);
-    assert_eq!(current.width("Alt+H"), 99.0);
-    assert_eq!(current.lines("Focus", 50.0), 7);
-    let scaled = CellMetrics::for_scale(2.0);
-    let stale = texts.at(scaled);
-    assert_eq!(stale.width("Alt+H"), CellText(scaled).width("Alt+H"));
-    assert_eq!(
-        stale.lines("Focus", 50.0),
-        CellText(scaled).lines("Focus", 50.0)
-    );
-}
-
-#[test]
 fn literal_shortcut_defaults_preserve_both_platforms() {
     use std::fmt::Write;
 
@@ -1588,7 +1568,7 @@ fn paste_while_scrolled_sends_one_unchanged_paste_per_gesture() {
                 app.handle_keyboard_shortcut(&event, false, |app| {
                     assert!(app.begin_paste(), "{gesture}");
                     reads += 1;
-                    app.finish_paste(clipboard_paste_message(bytes));
+                    app.finish_paste(Ok(ClientMessage::Paste(bytes.to_vec())));
                 })
             });
         assert_eq!(

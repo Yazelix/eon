@@ -18,18 +18,15 @@ use std::{
 use winit::dpi::PhysicalSize;
 #[cfg(test)]
 use {
-    accesskit::{ActivationHandler, Live},
+    accesskit::Live,
     accesskit_consumer::{NodeRef, TreeChangeHandler},
-    std::sync::{Arc, Mutex, MutexGuard},
 };
 
 use rune::El;
 
 const WINDOW: NodeId = NodeId(0);
 const CONTENT: NodeId = NodeId(1);
-const STATUS: NodeId = NodeId(2);
 const TAB_LIST: NodeId = NodeId(3);
-const PANE_PANEL: NodeId = NodeId(4);
 const DIALOG: NodeId = NodeId(5);
 const NEW_TAB: NodeId = NodeId(6);
 const SHORTCUTS: NodeId = NodeId(7);
@@ -51,11 +48,6 @@ const GPU: NodeId = NodeId(71);
 const INPUT_LOCK: NodeId = NodeId(72);
 const HINT_PIECES: NodeId = NodeId(22);
 const WINDOW_MENU: NodeId = NodeId(64);
-const POPUP_HIDE: NodeId = NodeId(65);
-const SIDEBAR_HIDE: NodeId = NodeId(66);
-/// One Close button per Stack tab, by its column's position: 67 to 70 for EONW's four columns.
-/// Hint groups count up from 23 and stay below the window menu's 64.
-const STACK_CLOSE_START: u64 = 67;
 /// One label per shortcut hints keycap; at most one group per set of modifiers.
 const HINT_GROUP_START: u64 = 23;
 // Scene rows are u16, so this range cannot collide with fixed or text-run nodes.
@@ -82,7 +74,6 @@ struct AccessibleLink {
 pub(crate) struct Snapshot {
     title: String,
     content: AccessibleText,
-    status: String,
     scrollback_label: Option<String>,
     scrollback_rect: Option<SceneRect>,
     size: PhysicalSize<u32>,
@@ -92,8 +83,6 @@ pub(crate) struct Snapshot {
     dialog: Option<DialogScene>,
     workspace_focus: Option<WorkspaceFocus>,
     tab_ids: HashMap<String, NodeId>,
-    pane_ids: HashMap<String, NodeId>,
-    pane_action_ids: [HashMap<String, NodeId>; 2],
     /// Agent sidebar headings by tab id and rows by target; EONW identities never collide.
     sidebar_ids: HashMap<String, NodeId>,
     inbox_ids: HashMap<(String, String), NodeId>,
@@ -104,40 +93,10 @@ pub(crate) struct Snapshot {
     next_link_id: u64,
     /// Whether bare loopback hosts and ports are links (VEN-C5).
     detect_local_hosts: bool,
-    rune: bool,
     rune_terminal: Option<(SceneRect, SceneRect)>,
 }
 
 impl Snapshot {
-    fn new(size: PhysicalSize<u32>) -> Self {
-        Self {
-            title: "Venus".into(),
-            content: AccessibleText::default(),
-            status: "Connecting to Orbit".into(),
-            scrollback_label: None,
-            scrollback_rect: None,
-            size,
-            metrics: CellMetrics::for_scale(1.0),
-            columns: None,
-            workspace: None,
-            dialog: None,
-            workspace_focus: Some(WorkspaceFocus::Terminal),
-            tab_ids: HashMap::new(),
-            pane_ids: HashMap::new(),
-            pane_action_ids: Default::default(),
-            sidebar_ids: HashMap::new(),
-            inbox_ids: HashMap::new(),
-            menu_ids: HashMap::new(),
-            next_workspace_id: WORKSPACE_NODE_START,
-            links: Vec::new(),
-            link_epoch: None,
-            next_link_id: LINK_NODE_START,
-            detect_local_hosts: true,
-            rune: false,
-            rune_terminal: None,
-        }
-    }
-
     fn set_dialog(&mut self, dialog: Option<&DialogScene>) {
         let rows = dialog.into_iter().flat_map(|view| &view.attention_rows);
         sync_ids(
@@ -171,29 +130,6 @@ impl Snapshot {
         sync_ids(&mut self.sidebar_ids, next, sidebar);
         let tabs = workspace.into_iter().flat_map(|scene| &scene.tabs);
         sync_ids(&mut self.tab_ids, next, tabs.map(|tab| tab.id.clone()));
-        if !self.rune {
-            let panes = || {
-                workspace
-                    .into_iter()
-                    .flat_map(WorkspaceScene::column_panes)
-                    .flat_map(|(panes, _)| panes)
-            };
-            sync_ids(
-                &mut self.pane_ids,
-                next,
-                panes().map(|pane| pane.id.clone()),
-            );
-            for action in PaneHeaderAction::ALL {
-                let actions = panes().filter(|pane| {
-                    workspace.is_some_and(|scene| scene.pane_action(&pane.id, action).is_some())
-                });
-                sync_ids(
-                    &mut self.pane_action_ids[action.index()],
-                    next,
-                    actions.map(|pane| pane.id.clone()),
-                );
-            }
-        }
         self.workspace = workspace.cloned();
     }
 
@@ -207,53 +143,46 @@ impl Snapshot {
         let Some(scene) = scene.filter(|_| epoch.is_some()) else {
             return;
         };
-        let (terminal, visible) = if let Some((viewport, clip)) = self.rune_terminal {
-            (viewport, Some(clip))
-        } else {
-            self.workspace.as_ref().map_or_else(
-                || (window_rect(self.size), Some(window_rect(self.size))),
-                |workspace| (workspace.terminal, workspace.visible_terminal()),
-            )
+        let Some((terminal, visible)) = self.rune_terminal else {
+            return;
         };
         // Both lists run in row order; a link over the same cells with the same URI keeps its
         // nodes across output revisions, and every other link retires (VEN-C5).
         let mut kept = kept.into_iter().peekable();
-        self.links = visible.map_or_else(Vec::new, |visible| {
-            scene
-                .hyperlinks(self.detect_local_hosts)
-                .filter_map(|link| {
-                    let bounds = link.rect(terminal, self.metrics).intersection(visible)?;
-                    let start = (link.row, link.column);
-                    while kept
-                        .next_if(|old| (old.link.row, old.link.column) < start)
-                        .is_some()
-                    {}
-                    let (open, copy) = match kept.next_if(|old| old.link == link) {
-                        Some(old) => (old.open, old.copy),
-                        None => {
-                            let open = NodeId(self.next_link_id);
-                            self.next_link_id = self
-                                .next_link_id
-                                .checked_add(2)
-                                .expect("AccessKit link node IDs exhausted");
-                            (open, NodeId(open.0 + 1))
-                        }
-                    };
-                    let link = Hyperlink {
-                        row: link.row,
-                        column: link.column,
-                        columns: link.columns,
-                        uri: link.uri.into_owned().into(),
-                    };
-                    Some(AccessibleLink {
-                        open,
-                        copy,
-                        link,
-                        bounds,
-                    })
+        self.links = scene
+            .hyperlinks(self.detect_local_hosts)
+            .filter_map(|link| {
+                let bounds = link.rect(terminal, self.metrics).intersection(visible)?;
+                let start = (link.row, link.column);
+                while kept
+                    .next_if(|old| (old.link.row, old.link.column) < start)
+                    .is_some()
+                {}
+                let (open, copy) = match kept.next_if(|old| old.link == link) {
+                    Some(old) => (old.open, old.copy),
+                    None => {
+                        let open = NodeId(self.next_link_id);
+                        self.next_link_id = self
+                            .next_link_id
+                            .checked_add(2)
+                            .expect("AccessKit link node IDs exhausted");
+                        (open, NodeId(open.0 + 1))
+                    }
+                };
+                let link = Hyperlink {
+                    row: link.row,
+                    column: link.column,
+                    columns: link.columns,
+                    uri: link.uri.into_owned().into(),
+                };
+                Some(AccessibleLink {
+                    open,
+                    copy,
+                    link,
+                    bounds,
                 })
-                .collect()
-        });
+            })
+            .collect();
     }
 
     fn tree(&self) -> TreeUpdate {
@@ -374,8 +303,6 @@ impl Snapshot {
                 focus,
             };
         }
-        // Rune omits CONTENT without a terminal, so its status stays a separate alert.
-        let status_alert = (terminal || self.rune) && !self.status.is_empty();
         let bar = self
             .workspace
             .as_ref()
@@ -396,8 +323,8 @@ impl Snapshot {
             if workspace.sidebar().is_some() {
                 children.push(SIDEBAR);
             }
-            if !self.rune || terminal {
-                children.push(if self.rune { CONTENT } else { PANE_PANEL });
+            if terminal {
+                children.push(CONTENT);
             }
             // The clock sits at the hints' left end.
             if workspace.clock.is_some() {
@@ -414,37 +341,25 @@ impl Snapshot {
             if workspace.version.is_some() {
                 children.push(VERSION);
             }
-            if status_alert {
-                children.push(STATUS);
-            }
             children
         } else {
-            let content = (!self.rune || terminal).then_some(CONTENT);
-            content
-                .into_iter()
-                .chain(status_alert.then_some(STATUS))
-                .collect()
+            terminal.then_some(CONTENT).into_iter().collect()
         };
         if scrollback.is_some() {
             root_children.push(SCROLLBACK);
         }
         root.set_children(root_children);
 
-        let mut content = Node::new(if terminal {
-            Role::Terminal
-        } else if self.status.is_empty() {
-            Role::GenericContainer
-        } else {
-            Role::Alert
-        });
-        content.set_label(if terminal {
-            self.title.as_str()
-        } else if self.status.is_empty() {
-            "Tab content"
-        } else {
-            "Venus status"
-        });
+        let terminal_layout = self
+            .workspace
+            .as_ref()
+            .map_or_else(|| window_rect(self.size), |workspace| workspace.terminal);
+        let visible_terminal = self.rune_terminal.map(|(_, clip)| clip);
+
+        let mut nodes = vec![(WINDOW, root)];
         if terminal {
+            let mut content = Node::new(Role::Terminal);
+            content.set_label(self.title.as_str());
             content.set_read_only();
             if let Some(label) = &self.scrollback_label {
                 content.set_description(format!(
@@ -460,29 +375,10 @@ impl Snapshot {
             if let Some(selection) = self.content.selection {
                 content.set_text_selection(text_selection(selection));
             }
-        } else {
-            content.set_value(self.status.as_str());
-        }
-        let terminal_layout = self
-            .workspace
-            .as_ref()
-            .map_or_else(|| window_rect(self.size), |workspace| workspace.terminal);
-        let visible_terminal = if self.rune {
-            self.rune_terminal.map(|(_, clip)| clip)
-        } else {
-            self.workspace
-                .as_ref()
-                .map_or(Some(terminal_layout), WorkspaceScene::visible_terminal)
-        };
-        if terminal {
             content.set_clips_children();
-        }
-        if let Some(bounds) = visible_terminal {
-            content.set_bounds(rect(bounds));
-        }
-
-        let mut nodes = vec![(WINDOW, root)];
-        if !self.rune || terminal {
+            if let Some(bounds) = visible_terminal {
+                content.set_bounds(rect(bounds));
+            }
             nodes.push((CONTENT, content));
         }
         nodes.extend(bar);
@@ -590,14 +486,8 @@ impl Snapshot {
                 sidebar.set_scroll_y(f64::from(workspace.sidebar_scroll()));
                 sidebar.set_scroll_y_min(0.0);
                 sidebar.set_scroll_y_max(f64::from(workspace.sidebar_max_scroll()));
-                // The Hide button, then each tab's heading and its rows, in visual order.
+                // Each tab's heading and its rows, in visual order.
                 let mut children = Vec::new();
-                if !self.rune
-                    && let Some(node) = heading_button(workspace, HeadingAction::HideSidebar)
-                {
-                    children.push(SIDEBAR_HIDE);
-                    nodes.push((SIDEBAR_HIDE, node));
-                }
                 if workspace.sidebar_empty() {
                     children.push(SIDEBAR_EMPTY_STATE);
                     let mut empty = bounded(Role::Label, bounds);
@@ -625,9 +515,6 @@ impl Snapshot {
                         let mut node = Node::new(Role::Button);
                         node.set_label(row.accessible_label.as_str());
                         let visible = row.rect.intersection(workspace.sidebar_list);
-                        if !self.rune && visible.is_none() {
-                            node.set_bounds(rect(SceneRect::default()));
-                        }
                         self.row_actions(&mut node, visible, workspace.sidebar_list);
                         children.push(id);
                         nodes.push((id, node));
@@ -637,94 +524,6 @@ impl Snapshot {
                     sidebar.set_children(children);
                 }
                 nodes.push((SIDEBAR, sidebar));
-            }
-
-            if !self.rune {
-                let mut panel = bounded(Role::TabPanel, workspace.pane_viewport);
-                let zoomed = workspace
-                    .zoomed_pane()
-                    .map(|pane| format!("Zoomed pane {}", pane.label()));
-                panel.set_label(
-                    workspace
-                        .popup_label()
-                        .or(zoomed.as_deref())
-                        .unwrap_or("Active tab panes"),
-                );
-                panel.set_orientation(Orientation::Vertical);
-                panel.set_clips_children();
-                let mut children = Vec::with_capacity(
-                    workspace
-                        .column_panes()
-                        .map(|(panes, _)| panes.len())
-                        .sum::<usize>()
-                        + 2,
-                );
-                if let Some(node) = heading_button(workspace, HeadingAction::HidePopup) {
-                    children.push(POPUP_HIDE);
-                    nodes.push((POPUP_HIDE, node));
-                }
-                if workspace.panes.is_empty()
-                    && (terminal || visible_terminal.is_some() || !self.status.is_empty())
-                {
-                    children.push(CONTENT);
-                }
-                // Columns come left to right here, so a position is the column's index whenever a
-                // Stack's button shows: it shows only while every column is laid out.
-                for (index, (panes, selected_column)) in workspace.column_panes().enumerate() {
-                    let close = HeadingAction::CloseStack(index);
-                    if let Some(node) = heading_button(workspace, close) {
-                        children.push(heading_node_id(close));
-                        nodes.push((heading_node_id(close), node));
-                    }
-                    for pane in panes {
-                        children.push(self.pane_ids[pane.id.as_str()]);
-                        for action in PaneHeaderAction::ALL {
-                            if let Some(id) = self.pane_action_ids[action.index()].get(&pane.id) {
-                                children.push(*id);
-                            }
-                        }
-                        if pane.selected && selected_column {
-                            children.push(CONTENT);
-                        }
-                    }
-                }
-                if !children.contains(&CONTENT) {
-                    // AccessKit needs a parent for CONTENT even during popup attachment.
-                    nodes.retain(|(id, _)| *id != CONTENT);
-                }
-                panel.set_children(children);
-                for (pane, selected_column) in workspace
-                    .column_panes()
-                    .flat_map(|(panes, selected)| panes.iter().map(move |pane| (pane, selected)))
-                {
-                    let mut node = Node::new(Role::Button);
-                    node.set_label(pane.label());
-                    node.set_selected(pane.selected && selected_column);
-                    node.set_expanded(pane.selected);
-                    if let Some(bounds) = pane.rect.intersection(workspace.header_viewport) {
-                        node.set_bounds(rect(bounds));
-                    }
-                    node.add_action(Action::Click);
-                    node.add_action(Action::Focus);
-                    nodes.push((self.pane_ids[pane.id.as_str()], node));
-                    for action in PaneHeaderAction::ALL {
-                        if let Some((bounds, enabled)) = workspace.pane_action(&pane.id, action) {
-                            let mut button = Node::new(Role::Button);
-                            button.set_label(
-                                action.label(pane.label(), workspace.zoomed_pane().is_some()),
-                            );
-                            button.set_bounds(rect(bounds));
-                            if enabled {
-                                button.add_action(Action::Click);
-                                button.add_action(Action::Focus);
-                            } else {
-                                button.set_disabled();
-                            }
-                            nodes.push((self.pane_action_ids[action.index()][&pane.id], button));
-                        }
-                    }
-                }
-                nodes.push((PANE_PANEL, panel));
             }
         }
         if let Some(columns) = self.columns {
@@ -756,50 +555,35 @@ impl Snapshot {
             copy.add_action(Action::Click);
             nodes.push((link.copy, copy));
         }
-        if status_alert {
-            let mut status = Node::new(Role::Alert);
-            status.set_label(self.status.as_str());
-            status.set_live(accesskit::Live::Assertive);
-            nodes.push((STATUS, status));
-        }
 
-        let focus = if let Some((focus, workspace)) =
-            self.workspace_focus.zip(self.workspace.as_ref())
-        {
-            let selected_tab = workspace
-                .tabs
-                .iter()
-                .find(|tab| tab.selected)
-                .and_then(|tab| self.tab_ids.get(&tab.id).copied())
-                .unwrap_or(CONTENT);
-            let content = visible_terminal.map_or(selected_tab, |_| CONTENT);
-            let heading_fallback = if self.rune { WINDOW } else { content };
-            let selected_pane = || workspace.panes.iter().find(|pane| pane.selected);
-            match focus {
-                WorkspaceFocus::Terminal => content,
-                WorkspaceFocus::PaneAction(action) => selected_pane()
-                    .and_then(|pane| self.pane_action_ids[action.index()].get(&pane.id).copied())
-                    .unwrap_or(heading_fallback),
-                WorkspaceFocus::Panes => selected_pane()
-                    .and_then(|pane| self.pane_ids.get(&pane.id).copied())
-                    .unwrap_or(heading_fallback),
-                WorkspaceFocus::Tabs => selected_tab,
-                WorkspaceFocus::Header(control) => control_node_id(control),
-                WorkspaceFocus::HeadingAction(action) => workspace
-                    .heading_action(action)
-                    .map_or(heading_fallback, |_| heading_node_id(action)),
-                WorkspaceFocus::Sidebar => workspace
-                    .sidebar_rows()
+        let focus =
+            if let Some((focus, workspace)) = self.workspace_focus.zip(self.workspace.as_ref()) {
+                let selected_tab = workspace
+                    .tabs
                     .iter()
-                    .find(|row| row.focused)
-                    .and_then(|row| self.sidebar_ids.get(&row.target).copied())
-                    .unwrap_or(content),
-            }
-        } else {
-            self.workspace_focus.map_or(WINDOW, |_| CONTENT)
-        };
+                    .find(|tab| tab.selected)
+                    .and_then(|tab| self.tab_ids.get(&tab.id).copied())
+                    .unwrap_or(CONTENT);
+                let content = visible_terminal.map_or(selected_tab, |_| CONTENT);
+                match focus {
+                    WorkspaceFocus::Terminal => content,
+                    WorkspaceFocus::PaneAction(_)
+                    | WorkspaceFocus::Panes
+                    | WorkspaceFocus::HeadingAction(_) => WINDOW,
+                    WorkspaceFocus::Tabs => selected_tab,
+                    WorkspaceFocus::Header(control) => control_node_id(control),
+                    WorkspaceFocus::Sidebar => workspace
+                        .sidebar_rows()
+                        .iter()
+                        .find(|row| row.focused)
+                        .and_then(|row| self.sidebar_ids.get(&row.target).copied())
+                        .unwrap_or(content),
+                }
+            } else {
+                self.workspace_focus.map_or(WINDOW, |_| CONTENT)
+            };
         TreeUpdate {
-            focus: if self.rune && nodes.iter().all(|(id, _)| *id != focus) {
+            focus: if nodes.iter().all(|(id, _)| *id != focus) {
                 WINDOW
             } else {
                 focus
@@ -855,9 +639,26 @@ impl Snapshot {
 
     pub(crate) fn rune(detect_local_hosts: bool) -> Self {
         Self {
-            rune: true,
+            title: "Venus".into(),
+            content: AccessibleText::default(),
+            scrollback_label: None,
+            scrollback_rect: None,
+            size: PhysicalSize::new(0, 0),
+            metrics: CellMetrics::for_scale(1.0),
+            columns: None,
+            workspace: None,
+            dialog: None,
+            workspace_focus: Some(WorkspaceFocus::Terminal),
+            tab_ids: HashMap::new(),
+            sidebar_ids: HashMap::new(),
+            inbox_ids: HashMap::new(),
+            menu_ids: HashMap::new(),
+            next_workspace_id: WORKSPACE_NODE_START,
+            links: Vec::new(),
+            link_epoch: None,
+            next_link_id: LINK_NODE_START,
             detect_local_hosts,
-            ..Self::new(PhysicalSize::new(0, 0))
+            rune_terminal: None,
         }
     }
 
@@ -876,8 +677,6 @@ impl Snapshot {
         self.size = size;
         self.metrics = metrics;
         self.workspace_focus = focus;
-        // Rune publishes its status as a separate alert.
-        self.status.clear();
         self.scrollback_label = scrollback.map(|(label, _)| label.into());
         self.scrollback_rect = scrollback.and_then(|(_, pill)| pill);
         self.set_workspace(workspace.filter(|_| dialog.is_none()));
@@ -916,11 +715,7 @@ impl Snapshot {
     }
 
     fn control_bounds(&self, node: &mut Node, bounds: SceneRect, clip: SceneRect) {
-        if let Some(visible) = if self.rune {
-            bounds.intersection(clip)
-        } else {
-            Some(bounds)
-        } {
+        if let Some(visible) = bounds.intersection(clip) {
             self.row_actions(node, Some(visible), bounds);
         }
     }
@@ -932,13 +727,11 @@ impl Snapshot {
     fn row_actions(&self, node: &mut Node, visible: Option<SceneRect>, viewport: SceneRect) {
         if let Some(bounds) = visible {
             node.set_bounds(rect(bounds));
-        }
-        if !self.rune || visible.is_some() {
             node.add_action(Action::Click);
         }
-        if !self.rune || viewport.width > 0.0 && viewport.height > 0.0 {
+        if viewport.width > 0.0 && viewport.height > 0.0 {
             node.add_action(Action::Focus);
-            if self.rune && visible.is_none() {
+            if visible.is_none() {
                 // AT-SPI needs raw bounds for Component/GrabFocus.
                 let [x, y] = [viewport.left, viewport.top].map(f64::from);
                 node.set_bounds(Rect::new(x, y, x, y));
@@ -1022,123 +815,14 @@ impl Snapshot {
         if let Some((id, _)) = self.tab_ids.iter().find(|(_, node)| **node == target) {
             return Some(AccessibilityTarget::Tab(id.clone()));
         }
-        if let Some(row) = self
-            .sidebar_ids
+        self.sidebar_ids
             .iter()
             .find(|(_, node)| **node == target)
             .and_then(|(id, _)| workspace.sidebar_row(id))
-        {
-            return Some(AccessibilityTarget::SidebarRow {
+            .map(|row| AccessibilityTarget::SidebarRow {
                 target: row.target.clone(),
                 activate: action == Action::Click,
-            });
-        }
-        for heading in workspace.heading_actions() {
-            if target == heading_node_id(heading) {
-                return workspace.heading_action(heading).map(|_| {
-                    AccessibilityTarget::HeadingAction {
-                        action: heading,
-                        activate: action == Action::Click,
-                    }
-                });
-            }
-        }
-        for header_action in PaneHeaderAction::ALL {
-            if let Some((pane, _)) = self.pane_action_ids[header_action.index()]
-                .iter()
-                .find(|(_, node)| **node == target)
-            {
-                return workspace
-                    .pane_action(pane, header_action)
-                    .filter(|(_, enabled)| *enabled)
-                    .map(|_| AccessibilityTarget::PaneAction {
-                        pane: pane.clone(),
-                        action: header_action,
-                        activate: action == Action::Click,
-                    });
-            }
-        }
-        self.pane_ids
-            .iter()
-            .find(|(_, node)| **node == target)
-            .map(|(id, _)| AccessibilityTarget::Pane(id.clone()))
-    }
-}
-
-/// Direct activation callback that always returns the latest derived scene input.
-#[cfg(test)]
-pub struct Activation {
-    snapshot: Arc<Mutex<Snapshot>>,
-}
-
-#[cfg(test)]
-impl ActivationHandler for Activation {
-    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
-        Some(lock(&self.snapshot).tree())
-    }
-}
-
-/// Latest accessibility input derived from the accepted scene, shared only for activation.
-#[cfg(test)]
-pub struct Accessibility {
-    snapshot: Arc<Mutex<Snapshot>>,
-}
-
-#[cfg(test)]
-impl Accessibility {
-    #[must_use]
-    pub fn new(size: PhysicalSize<u32>, detect_local_hosts: bool) -> Self {
-        Self {
-            snapshot: Arc::new(Mutex::new(Snapshot {
-                detect_local_hosts,
-                ..Snapshot::new(size)
-            })),
-        }
-    }
-
-    /// The dialog the tree last described.
-    #[must_use]
-    pub fn activation(&self) -> Activation {
-        Activation {
-            snapshot: Arc::clone(&self.snapshot),
-        }
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "publish one complete snapshot")]
-    /// Update the snapshot for synchronous activation and publish to an active adapter.
-    pub fn update(
-        &self,
-        scene: Option<&Scene>,
-        workspace: Option<&WorkspaceScene>,
-        dialog: Option<&DialogScene>,
-        workspace_focus: Option<WorkspaceFocus>,
-        status: &str,
-        scrollback_label: Option<&str>,
-        scrollback_rect: Option<SceneRect>,
-        size: PhysicalSize<u32>,
-        metrics: CellMetrics,
-        link_generation: Option<u64>,
-    ) {
-        {
-            let mut snapshot = lock(&self.snapshot);
-            snapshot.size = size;
-            snapshot.metrics = metrics;
-            snapshot.status = status.to_owned();
-            snapshot.scrollback_label = scrollback_label.map(str::to_owned);
-            snapshot.scrollback_rect = scrollback_rect;
-            snapshot.set_workspace(workspace);
-            snapshot.set_dialog(dialog);
-            snapshot.workspace_focus = workspace_focus;
-            snapshot.set_scene_title(scene);
-            snapshot.content =
-                scene.map_or_else(AccessibleText::default, Scene::accessible_content);
-            snapshot.set_links(scene, link_generation);
-        }
-    }
-
-    #[must_use]
-    pub fn action_target(&self, target: NodeId, action: Action) -> Option<AccessibilityTarget> {
-        lock(&self.snapshot).action_target(target, action)
+            })
     }
 }
 
@@ -1148,25 +832,6 @@ fn accessible_link_label(uri: &str) -> String {
     } else {
         uri.escape_debug().to_string()
     }
-}
-
-fn heading_node_id(action: HeadingAction) -> NodeId {
-    match action {
-        HeadingAction::HidePopup => POPUP_HIDE,
-        HeadingAction::HideSidebar => SIDEBAR_HIDE,
-        HeadingAction::CloseStack(index) => NodeId(STACK_CLOSE_START + index as u64),
-    }
-}
-
-/// The button node of a heading's action, while the scene shows it.
-fn heading_button(workspace: &WorkspaceScene, action: HeadingAction) -> Option<Node> {
-    let target = workspace.heading_action(action)?;
-    let mut node = Node::new(Role::Button);
-    node.set_label(workspace.heading_action_label(action));
-    node.set_bounds(rect(target));
-    node.add_action(Action::Click);
-    node.add_action(Action::Focus);
-    Some(node)
 }
 
 /// Accessible action routed back through Venus and Eon semantics.
@@ -1335,13 +1000,6 @@ fn text_run(
     node
 }
 
-#[cfg(test)]
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 struct Projection<'a> {
     nodes: HashMap<NodeId, &'a Node>,
     snapshot: &'a Snapshot,
@@ -1367,7 +1025,6 @@ impl Projection<'_> {
     fn element(&self, id: NodeId, origin: [f64; 2]) -> Option<El> {
         let node = self.nodes.get(&id)?;
         let role = match node.role() {
-            Role::Alert => "alert",
             Role::Button => "button",
             Role::Complementary => "complementary",
             Role::Dialog => "dialog",
@@ -1403,7 +1060,6 @@ impl Projection<'_> {
         el = property(el, node.value(), El::a11y_value);
         el = property(el, node.description(), El::description);
         el = property(el, node.is_selected(), El::a11y_selected);
-        el = property(el, node.is_expanded(), El::a11y_expanded);
         if let Some(orientation) = node.orientation() {
             el = el.orientation(match orientation {
                 accesskit::Orientation::Horizontal => rune::Orientation::Horizontal,
@@ -1432,6 +1088,14 @@ impl Projection<'_> {
         } else {
             el
         })
+    }
+}
+
+#[cfg(test)]
+fn test_snapshot(size: PhysicalSize<u32>) -> Snapshot {
+    Snapshot {
+        size,
+        ..Snapshot::rune(true)
     }
 }
 
@@ -1476,7 +1140,7 @@ pub(crate) mod tests {
             |_, text| (text.into(), text.len() as f32 * 10.0),
             None,
         );
-        let mut snapshot = Snapshot::new(size);
+        let mut snapshot = test_snapshot(size);
         snapshot.set_workspace(Some(&scene));
         snapshot.workspace_focus = Some(WorkspaceFocus::Header(WorkspaceHeaderControl::WindowMenu));
         let update = snapshot.tree();
@@ -1605,62 +1269,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn pane_buttons_are_independent_accessible_targets_with_disabled_zoom() {
-        let scene = workspace_scene("t1", vec![workspace_tab("t1", &["p1", "p2"], "p2")]);
-        let mut snapshot = Snapshot::new(PhysicalSize::new(800, 600));
-        snapshot.set_workspace(Some(&scene));
-        snapshot.workspace_focus = Some(WorkspaceFocus::PaneAction(PaneHeaderAction::Close));
-        let tree = snapshot.tree();
-        let close = snapshot.pane_action_ids[1]["p2"];
-        let zoom = snapshot.pane_action_ids[0]["p1"];
-        assert_eq!(tree.focus, close);
-        assert_eq!(
-            node(&tree, close).label(),
-            Some("Close pane p2  unavailable")
-        );
-        assert_eq!(node(&tree, zoom).label(), Some("Zoom pane p1  unavailable"));
-        assert!(scene.panes[0].visible_actions().is_none());
-        for action in PaneHeaderAction::ALL {
-            let hidden = snapshot.pane_action_ids[action.index()]["p1"];
-            assert!(node(&tree, hidden).supports_action(Action::Click));
-            assert_eq!(
-                snapshot.action_target(hidden, Action::Click),
-                Some(AccessibilityTarget::PaneAction {
-                    pane: "p1".into(),
-                    action,
-                    activate: true,
-                })
-            );
-        }
-        assert_eq!(
-            snapshot.action_target(close, Action::Click),
-            Some(AccessibilityTarget::PaneAction {
-                pane: "p2".into(),
-                action: PaneHeaderAction::Close,
-                activate: true,
-            })
-        );
-        assert_eq!(
-            snapshot.action_target(zoom, Action::Focus),
-            Some(AccessibilityTarget::PaneAction {
-                pane: "p1".into(),
-                action: PaneHeaderAction::Zoom,
-                activate: false,
-            })
-        );
-        let lone = workspace_scene("t1", vec![workspace_tab("t1", &["p1"], "p1")]);
-        snapshot.set_workspace(Some(&lone));
-        let tree = snapshot.tree();
-        let zoom = snapshot.pane_action_ids[0]["p1"];
-        assert!(node(&tree, zoom).is_disabled());
-        assert!(!node(&tree, zoom).supports_action(Action::Click));
-        assert_eq!(snapshot.action_target(zoom, Action::Click), None);
-        assert!(!snapshot.pane_action_ids[1].contains_key("p2"));
-        snapshot.set_workspace(None);
-        assert!(snapshot.pane_action_ids.iter().all(HashMap::is_empty));
-    }
-
     fn workspace_scene(active_tab: &str, tabs: Vec<Tab>) -> WorkspaceScene {
         WorkspaceScene::from_snapshot(
             &WorkspaceSnapshot {
@@ -1706,16 +1314,6 @@ pub(crate) mod tests {
             0.0,
             |_, text| (text.to_owned(), text.chars().count() as f32 * 10.0),
         )
-    }
-
-    fn set_workspace(
-        accessibility: &Accessibility,
-        workspace: WorkspaceScene,
-        focus: WorkspaceFocus,
-    ) {
-        let mut snapshot = lock(&accessibility.snapshot);
-        snapshot.set_workspace(Some(&workspace));
-        snapshot.workspace_focus = Some(focus);
     }
 
     fn tree_node_id(update: &TreeUpdate, label: &str) -> NodeId {
@@ -1793,7 +1391,7 @@ pub(crate) mod tests {
             assert_eq!(displayed.label, label, "{stage:?}");
             assert_eq!(displayed.tooltip, name);
             assert_eq!(displayed.rect.width, measure(&label));
-            let mut accessible = Snapshot::new(size);
+            let mut accessible = test_snapshot(size);
             accessible.set_workspace(Some(&scene));
             let tree = accessible.tree();
             let version = node(&tree, VERSION);
@@ -1933,7 +1531,7 @@ pub(crate) mod tests {
                             if footer && logical_width >= 320 {
                                 assert!(scene.version.is_some());
                             }
-                            let mut accessible = Snapshot::new(size);
+                            let mut accessible = test_snapshot(size);
                             accessible.set_workspace(Some(&scene));
                             let tree = accessible.tree();
                             assert_eq!(
@@ -2200,7 +1798,7 @@ pub(crate) mod tests {
                         assert_eq!(scene.panes, baseline.panes);
                         assert!(project(Some(&clock), false).clock.is_none());
                         let footer = scene.hints.as_ref().unwrap();
-                        let mut accessible = Snapshot::new(size);
+                        let mut accessible = test_snapshot(size);
                         accessible.set_workspace(Some(&scene));
                         let tree = accessible.tree();
                         assert_eq!(
@@ -2235,10 +1833,10 @@ pub(crate) mod tests {
                         ] {
                             assert_ne!(scene.hit_test(x, y), Some(crate::WorkspaceHit::Clock));
                         }
-                        // Screen readers meet it after the panes, before the hints.
+                        // Screen readers meet it before the hints.
                         let children = node(&tree, WINDOW).children();
                         let index = children.iter().position(|id| *id == CLOCK).unwrap();
-                        assert_eq!(children[index - 1], PANE_PANEL);
+                        assert!(children[index - 1] == CLOSE_TAB || children[index - 1] == SIDEBAR);
                         assert_eq!(children[index + 1], HINTS);
                         let node = node(&tree, CLOCK);
                         assert_eq!(node.role(), Role::Label);
@@ -2454,7 +2052,7 @@ pub(crate) mod tests {
                         Some(hit)
                     );
                 }
-                let mut accessible = Snapshot::new(PhysicalSize::new(
+                let mut accessible = test_snapshot(PhysicalSize::new(
                     (logical_width as f32 * metrics.scale) as u32,
                     600,
                 ));
@@ -2624,7 +2222,7 @@ pub(crate) mod tests {
             assert_eq!(pair[0].right(), pair[1].left);
         }
         assert_eq!(codex.logo.left, codex.rect.left + metrics.padding);
-        let mut accessible = Snapshot::new(size);
+        let mut accessible = test_snapshot(size);
         accessible.set_workspace(Some(&scene));
         let tree = accessible.tree();
         let children = node(&tree, WINDOW).children();
@@ -2828,7 +2426,7 @@ pub(crate) mod tests {
                 && sorted_windows[0].duration_minutes != sorted_windows[1].duration_minutes
             {
                 let size = PhysicalSize::new(800, 600);
-                let mut accessible = Snapshot::new(size);
+                let mut accessible = test_snapshot(size);
                 let mut snapshot = workspace_snapshot.clone();
                 let observed = [
                     sorted_windows.clone(),
@@ -2873,7 +2471,7 @@ pub(crate) mod tests {
             }
             let mut seen = [false; 3];
             let mut previous = expected.len();
-            let mut accessible = Snapshot::new(PhysicalSize::new(800, 600));
+            let mut accessible = test_snapshot(PhysicalSize::new(800, 600));
             for width in (100..=800).rev().step_by(10) {
                 let size = PhysicalSize::new(width, 600);
                 let workspace = project(&workspace_snapshot, size);
@@ -2893,7 +2491,7 @@ pub(crate) mod tests {
                 let update = accessible.tree();
                 let mut children = vec![TAB_LIST, NEW_TAB];
                 children.extend_from_slice(shown_ids);
-                children.extend([SHORTCUTS, CLOSE_TAB, PANE_PANEL]);
+                children.extend([SHORTCUTS, CLOSE_TAB]);
                 assert_eq!(node(&update, WINDOW).children(), children, "{name}/{width}");
                 for id in &ids {
                     assert_eq!(
@@ -3171,7 +2769,7 @@ pub(crate) mod tests {
                             if width <= 180 || providers == 0 {
                                 assert!(shown.is_empty());
                             }
-                            let mut accessible = Snapshot::new(size);
+                            let mut accessible = test_snapshot(size);
                             accessible.set_workspace(Some(&workspace));
                             let update = accessible.tree();
                             let mut children = vec![TAB_LIST, NEW_TAB];
@@ -3261,7 +2859,7 @@ pub(crate) mod tests {
                                     format!("Claude {window}\nResets {reset}{last}")
                                 );
                             }
-                            children.extend([SHORTCUTS, CLOSE_TAB, PANE_PANEL]);
+                            children.extend([SHORTCUTS, CLOSE_TAB]);
                             assert_eq!(node(&update, WINDOW).children(), children);
                             assert!(workspace.tab_viewport.width > 0.0);
                             assert!(
@@ -3451,7 +3049,7 @@ pub(crate) mod tests {
             0.0,
             0,
         );
-        let mut snapshot = Snapshot::new(size);
+        let mut snapshot = test_snapshot(size);
         snapshot.set_dialog(Some(&viewer));
         let update = snapshot.tree();
         assert_eq!(node(&update, DIALOG).label(), Some("Attention inbox"));
@@ -3648,7 +3246,7 @@ pub(crate) mod tests {
             0.0,
             &crate::CellText(CellMetrics::for_scale(1.0)),
         );
-        let mut snapshot = Snapshot::new(size);
+        let mut snapshot = test_snapshot(size);
         snapshot.dialog = Some(viewer);
         let update = snapshot.tree();
 
@@ -3764,11 +3362,12 @@ pub(crate) mod tests {
 
     #[test]
     fn visible_links_offer_only_open_and_copy_and_retire_with_the_scene() {
-        let mut snapshot = Snapshot::new(PhysicalSize::new(800, 600));
+        let mut snapshot = test_snapshot(PhysicalSize::new(800, 600));
+        let full = window_rect(snapshot.size);
+        snapshot.rune_terminal = Some((full, full));
         let first_scene = linked_scene(1, "https://example.com/one");
         snapshot.content = first_scene.accessible_content();
         snapshot.columns = Some(first_scene.columns);
-        snapshot.status.clear();
         snapshot.set_links(Some(&first_scene), Some(7));
 
         let first = snapshot.tree();
@@ -3891,57 +3490,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn scene_notice_preserves_terminal_content_and_adds_an_alert() {
-        let update = Snapshot {
-            title: "shell".into(),
-            content: AccessibleText {
-                rows: vec![AccessibleRow {
-                    value: "terminal content".into(),
-                    character_lengths: "terminal content"
-                        .chars()
-                        .map(|character| character.len_utf8() as u8)
-                        .collect(),
-                    column_spans: (0..16).map(|column| column..column + 1).collect(),
-                }],
-                selection: None,
-            },
-            status: "renderer failure".into(),
-            columns: Some(16),
-            ..Snapshot::new(PhysicalSize::new(800, 600))
-        }
-        .tree();
-        assert_eq!(node(&update, CONTENT).role(), Role::Terminal);
-        assert_eq!(
-            node(&update, text_run_id(0)).value(),
-            Some("terminal content")
-        );
-        assert_eq!(node(&update, STATUS).role(), Role::Alert);
-        assert_eq!(node(&update, STATUS).label(), Some("renderer failure"));
-        assert_eq!(
-            node(&update, STATUS).live(),
-            Some(accesskit::Live::Assertive)
-        );
-        assert_eq!(node(&update, WINDOW).children(), &[CONTENT, STATUS]);
-    }
-
-    #[test]
-    fn rune_status_without_a_terminal_or_workspace_stays_an_assertive_alert() {
-        let snapshot = Snapshot {
-            status: "Orbit connection lost: drop".into(),
-            size: PhysicalSize::new(800, 600),
-            ..Snapshot::rune(false)
-        };
-        let update = snapshot.tree();
-        assert_eq!(node(&update, WINDOW).children(), &[STATUS]);
-        assert_eq!(
-            node(&update, STATUS).live(),
-            Some(accesskit::Live::Assertive)
-        );
-        assert_rune_projection(snapshot, update, 1.0);
-    }
-
-    #[test]
     fn authoritative_selection_uses_accesskit_text_positions() {
+        let size = PhysicalSize::new(800, 600);
+        let full = window_rect(size);
         let update = Snapshot {
             title: "shell".into(),
             content: AccessibleText {
@@ -3968,9 +3519,9 @@ pub(crate) mod tests {
                     },
                 }),
             },
-            status: String::new(),
             columns: Some(4),
-            ..Snapshot::new(PhysicalSize::new(800, 600))
+            rune_terminal: Some((full, full)),
+            ..test_snapshot(size)
         }
         .tree();
         assert_eq!(
@@ -4029,11 +3580,14 @@ pub(crate) mod tests {
 
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let metrics = CellMetrics::for_scale(scale);
+            let size = PhysicalSize::new(800, 600);
+            let full = window_rect(size);
             let update = Snapshot {
                 content: content.clone(),
                 columns: Some(scene.columns),
                 metrics,
-                ..Snapshot::new(PhysicalSize::new(800, 600))
+                rune_terminal: Some((full, full)),
+                ..test_snapshot(size)
             }
             .tree();
             let row = node(&update, text_run_id(0));
@@ -4103,14 +3657,16 @@ pub(crate) mod tests {
             character_lengths: Vec::new(),
             column_spans: Vec::new(),
         };
+        let size = PhysicalSize::new(960, 600);
+        let full = window_rect(size);
         let update = Snapshot {
             content: AccessibleText {
                 rows: vec![row.clone(); 32],
                 selection: None,
             },
-            status: String::new(),
             columns: Some(93),
-            ..Snapshot::new(PhysicalSize::new(960, 600))
+            rune_terminal: Some((full, full)),
+            ..test_snapshot(size)
         }
         .tree();
         assert!(node(&update, CONTENT).clips_children());
@@ -4142,15 +3698,17 @@ pub(crate) mod tests {
         .unwrap();
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let metrics = fonts.metrics(scale);
+            let size = PhysicalSize::new(400, 300);
+            let full = window_rect(size);
             let update = Snapshot {
                 content: AccessibleText {
                     rows: vec![row.clone(); 2],
                     selection: None,
                 },
-                status: String::new(),
                 metrics,
                 columns: Some(3),
-                ..Snapshot::new(PhysicalSize::new(400, 300))
+                rune_terminal: Some((full, full)),
+                ..test_snapshot(size)
             }
             .tree();
             let second_row = node(&update, text_run_id(1)).bounds();
@@ -4355,18 +3913,18 @@ pub(crate) mod tests {
                     ],
                     selection: None,
                 },
-                status: String::new(),
                 metrics,
                 columns: Some(columns),
-                workspace_focus: Some(WorkspaceFocus::Panes),
-                ..Snapshot::new(size)
+                workspace_focus: Some(WorkspaceFocus::Tabs),
+                rune_terminal: workspace
+                    .visible_terminal()
+                    .map(|clip| (workspace.terminal, clip)),
+                ..test_snapshot(size)
             };
             snapshot.set_workspace(Some(&workspace));
             let tab = snapshot.tab_ids["t1"];
-            let pane = snapshot.pane_ids["pane-1"];
             let update = snapshot.tree();
             assert!(node(&update, TAB_LIST).clips_children());
-            assert!(node(&update, PANE_PANEL).clips_children());
             assert!(node(&update, CONTENT).clips_children());
             assert_eq!(
                 node(&update, tab).bounds(),
@@ -4375,23 +3933,6 @@ pub(crate) mod tests {
                     .intersection(workspace.tab_viewport)
                     .map(rect)
             );
-            assert_eq!(
-                node(&update, pane).bounds(),
-                workspace.panes[0]
-                    .rect
-                    .intersection(workspace.header_viewport)
-                    .map(rect)
-            );
-            for pane in &workspace.panes {
-                let button = node(&update, snapshot.pane_ids[&pane.id]);
-                assert_eq!(
-                    button.bounds(),
-                    pane.rect.intersection(workspace.header_viewport).map(rect)
-                );
-                assert_eq!(button.role(), Role::Button);
-                assert!(button.supports_action(Action::Click));
-                assert!(button.supports_action(Action::Focus));
-            }
             assert_eq!(
                 node(&update, CONTENT).bounds(),
                 workspace.visible_terminal().map(rect)
@@ -4418,19 +3959,24 @@ pub(crate) mod tests {
                 |_, text| (text.to_owned(), text.chars().count() as f32 * 10.0),
             );
             assert_eq!(fully_clipped.visible_terminal(), None);
+            snapshot.rune_terminal = fully_clipped
+                .visible_terminal()
+                .map(|clip| (fully_clipped.terminal, clip));
             snapshot.set_workspace(Some(&fully_clipped));
             let update = snapshot.tree();
-            assert_eq!(node(&update, tab).bounds(), None);
-            assert_eq!(node(&update, pane).bounds(), None);
+            assert_eq!(
+                node(&update, tab)
+                    .bounds()
+                    .filter(|b| b.is_empty())
+                    .map(|b| b.origin()),
+                Some(rect(fully_clipped.tab_viewport).origin())
+            );
             assert_eq!(node(&update, CONTENT).bounds(), None);
             assert_eq!(node(&update, text_run_id(0)).bounds(), None);
-            assert!(node(&update, tab).supports_action(Action::Click));
+            assert!(!node(&update, tab).supports_action(Action::Click));
             assert!(node(&update, tab).supports_action(Action::Focus));
-            assert!(node(&update, pane).supports_action(Action::Click));
-            assert!(node(&update, pane).supports_action(Action::Focus));
             assert_eq!(node(&update, text_run_id(0)).value(), Some("one\n"));
-            assert_eq!(node(&update, PANE_PANEL).children().first(), Some(&pane));
-            assert_eq!(update.focus, pane);
+            assert_eq!(update.focus, tab);
 
             for (scene, clicked) in [(&workspace, true), (&fully_clipped, false)] {
                 let mut scoped = Snapshot::rune(true);
@@ -4460,56 +4006,11 @@ pub(crate) mod tests {
     fn stack_close_buttons_are_accessible_targets() {
         use eon_workspace_protocol::v52::CloseEnd;
 
-        // Three one-pane Stacks with the middle one selected, so a column's position is never
-        // its place in the scene's selected-first list.
-        let mut tab = workspace_tab("t1", &["p1"], "p1");
-        for id in ["p2", "p3"] {
-            tab.columns.extend(workspace_tab("t1", &[id], id).columns);
-        }
-        tab.selected_pane = Some("p2".into());
-        let scene = workspace_scene("t1", vec![tab]);
-        assert_eq!(scene.selected_column, 1);
         let size = PhysicalSize::new(800, 600);
-        let mut snapshot = Snapshot::new(size);
-        snapshot.set_workspace(Some(&scene));
-        let update = snapshot.tree();
-        let children = node(&update, PANE_PANEL).children();
-        let place = |id: NodeId| children.iter().position(|child| *child == id).unwrap();
-        for index in 0..3 {
-            let action = HeadingAction::CloseStack(index);
-            let id = NodeId(67 + index as u64);
-            // A button on the scene's target, named by its Stack, listed before that
-            // column's panes.
-            let button = node(&update, id);
-            assert_eq!(button.role(), Role::Button);
-            assert_eq!(
-                button.label(),
-                Some(format!("Close Stack {}", index + 1).as_str())
-            );
-            assert_eq!(
-                button.bounds(),
-                Some(rect(scene.heading_action(action).unwrap()))
-            );
-            let pane = snapshot.pane_ids[format!("p{}", index + 1).as_str()];
-            assert_eq!(place(id) + 1, place(pane));
-            // Click closes that Stack and Focus rests on its button, selected column or not.
-            for (request, activate) in [(Action::Click, true), (Action::Focus, false)] {
-                assert!(button.supports_action(request));
-                assert_eq!(
-                    snapshot.action_target(id, request),
-                    Some(AccessibilityTarget::HeadingAction { action, activate })
-                );
-            }
-            snapshot.workspace_focus = Some(WorkspaceFocus::HeadingAction(action));
-            assert_eq!(snapshot.tree().focus, id);
-        }
-        // A fourth column's ID names nothing while the tab has three.
-        assert_eq!(snapshot.action_target(NodeId(70), Action::Click), None);
-
         // The Stack close prompt is an alert dialog labelled by its title, described as the
         // final-close prompt is.
         let prompt = |end, detach: Option<&str>| {
-            let mut snapshot = Snapshot::new(size);
+            let mut snapshot = test_snapshot(size);
             snapshot.dialog = Some(DialogScene::new(
                 DialogKind::CloseStack {
                     stack: Some(2),
@@ -4608,7 +4109,7 @@ pub(crate) mod tests {
                 0.0,
                 |_, text| (text.to_owned(), text.len() as f32 * 10.0),
             );
-            let mut snapshot = Snapshot::new(size);
+            let mut snapshot = test_snapshot(size);
             snapshot.set_workspace(Some(&scene));
             (scene, snapshot.tree())
         };
@@ -4616,7 +4117,7 @@ pub(crate) mod tests {
         let (scene, update) = tree(&workspace, size);
         assert_eq!(
             node(&update, WINDOW).children(),
-            [TAB_LIST, NEW_TAB, SHORTCUTS, CLOSE_TAB, SIDEBAR, PANE_PANEL]
+            [TAB_LIST, NEW_TAB, SHORTCUTS, CLOSE_TAB, SIDEBAR]
         );
         let sidebar = node(&update, SIDEBAR);
         assert_eq!(sidebar.role(), Role::Complementary);
@@ -4624,31 +4125,7 @@ pub(crate) mod tests {
         assert_eq!(sidebar.bounds(), Some(rect(scene.sidebar().unwrap())));
         assert_eq!(sidebar.scroll_y(), Some(0.0));
         assert_eq!(sidebar.scroll_y_max(), Some(0.0));
-        assert_eq!(sidebar.children(), [SIDEBAR_HIDE, SIDEBAR_EMPTY_STATE]);
-        // The Agents heading's Hide button is a button on its drawn target.
-        let hide = node(&update, SIDEBAR_HIDE);
-        assert_eq!(hide.role(), Role::Button);
-        assert_eq!(hide.label(), Some("Hide agent sidebar"));
-        assert_eq!(
-            hide.bounds(),
-            Some(rect(
-                scene.heading_action(HeadingAction::HideSidebar).unwrap()
-            ))
-        );
-        let mut focused = Snapshot::new(size);
-        focused.set_workspace(Some(&scene));
-        for (action, activate) in [(Action::Click, true), (Action::Focus, false)] {
-            assert!(hide.supports_action(action));
-            assert_eq!(
-                focused.action_target(SIDEBAR_HIDE, action),
-                Some(AccessibilityTarget::HeadingAction {
-                    action: HeadingAction::HideSidebar,
-                    activate,
-                })
-            );
-        }
-        focused.workspace_focus = Some(WorkspaceFocus::HeadingAction(HeadingAction::HideSidebar));
-        assert_eq!(focused.tree().focus, SIDEBAR_HIDE);
+        assert_eq!(sidebar.children(), [SIDEBAR_EMPTY_STATE]);
         assert_eq!(
             node(&update, SIDEBAR_EMPTY_STATE).value(),
             Some(SIDEBAR_EMPTY)
@@ -4689,14 +4166,11 @@ pub(crate) mod tests {
                 scroll: 0.0,
             },
         );
-        let mut snapshot = Snapshot::new(size);
+        let mut snapshot = test_snapshot(size);
         snapshot.set_workspace(Some(&scene));
         let update = snapshot.tree();
         let (heading, row) = (snapshot.sidebar_ids["t1"], snapshot.sidebar_ids["p1"]);
-        assert_eq!(
-            node(&update, SIDEBAR).children(),
-            [SIDEBAR_HIDE, heading, row]
-        );
+        assert_eq!(node(&update, SIDEBAR).children(), [heading, row]);
         assert!(
             update
                 .nodes
@@ -4725,8 +4199,10 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(snapshot.action_target(heading, Action::Click), None);
-        // The focused row is the tree's focus while the sidebar holds keyboard focus.
-        assert_eq!(update.focus, CONTENT);
+        // Without a presented terminal, Terminal focus falls back to the selected tab, while
+        // Sidebar focus rests on the focused row.
+        assert!(update.nodes.iter().all(|(id, _)| *id != CONTENT));
+        assert_eq!(update.focus, snapshot.tab_ids["t1"]);
         snapshot.workspace_focus = Some(WorkspaceFocus::Sidebar);
         assert_eq!(snapshot.tree().focus, row);
 
@@ -4760,17 +4236,20 @@ pub(crate) mod tests {
             node(&update, SIDEBAR).scroll_y_max(),
             Some(f64::from(scrolled.sidebar_max_scroll()))
         );
+        let [origin_x, origin_y] =
+            [scrolled.sidebar_list.left, scrolled.sidebar_list.top].map(f64::from);
         assert_eq!(
             node(&update, row).bounds(),
-            Some(rect(SceneRect::default()))
+            Some(Rect::new(origin_x, origin_y, origin_x, origin_y))
         );
+        assert!(!node(&update, row).supports_action(Action::Click));
+        assert!(node(&update, row).supports_action(Action::Focus));
         assert_eq!(
             node(&update, SIDEBAR).children().len(),
-            22,
+            21,
             "hidden rows remain addressable"
         );
         {
-            snapshot.rune = true;
             assert_rune_projection(snapshot.clone(), snapshot.tree(), 1.0);
             let mut scoped = Snapshot::rune(true);
             scoped.size = size;
@@ -4883,7 +4362,7 @@ pub(crate) mod tests {
                 footer,
             )
         };
-        let mut snapshot = Snapshot::new(size);
+        let mut snapshot = test_snapshot(size);
         snapshot.set_workspace(Some(&project(Some(footer))));
         let update = snapshot.tree();
         let hints = node(&update, HINTS);
@@ -4948,7 +4427,7 @@ pub(crate) mod tests {
                 workspace_tab("t2", &["pane-b"], "pane-b"),
             ],
         );
-        let mut snapshot = Snapshot::new(PhysicalSize::new(800, 600));
+        let mut snapshot = test_snapshot(PhysicalSize::new(800, 600));
         snapshot.set_workspace(Some(&workspace));
 
         let (new_tab_label, shortcuts_label, close_tab_label) = if cfg!(target_os = "macos") {
@@ -5160,7 +4639,7 @@ pub(crate) mod tests {
         assert!(plain.workspace_label.is_none());
         assert_eq!(plain, project(&snapshot(&[None], "s1"), 1200, None, 0.0));
         assert_eq!(plain.tab_viewport.left, 0.0);
-        let mut accessible = Snapshot::new(PhysicalSize::new(1200, 600));
+        let mut accessible = test_snapshot(PhysicalSize::new(1200, 600));
         accessible.set_workspace(Some(&plain));
         let tree = accessible.tree();
         assert_eq!(node(&tree, WINDOW).children()[0], TAB_LIST);
@@ -5419,51 +4898,32 @@ pub(crate) mod tests {
                 }],
                 selection: None,
             },
-            status: String::new(),
             columns: Some(8),
-            workspace_focus: Some(WorkspaceFocus::Panes),
-            ..Snapshot::new(PhysicalSize::new(800, 600))
+            workspace_focus: Some(WorkspaceFocus::Terminal),
+            rune_terminal: workspace
+                .visible_terminal()
+                .map(|clip| (workspace.terminal, clip)),
+            ..test_snapshot(PhysicalSize::new(800, 600))
         };
         snapshot.set_workspace(Some(&workspace));
         let tab_1 = snapshot.tab_ids["t1"];
         let tab_2 = snapshot.tab_ids["t2"];
-        let pane_1 = snapshot.pane_ids["p1"];
-        let pane_2 = snapshot.pane_ids["p2"];
         let update = snapshot.tree();
         assert_eq!(
             node(&update, WINDOW).children(),
-            &[TAB_LIST, NEW_TAB, SHORTCUTS, CLOSE_TAB, PANE_PANEL]
+            &[TAB_LIST, NEW_TAB, SHORTCUTS, CLOSE_TAB, CONTENT]
         );
         assert_eq!(node(&update, TAB_LIST).children(), &[tab_1, tab_2]);
-        assert_eq!(
-            node(&update, PANE_PANEL).children(),
-            &[
-                NodeId(STACK_CLOSE_START),
-                pane_1,
-                snapshot.pane_action_ids[0]["p1"],
-                snapshot.pane_action_ids[1]["p1"],
-                pane_2,
-                snapshot.pane_action_ids[0]["p2"],
-                snapshot.pane_action_ids[1]["p2"],
-                CONTENT
-            ]
-        );
         assert_eq!(node(&update, tab_1).role(), Role::Tab);
         assert_eq!(node(&update, tab_1).label(), Some("Tab 1 of 2  /tmp/eon"));
         assert_eq!(
             node(&update, tab_2).label(),
             Some("Tab 2 of 2  /tmp/nova, finished")
         );
-        assert_eq!(node(&update, pane_1).label(), Some("p1  offline"));
+        assert_eq!(workspace.panes[0].label(), "p1  offline");
         assert_eq!(workspace.panes[1].label(), "p2  Review · ../repo");
-        assert_eq!(
-            node(&update, pane_2).label(),
-            Some(workspace.panes[1].label())
-        );
-        assert_eq!(node(&update, pane_2).role(), Role::Button);
-        assert_eq!(node(&update, pane_2).is_expanded(), Some(true));
         assert_eq!(node(&update, CONTENT).bounds(), Some(terminal_bounds));
-        assert_eq!(update.focus, pane_2);
+        assert_eq!(update.focus, CONTENT);
     }
 
     #[test]
@@ -5522,41 +4982,30 @@ pub(crate) mod tests {
         };
         let normal = project(false);
         let workspace = project(true);
-        let mut snapshot = Snapshot::new(PhysicalSize::new(800, 600));
+        let mut snapshot = test_snapshot(PhysicalSize::new(800, 600));
         snapshot.set_workspace(Some(&normal));
-        assert_eq!(snapshot.pane_ids.len(), 3);
+        assert_eq!(normal.panes.len(), 3);
         snapshot.set_workspace(Some(&workspace));
         let update = snapshot.tree();
-        let panel = node(&update, PANE_PANEL);
-        assert_eq!(panel.label(), Some("Zoomed pane p2  unavailable"));
+        assert_eq!(workspace.panes.len(), 1);
+        assert_eq!(workspace.panes[0].id, "p2");
         assert!(workspace.tabs[0].label().ends_with(" ▣"));
         assert!(!workspace.tabs[0].label().contains(" · zoom"));
-        assert_eq!(
-            panel.children(),
-            &[
-                snapshot.pane_ids["p2"],
-                snapshot.pane_action_ids[0]["p2"],
-                snapshot.pane_action_ids[1]["p2"],
-                CONTENT
-            ]
-        );
-        assert!(!snapshot.pane_ids.contains_key("p1"));
-        assert!(!snapshot.pane_ids.contains_key("p3"));
         assert_eq!(
             node(&update, snapshot.tab_ids["t1"]).label(),
             Some("Tab 1 of 1  /tmp/t1, zoomed")
         );
         snapshot.set_workspace(Some(&normal));
-        assert_eq!(snapshot.pane_ids.len(), 3);
         assert_eq!(
-            node(&snapshot.tree(), PANE_PANEL).label(),
-            Some("Active tab panes")
+            node(&snapshot.tree(), snapshot.tab_ids["t1"]).label(),
+            Some("Tab 1 of 1  /tmp/t1")
         );
     }
 
     #[test]
     fn popup_and_pending_attachment_expose_only_visible_accessibility_targets() {
         let size = PhysicalSize::new(800, 600);
+        let metrics = CellMetrics::for_scale(1.0);
         let mut state = WorkspaceSnapshot {
             focus: None,
             released_shortcuts: Default::default(),
@@ -5616,73 +5065,26 @@ pub(crate) mod tests {
             sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
         };
-        let workspace = WorkspaceScene::from_snapshot(
-            &state,
+        let workspace =
+            WorkspaceScene::from_snapshot(&state, size, metrics, 0.0, 0.0, |_, text| {
+                (text.into(), text.len() as f32 * 10.0)
+            });
+        let popup_scene = linked_scene(1, "");
+        let visible = workspace.visible_terminal().unwrap();
+        let mut snapshot = Snapshot::rune(false);
+        let update = snapshot.rune_update(
+            Some(&workspace),
+            None,
+            Some((&popup_scene, workspace.terminal, visible)),
+            None,
+            Some(WorkspaceFocus::Terminal),
+            None,
             size,
-            CellMetrics::for_scale(1.0),
-            0.0,
-            0.0,
-            |_, text| (text.into(), text.len() as f32 * 10.0),
+            metrics,
         );
-        let mut snapshot = Snapshot {
-            content: AccessibleText {
-                rows: vec![AccessibleRow {
-                    value: "popup".into(),
-                    character_lengths: vec![1; 5],
-                    column_spans: (0..5).map(|column| column..column + 1).collect(),
-                }],
-                selection: None,
-            },
-            columns: Some(6),
-            workspace_focus: Some(WorkspaceFocus::Panes),
-            ..Snapshot::new(size)
-        };
-        snapshot.set_workspace(Some(&workspace));
         let tab = snapshot.tab_ids["t1"];
-        let update = snapshot.tree();
         let mut reader = accesskit_consumer::Tree::new(update.clone(), true);
-        // A popup card with no area still holds its terminal rows, so the panel keeps CONTENT.
-        let tiny_size = PhysicalSize::new(800, 20);
-        let mut tiny = Snapshot {
-            size: tiny_size,
-            status: String::new(),
-            ..snapshot.clone()
-        };
-        tiny.set_workspace(Some(&WorkspaceScene::from_snapshot(
-            &state,
-            tiny_size,
-            CellMetrics::for_scale(1.0),
-            0.0,
-            0.0,
-            |_, text| (text.into(), text.len() as f32 * 10.0),
-        )));
-        let tiny = tiny.tree();
-        accesskit_consumer::Tree::new(tiny.clone(), true);
-        assert_eq!(node(&tiny, CONTENT).bounds(), None);
-        assert_eq!(node(&tiny, PANE_PANEL).children(), &[CONTENT]);
-
-        assert_eq!(node(&update, PANE_PANEL).label(), Some("Files"));
-        // The popup heading's Hide button comes before the popup's terminal; the tiny popup
-        // above has no title row and so no button.
-        assert_eq!(node(&update, PANE_PANEL).children(), &[POPUP_HIDE, CONTENT]);
-        assert!(tiny.nodes.iter().all(|(id, _)| *id != POPUP_HIDE));
-        let hide = node(&update, POPUP_HIDE);
-        assert_eq!(hide.role(), Role::Button);
-        assert_eq!(hide.label(), Some("Hide popup Files"));
-        assert_eq!(
-            hide.bounds(),
-            Some(rect(
-                workspace.heading_action(HeadingAction::HidePopup).unwrap()
-            ))
-        );
-        assert_eq!(
-            snapshot.action_target(POPUP_HIDE, Action::Click),
-            Some(AccessibilityTarget::HeadingAction {
-                action: HeadingAction::HidePopup,
-                activate: true,
-            })
-        );
-        assert_eq!(snapshot.action_target(SIDEBAR_HIDE, Action::Click), None);
+        assert_eq!(node(&update, CONTENT).bounds(), Some(rect(visible)));
         assert_eq!(update.focus, CONTENT);
         assert!(node(&update, tab).supports_action(Action::Click));
         assert!(node(&update, tab).supports_action(Action::Focus));
@@ -5690,153 +5092,124 @@ pub(crate) mod tests {
             snapshot.action_target(tab, Action::Click),
             Some(AccessibilityTarget::Tab("t1".into()))
         );
-        snapshot.workspace_focus = Some(WorkspaceFocus::Tabs);
-        assert_eq!(snapshot.tree().focus, tab);
+        let tabs_focused = snapshot.rune_update(
+            Some(&workspace),
+            None,
+            Some((&popup_scene, workspace.terminal, visible)),
+            None,
+            Some(WorkspaceFocus::Tabs),
+            None,
+            size,
+            metrics,
+        );
+        assert_eq!(tabs_focused.focus, tab);
+        assert_rune_projection(snapshot.clone(), update, 1.0);
+
+        let tiny_size = PhysicalSize::new(800, 20);
         state.tabs[0].pending = false;
-        snapshot.size = tiny_size;
-        snapshot.columns = None;
-        snapshot.content = AccessibleText::default();
-        snapshot.status.clear();
-        snapshot.set_workspace(Some(&WorkspaceScene::from_snapshot(
-            &state,
+        let tiny_workspace =
+            WorkspaceScene::from_snapshot(&state, tiny_size, metrics, 0.0, 0.0, |_, text| {
+                (text.into(), text.len() as f32 * 10.0)
+            });
+        let attaching = snapshot.rune_update(
+            Some(&tiny_workspace),
+            None,
+            None,
+            None,
+            Some(WorkspaceFocus::Terminal),
+            None,
             tiny_size,
-            CellMetrics::for_scale(1.0),
-            0.0,
-            0.0,
-            |_, text| (text.into(), text.len() as f32 * 10.0),
-        )));
-        snapshot.workspace_focus = Some(WorkspaceFocus::Terminal);
-        let attaching = snapshot.tree();
+            metrics,
+        );
         // AccessKit panics on a node that has no parent, both as the first tree and as an update.
         accesskit_consumer::Tree::new(attaching.clone(), true);
         reader.update_and_process_changes(attaching.clone(), &mut StatusAlerts::default());
         assert!(attaching.nodes.iter().all(|(id, _)| *id != CONTENT));
-        assert!(node(&attaching, PANE_PANEL).children().is_empty());
-        assert_eq!(node(&attaching, PANE_PANEL).label(), Some("Files"));
         assert_eq!(attaching.focus, tab);
         assert!(node(&attaching, tab).supports_action(Action::Click));
-        snapshot.workspace_focus = Some(WorkspaceFocus::Panes);
         assert_eq!(snapshot.action_target(CONTENT, Action::Click), None);
-        snapshot.status = "popup action rejected".into();
-        let failed = snapshot.tree();
-        reader.update_and_process_changes(failed.clone(), &mut StatusAlerts::default());
-        assert_eq!(node(&failed, PANE_PANEL).children(), &[CONTENT]);
-        assert_eq!(node(&failed, CONTENT).role(), Role::Alert);
-        assert_eq!(
-            node(&failed, CONTENT).value(),
-            Some("popup action rejected")
-        );
-        assert_eq!(failed.focus, tab);
-        snapshot.status.clear();
+        assert_rune_projection(snapshot.clone(), attaching, 1.0);
 
         state.tabs.push(workspace_tab("t2", &["p2"], "p2"));
-        snapshot.size = size;
         state.workspaces[0].tab_count = state.tabs.len();
         state.active_tab = "t2".into();
-        let inactive_popup = WorkspaceScene::from_snapshot(
-            &state,
+        let inactive_popup =
+            WorkspaceScene::from_snapshot(&state, size, metrics, 0.0, 0.0, |_, text| {
+                (text.into(), text.len() as f32 * 10.0)
+            });
+        let update = snapshot.rune_update(
+            Some(&inactive_popup),
+            None,
+            None,
+            None,
+            Some(WorkspaceFocus::Tabs),
+            None,
             size,
-            CellMetrics::for_scale(1.0),
-            0.0,
-            0.0,
-            |_, text| (text.into(), text.len() as f32 * 10.0),
+            metrics,
         );
-        snapshot.set_workspace(Some(&inactive_popup));
+        reader.update_and_process_changes(update.clone(), &mut StatusAlerts::default());
         let active_tab = snapshot.tab_ids["t2"];
-        let pane = snapshot.pane_ids["p2"];
-        let update = snapshot.tree();
-
-        assert_eq!(node(&update, PANE_PANEL).label(), Some("Active tab panes"));
-        assert_eq!(
-            node(&update, PANE_PANEL).children(),
-            &[
-                NodeId(STACK_CLOSE_START),
-                pane,
-                snapshot.pane_action_ids[0]["p2"],
-                snapshot.pane_action_ids[1]["p2"],
-                CONTENT
-            ]
-        );
-        assert_eq!(update.focus, pane);
+        assert_eq!(update.focus, active_tab);
         assert!(node(&update, active_tab).supports_action(Action::Focus));
         assert_eq!(
             snapshot.action_target(active_tab, Action::Click),
             Some(AccessibilityTarget::Tab("t2".into()))
         );
+        assert_rune_projection(snapshot, update, 1.0);
     }
 
     #[test]
     fn workspace_nodes_keep_identity_and_retire_removed_actions() {
-        let accessibility = Accessibility::new(PhysicalSize::new(800, 600), true);
-        let mut activation = accessibility.activation();
-        set_workspace(
-            &accessibility,
-            workspace_scene(
-                "t2",
-                vec![
-                    workspace_tab("t1", &["pane-x"], "pane-x"),
-                    workspace_tab("t2", &["pane-a", "pane-b"], "pane-b"),
-                ],
-            ),
-            WorkspaceFocus::Panes,
-        );
-        let first = activation.request_initial_tree().unwrap();
+        let mut snapshot = test_snapshot(PhysicalSize::new(800, 600));
+        snapshot.workspace_focus = Some(WorkspaceFocus::Tabs);
+        snapshot.set_workspace(Some(&workspace_scene(
+            "t2",
+            vec![
+                workspace_tab("t1", &["pane-x"], "pane-x"),
+                workspace_tab("t2", &["pane-a", "pane-b"], "pane-b"),
+            ],
+        )));
+        let first = snapshot.tree();
         let tab_a = tree_node_id(&first, "Tab 1 of 2  /tmp/t1");
         let tab_b = tree_node_id(&first, "Tab 2 of 2  /tmp/t2");
-        let pane_a = tree_node_id(&first, "pane-a  unavailable");
-        let pane_b = tree_node_id(&first, "pane-b  unavailable");
-        assert_ne!(tab_a, pane_a);
+        assert_ne!(tab_a, tab_b);
 
-        set_workspace(
-            &accessibility,
-            workspace_scene("t2", vec![workspace_tab("t2", &["pane-b"], "pane-b")]),
-            WorkspaceFocus::Panes,
-        );
-        let second = activation.request_initial_tree().unwrap();
+        snapshot.set_workspace(Some(&workspace_scene(
+            "t2",
+            vec![workspace_tab("t2", &["pane-b"], "pane-b")],
+        )));
+        let second = snapshot.tree();
 
         assert_eq!(tree_node_id(&second, "Tab 1 of 1  /tmp/t2"), tab_b);
-        assert_eq!(tree_node_id(&second, "pane-b  unavailable"), pane_b);
-        assert_eq!(second.focus, pane_b);
+        assert_eq!(second.focus, tab_b);
         assert_eq!(
-            accessibility.action_target(tab_b, Action::Click),
+            snapshot.action_target(tab_b, Action::Click),
             Some(AccessibilityTarget::Tab("t2".into()))
         );
+        assert_eq!(snapshot.action_target(tab_a, Action::Click), None);
         assert_eq!(
-            accessibility.action_target(pane_b, Action::Click),
-            Some(AccessibilityTarget::Pane("pane-b".into()))
-        );
-        assert_eq!(accessibility.action_target(tab_a, Action::Click), None);
-        assert_eq!(accessibility.action_target(pane_a, Action::Click), None);
-        assert_eq!(
-            accessibility.action_target(NodeId(u64::MAX), Action::Click),
+            snapshot.action_target(NodeId(u64::MAX), Action::Click),
             None
         );
 
-        set_workspace(
-            &accessibility,
-            workspace_scene(
-                "t2",
-                vec![
-                    workspace_tab("t3", &["pane-z"], "pane-z"),
-                    workspace_tab("t2", &["pane-c", "pane-b"], "pane-b"),
-                ],
-            ),
-            WorkspaceFocus::Panes,
-        );
-        let third = activation.request_initial_tree().unwrap();
+        snapshot.set_workspace(Some(&workspace_scene(
+            "t2",
+            vec![
+                workspace_tab("t3", &["pane-z"], "pane-z"),
+                workspace_tab("t2", &["pane-c", "pane-b"], "pane-b"),
+            ],
+        )));
+        let third = snapshot.tree();
 
         assert_eq!(tree_node_id(&third, "Tab 2 of 2  /tmp/t2"), tab_b);
-        assert_eq!(tree_node_id(&third, "pane-b  unavailable"), pane_b);
         assert_ne!(tree_node_id(&third, "Tab 1 of 2  /tmp/t3"), tab_a);
-        assert_ne!(tree_node_id(&third, "pane-c  unavailable"), pane_a);
-        assert_eq!(third.focus, pane_b);
+        assert_eq!(third.focus, tab_b);
     }
 
     #[test]
     fn scrollback_is_a_terminal_description_without_live_alerts() {
-        let mut snapshot = Snapshot::new(PhysicalSize::new(800, 600));
+        let mut snapshot = test_snapshot(PhysicalSize::new(800, 600));
         snapshot.columns = Some(80);
-        snapshot.status.clear();
         for label in [Some("↓ 240 rows"), Some("↓ 1 row"), None] {
             snapshot.scrollback_label = label.map(str::to_owned);
             snapshot.scrollback_rect = label.map(|_| SceneRect {
@@ -5969,7 +5342,7 @@ mod google_quota_tests {
                 scene.quotas.iter().map(|q| q.rect).collect::<Vec<_>>(),
                 without.quotas.iter().map(|q| q.rect).collect::<Vec<_>>()
             );
-            let mut a11y = Snapshot::new(PhysicalSize::new(width, 800));
+            let mut a11y = test_snapshot(PhysicalSize::new(width, 800));
             a11y.set_workspace(Some(&scene));
             let tree = a11y.tree();
             for q in &scene.quotas {

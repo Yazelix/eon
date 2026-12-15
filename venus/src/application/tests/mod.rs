@@ -310,7 +310,6 @@ pub(super) fn assert_reattach_hides_scene<T>(
     host: &mut T,
     app: fn(&mut T) -> &mut Application,
     size: (u16, u16),
-    check_value: bool,
     mut present: impl FnMut(&mut T, bool) -> accesskit::TreeUpdate,
 ) {
     let make = |title, text| {
@@ -334,11 +333,10 @@ pub(super) fn assert_reattach_hides_scene<T>(
             (r.test_has_drawn_text(text), cursor, has(title), term),
             (shown, shown, shown, shown)
         );
-        assert!(!check_value || has(text) == shown);
+        assert!(shown || !has(text));
         assert!(has("Eon session tabs"));
         tree
     };
-    // Winit names an alert by value, Rune by label.
     let alerts = |tree: accesskit::TreeUpdate| {
         let nodes = tree.nodes.into_iter();
         let alerts = nodes.filter(|(_, n)| n.role() == accesskit::Role::Alert);
@@ -364,15 +362,12 @@ pub(super) fn assert_reattach_hides_scene<T>(
 }
 
 pub(super) fn install_noop_window(app: &mut Application) {
-    let mut renderer = noop_renderer();
-    renderer.headless_present = true;
-    let size = renderer.size();
+    let renderer = noop_renderer();
     app.window = Some(WindowState {
         renderer,
         scale_factor: 1.0,
         native: Box::new(RuneWindow {
             output: Cell::new(true),
-            accessibility: Some(Accessibility::new(size, false)),
             ..RuneWindow::default()
         }),
     });

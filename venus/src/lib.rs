@@ -81,8 +81,6 @@ mod system;
 mod transport;
 
 // The library serves the `eon-venus` binary and its integration tests: they use the `pub` items.
-#[cfg(test)]
-pub(crate) use accessibility::Accessibility;
 pub(crate) use accessibility::AccessibilityTarget;
 pub(crate) use input::InputState;
 pub use model::{
@@ -100,20 +98,20 @@ pub(crate) use render::{
     FontSettings, FrameTimings, ImageResync, PaddingColor, PanelHeading, PresentOutcome,
     read_eon_icon,
 };
-#[cfg(test)]
-pub(crate) use scene::SceneGraphics;
 pub(crate) use scene::{
     AttentionFilter, BarItem, CellText, DialogKind, DialogScene, DialogText, DrawCell, DrawCursor,
     DrawRow, DrawStyle, GlyphRun, HeaderText, HeadingAction, HintSection, Hyperlink, LocalClock,
     PaneHeaderAction, ReleaseStage, ShortcutGroup, ShortcutHint, ShortcutHintsScene, ShortcutRow,
     SidebarRow, WindowMenuAction, WorkspaceFocus, WorkspaceHeaderControl, WorkspacePane,
     attention_inbox_hints, shown_workspace, validate_copy_uri, validate_open_uri,
-    workspace_column_width, wrapped_lines,
+    workspace_column_width,
 };
 pub use scene::{
     Color, EonBar, Scene, ScenePlacement, ScenePreview, SceneRect, SidebarView, WorkspaceHit,
     WorkspaceScene,
 };
+#[cfg(test)]
+pub(crate) use scene::{SceneGraphics, wrapped_lines};
 pub(crate) use system::Load;
 pub use system::{
     BarLoad, CpuReadings, CpuTimes, CpuUse, DEFAULT_LOAD, DiskUse, GpuDevice, GpuStatus, GpuUse,

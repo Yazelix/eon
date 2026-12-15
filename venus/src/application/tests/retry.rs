@@ -263,37 +263,6 @@ fn attachment_revision_collision_waits_for_the_new_generation() {
     assert_eq!(presentation.presented_revision(), Some(1));
 }
 
-#[test]
-fn reattach_hides_cached_terminal_from_venus_draw_and_accessibility() {
-    use accesskit::ActivationHandler;
-    let mut app = test_app(&["--workspace", "eon.sock"], Some("stdin-focus-v2"));
-    install_noop_window(&mut app);
-    app.window_focused = true;
-    let _peer = Transport::capture_next();
-    app.handle_workspace(WorkspaceEvent::Response(WorkspaceResponse::Snapshot(
-        chrome::stack_snapshot(&[&["p1"]]),
-    )));
-    assert_reattach_hides_scene(
-        &mut app,
-        |app| app,
-        (16, 1),
-        true,
-        |app, _| {
-            app.render();
-            assert_eq!(app.render_notice, None);
-            let a11y = app
-                .window
-                .as_ref()
-                .unwrap()
-                .native
-                .accessibility
-                .as_ref()
-                .unwrap();
-            a11y.activation().request_initial_tree().unwrap()
-        },
-    );
-}
-
 struct Reap(std::process::Child);
 impl Drop for Reap {
     fn drop(&mut self) {

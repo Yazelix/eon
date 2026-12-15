@@ -1300,20 +1300,6 @@ impl JumpRig {
         self.assert_keys(KeyCode::KeyX, false);
     }
 
-    fn a11y_focus(&mut self, notice: Option<&str>) -> Option<String> {
-        use accesskit::ActivationHandler;
-        let win = self.app.window.as_mut().unwrap();
-        let a11y = win.native.accessibility.as_ref().unwrap();
-        let tree = a11y.activation().request_initial_tree().unwrap();
-        assert!(tree.nodes.len() > 2);
-        assert!(notice.is_none_or(|t| tree.nodes.iter().any(|(_, n)| n.value() == Some(t))));
-        let root = tree.tree.unwrap().root;
-        tree.nodes
-            .iter()
-            .find(|(id, _)| *id == tree.focus && *id != root)
-            .and_then(|(_, n)| n.label().map(str::to_owned))
-    }
-
     fn row_focused(&self) -> bool {
         let scene = self.app.workspace_scene().unwrap();
         scene.sidebar_row("p3").unwrap().focused
@@ -1405,17 +1391,17 @@ fn attention_inbox_jump_projects_focus_and_preserves_chrome_on_rejection() {
     for start in [WorkspaceFocus::Tabs, WorkspaceFocus::Sidebar] {
         let mut rig = JumpRig::new();
         rig.focus_chrome(start);
-        let want = rig.a11y_focus(None).unwrap();
+        assert_eq!(rig.app.projected_focus(), Some(start));
         let ticket = rig.activate(false);
         rig.assert_pending();
         rig.assert_keys(KeyCode::Enter, true);
         assert!(rig.queued.try_recv().is_err());
         assert!(!rig.row_focused());
-        assert_eq!(rig.a11y_focus(None), None);
-        rig.app.window.as_mut().unwrap().renderer.headless_present = false;
-        rig.app.render();
-        let notice = rig.app.render_notice.take().unwrap();
-        assert_eq!(rig.a11y_focus(Some(&notice)), None);
+        assert_eq!(rig.app.projected_focus(), None);
+        rig.app.render_notice = Some("pending error".into());
+        rig.app.refresh_client_view();
+        assert_eq!(rig.app.projected_focus(), None);
+        rig.app.render_notice = None;
         if start == WorkspaceFocus::Sidebar {
             rig.resize(500, false);
             rig.resize(1400, true);
@@ -1432,10 +1418,10 @@ fn attention_inbox_jump_projects_focus_and_preserves_chrome_on_rejection() {
         assert_eq!(rig.app.workspace_focus, start);
         assert!(!JumpRig::saw(&rig.old));
         assert_eq!(rig.row_focused(), start == WorkspaceFocus::Sidebar);
-        assert_eq!(rig.a11y_focus(None).as_deref(), Some(&*want));
+        assert_eq!(rig.app.projected_focus(), Some(start));
         let _ = rig.activate(false);
         rig.focus_chrome(start);
-        assert_eq!(rig.a11y_focus(None).as_deref(), Some(&*want));
+        assert_eq!(rig.app.projected_focus(), Some(start));
         if start == WorkspaceFocus::Sidebar {
             let last = rig.app.workspace_scene().unwrap();
             assert_eq!(last.sidebar_rows().last().unwrap().target, "p3");
