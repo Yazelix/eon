@@ -6571,7 +6571,7 @@ mod tests {
             card_backdrops, push_frameless_backdrop,
             tests::{padding_scene, painted_rects},
         };
-        use eon_workspace_protocol::v52::{Column, Response, Snapshot};
+        use eon_workspace_protocol::v52::{Column, Response, Snapshot, encode_response};
 
         let mut snapshot = popup_sidebar_snapshot();
         let columns = &mut snapshot.tabs[0].columns;
@@ -6607,6 +6607,7 @@ mod tests {
                           zoom,
                           outside: [SceneColor; 2]| {
             let showing = crate::active_popup(snapshot).is_some();
+            encode_response(&Response::Snapshot(snapshot.clone())).unwrap();
             let (scene, peers) = if showing {
                 (&popup_scene, &[][..])
             } else {
@@ -6692,17 +6693,21 @@ mod tests {
         let after_loss = render(&mut model, &snapshot, 5, false, [left, right]);
         assert_eq!(after_loss, during);
 
+        (snapshot.entries[0].id, snapshot.entries[0].label) = ("files".into(), "Files".into());
         let mut other = snapshot.tabs[0].clone();
         other.id = "t2".into();
+        other.pending = true;
         other.columns.clear();
         other.selected_pane = None;
+        other.popups[0].entry = "files".into();
         snapshot.tabs[0].selected_popup = None;
         snapshot.tabs[0].popups.clear();
         snapshot.tabs.push(other);
+        snapshot.workspaces[0].tab_count = 2;
         snapshot.active_tab = "t2".into();
-        let fallback = palette::DARK.terminal_fallback;
-        let popup_only = render(&mut model, &snapshot, 6, false, [fallback; 2]);
-        assert_eq!(popup_only.0, [popup, fallback]);
+        let popup_only = render(&mut model, &snapshot, 6, false, [grey(0); 2]);
+        assert_eq!(popup_only.0, [popup, grey(0)]);
+        assert!(model.column_backgrounds(false, None).is_empty());
         snapshot.active_tab = "t1".into();
         model.apply(Response::Snapshot(snapshot));
         assert_eq!(
@@ -6713,7 +6718,7 @@ mod tests {
 
     #[test]
     fn covered_sidebar_uses_its_tabs_last_leftmost_background() {
-        use eon_workspace_protocol::v52::Response;
+        use eon_workspace_protocol::v52::{Response, encode_response};
 
         let size = PhysicalSize::new(1280, 800);
         let mut renderer = popup_sidebar_renderer();
@@ -6726,17 +6731,20 @@ mod tests {
         let mut generation = 0;
         let mut render = |model: &mut crate::WorkspaceModel, terminal_default| {
             let snapshot = model.snapshot().unwrap();
-            let endpoint = crate::active_popup(snapshot).unwrap().endpoint.clone();
+            encode_response(&Response::Snapshot(snapshot.clone())).unwrap();
+            let active = crate::active_popup(snapshot).map(|popup| popup.endpoint.clone());
             let ws = WorkspaceScene::from_snapshot(snapshot, size, metrics, 0.0, 0.0, |_, text| {
                 (text.into(), text.len() as f32 * metrics.width)
             });
-            model.record_pane_background(Some(&endpoint), Some(&popup));
+            let shown = active.as_deref().map(|endpoint| {
+                model.record_pane_background(Some(endpoint), Some(&popup));
+                &popup
+            });
             ws.column_backgrounds
                 .replace(model.column_backgrounds(false, Some(terminal_default)));
-            let popup = Some(&popup);
             generation += 1;
             renderer.rebuild_if_needed(
-                popup,
+                shown,
                 None,
                 0.0,
                 Some(&ws),
@@ -6748,7 +6756,7 @@ mod tests {
                 "",
                 generation,
             );
-            let cards = card_backdrops(&ws, popup, &[], metrics, renderer.card_stroke_width());
+            let cards = card_backdrops(&ws, shown, &[], metrics, renderer.card_stroke_width());
             let heading = &ws.sidebar_headings[0];
             let ink = renderer
                 .text
@@ -6759,30 +6767,53 @@ mod tests {
             (cards[0].1, cards.last().unwrap().1, ink)
         };
         let mut failures = Vec::new();
-        let mut check = |stage, model: &mut crate::WorkspaceModel, terminal_default, background| {
-            let ink = card_text_ink(Backing::Surface(background), |p| p.primary_text);
-            let expected = (grey(90), background, Color::rgb(ink.r, ink.g, ink.b));
+        let mut check = |stage: &str, model: &mut crate::WorkspaceModel, terminal_default, bg| {
+            let ink = card_text_ink(Backing::Surface(bg), |p| p.primary_text);
+            let primary = model
+                .snapshot()
+                .and_then(crate::active_popup)
+                .map_or(bg, |_| grey(90));
+            let expected = (primary, bg, Color::rgb(ink.r, ink.g, ink.b));
             let actual = render(model, terminal_default);
             if actual != expected {
-                failures.push((stage, actual, expected));
+                failures.push((stage.to_owned(), actual, expected));
             }
         };
-        for (stage, frame_stage, terminal_default) in [
-            ("fresh dark tab", "dark pane frame", grey(0)),
-            ("fresh light tab", "light pane frame", grey(240)),
-        ] {
+        for (theme, default) in [("dark", grey(0)), ("light", grey(240))] {
             let mut snapshot = popup_sidebar_snapshot();
+            let mut pending = snapshot.clone();
+            (pending.entries[0].id, pending.entries[0].label) = ("files".into(), "Files".into());
+            let first = &mut pending.tabs[0];
+            let mut one = first.columns.pop().unwrap();
+            one.panes.truncate(1);
+            one.expanded = one.panes[0].id.clone();
+            first.pending = true;
+            first.selected_pane = None;
+            first.popups[0].entry = "files".into();
+            first.selected_popup = Some("u1".into());
+            let mut model = crate::WorkspaceModel::default();
+            model.apply(Response::Snapshot(pending.clone()));
+            check(&format!("{theme} pending"), &mut model, default, default);
+
+            let first = &mut pending.tabs[0];
+            first.pending = false;
+            first.selected_popup = None;
+            first.selected_pane = Some(one.expanded.clone());
+            first.columns.push(one);
+            model.apply(Response::Snapshot(pending));
+            check(&format!("{theme} esc"), &mut model, default, default);
+
             snapshot.tabs[0].selected_popup = Some("u1".into());
             let mut model = crate::WorkspaceModel::default();
             model.apply(Response::Snapshot(snapshot.clone()));
-            check(stage, &mut model, terminal_default, terminal_default);
+            check(&format!("{theme} fresh"), &mut model, default, default);
 
             snapshot.tabs[0].selected_popup = None;
             model.apply(Response::Snapshot(snapshot.clone()));
             model.record_pane_background(Some(b"/tmp/p2.sock"), Some(&scene(grey(70))));
             snapshot.tabs[0].selected_popup = Some("u1".into());
             model.apply(Response::Snapshot(snapshot));
-            check(frame_stage, &mut model, terminal_default, grey(70));
+            check(&format!("{theme} frame"), &mut model, default, grey(70));
         }
         for level in [0, 32, 240] {
             let terminal_default = grey(0);
@@ -6792,6 +6823,7 @@ mod tests {
             other.columns[0].panes.truncate(1);
             let pane = &mut other.columns[0].panes[0];
             pane.id = "p3".into();
+            pane.label = "p3".into();
             pane.session = "terminal-p3".into();
             pane.endpoint = b"/tmp/p3.sock".to_vec();
             other.columns[0].expanded = "p3".into();

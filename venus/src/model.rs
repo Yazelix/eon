@@ -736,17 +736,18 @@ impl WorkspaceModel {
     pub(crate) fn column_backgrounds(
         &self,
         covered_zoom: bool,
-        covered_sidebar_default: Option<Color>,
+        sidebar_default: Option<Color>,
     ) -> Vec<Option<Color>> {
         let Some(tab) = self.active_tab() else {
             return Vec::new();
         };
-        let covered_default = tab.selected_popup.as_ref().and(covered_sidebar_default);
+        let covered_default = tab.selected_popup.as_ref().and(sidebar_default);
         let leftmost = tab
             .selected_popup
             .as_ref()
             .and_then(|_| self.leftmost_backgrounds.get(&tab.id).copied());
-        tab.columns
+        let mut backgrounds: Vec<_> = tab
+            .columns
             .iter()
             .enumerate()
             .filter(|(_, column)| {
@@ -755,9 +756,15 @@ impl WorkspaceModel {
             .map(|(index, column)| {
                 self.pane_background(column)
                     .or(leftmost.filter(|_| index == 0))
-                    .or(covered_default)
+                    .or(sidebar_default)
             })
-            .collect()
+            .collect();
+        if backgrounds.is_empty()
+            && let Some(default) = covered_default
+        {
+            backgrounds.push(Some(default));
+        }
+        backgrounds
     }
 
     /// The expanded pane of each visible column other than the selected one, as
