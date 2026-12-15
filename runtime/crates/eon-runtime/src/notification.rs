@@ -73,7 +73,7 @@ impl NoticeWindow {
 
 /// The supervisor's requests to the notice.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Command {
+pub(super) enum Command {
     /// The window detached: show its notice, replacing any earlier one.
     Show(NoticeWindow),
     /// The person chose Quit: ask once more.
@@ -739,6 +739,19 @@ mod linux {
             notices.worker = Some(worker);
             notices.attempted = true;
             (notices, receiver)
+        }
+        #[cfg(test)]
+        pub(crate) fn record_events() -> (Self, mpsc::Sender<Event>, impl Fn() -> Option<Command>) {
+            let (notices, receiver) = Self::record_commands();
+            let events = notices.events.0.clone();
+            (notices, events, move || match receiver.try_recv() {
+                Ok(Input::Command(command)) => Some(command),
+                Ok(_) => panic!("unexpected non-command notice input"),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    panic!("notice command channel disconnected")
+                }
+            })
         }
 
         /// Stops the worker, allowing up to `timeout` for detach cleanup.

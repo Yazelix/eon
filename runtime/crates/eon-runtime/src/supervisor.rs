@@ -5760,6 +5760,8 @@ mod tests {
     }
 
     use super::WorkspaceAction;
+    #[cfg(target_os = "linux")]
+    use super::answer_detach_notice as notice_answer;
     use super::apply_session_operation;
     use super::{
         Action, DiagnosticLog, Dispatched, LaunchMode, PairStart, SESSION_CLEANUP_TIMEOUT,
@@ -5771,6 +5773,8 @@ mod tests {
     };
     use crate::admission::Principal;
     use crate::editor::Sockets;
+    #[cfg(target_os = "linux")]
+    use crate::notification::{Command as NoticeCommand, Event as NoticeEvent, Notices};
     use crate::scrollback::{Snapshots, tests::history};
     use crate::sessions::{
         self,
@@ -5779,6 +5783,10 @@ mod tests {
     use crate::test_support::{ChildGuard, TempDir, wait_until};
     use crate::workspace::{LaunchCommand, Session, SessionOperation};
     use orbit_protocol::management::Screen;
+    #[cfg(target_os = "linux")]
+    use orbit_protocol::management::{
+        ClientMessage, FailureCode, ServerMessage, TerminationReason,
+    };
     use std::{
         ffi::OsString,
         fs,
@@ -10883,6 +10891,67 @@ mod tests {
         assert_eq!(tab.selected_popup, None);
         assert_eq!(after.live_terminals, Some(2));
         assert_eq!(shown, Some(expected));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detach_notice_confirm_asks_only_while_detached() {
+        let root = TempDir::new();
+        let (mut state, _peer, _) = leased_window(&root);
+        let (notices, events, commands) = Notices::record_events();
+        state.notices = notices;
+        let window = state.notice_window().unwrap();
+        events.send(NoticeEvent::Confirm).unwrap();
+        assert!(!notice_answer(&mut state, &root, LaunchMode::Workspace));
+        assert_eq!(commands(), Some(NoticeCommand::Confirm(window)));
+        assert_eq!(commands(), None);
+        state.venus = Some(exited_venus(&state.log));
+        events.send(NoticeEvent::Confirm).unwrap();
+        assert!(!notice_answer(&mut state, &root, LaunchMode::Workspace));
+        assert_eq!(commands(), None);
+        assert!(!state.notices.has_pending_event());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detach_notice_quit_stops_a_busy_terminal_without_confirming() {
+        let root = TempDir::new();
+        let (mut state, peer, _, tombstone) =
+            leased_window_at(&root, 1, TerminationReason::ExplicitStop);
+        let (notices, events, commands) = Notices::record_events();
+        state.notices = notices;
+        state.attention = Some(crate::attention::Attention::new(true));
+        let attention = state.attention.as_ref().unwrap();
+        assert!(attention.is_busy(&state.sessions[0], None, Instant::now()));
+        events.send(NoticeEvent::Quit).unwrap();
+        let orbit = sessions::tests::answer(&peer, vec![ServerMessage::Stopped(tombstone)]);
+        assert!(notice_answer(&mut state, &root, LaunchMode::Workspace));
+        assert_eq!(orbit.join().unwrap(), [ClientMessage::Stop]);
+        assert_eq!(commands(), None);
+        assert_eq!(state.stopping, Some(StopReason::StopRequired));
+        assert!(state.sessions.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detach_notice_quit_reports_a_failed_stop_and_keeps_stopping() {
+        let root = TempDir::new();
+        let (mut state, peer, _, _) = leased_window_at(&root, 1, TerminationReason::NaturalExit);
+        let (notices, events, commands) = Notices::record_events();
+        state.notices = notices;
+        let window = state.notice_window().unwrap();
+        events.send(NoticeEvent::Quit).unwrap();
+        let failure = ServerMessage::Failure(orbit_protocol::management::Failure {
+            code: FailureCode::InvalidRequest,
+            detail: "injected stop failure".into(),
+        });
+        let orbit = sessions::tests::answer(&peer, vec![failure]);
+        assert!(!notice_answer(&mut state, &root, LaunchMode::Workspace));
+        assert_eq!(orbit.join().unwrap(), [ClientMessage::Stop]);
+        assert_eq!(commands(), Some(NoticeCommand::Failure(window)));
+        assert_eq!(commands(), None);
+        assert_eq!(state.stopping, Some(StopReason::StopRequired));
+        assert!(!state.may_exit());
     }
 
     #[test]
