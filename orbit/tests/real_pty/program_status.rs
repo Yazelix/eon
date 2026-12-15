@@ -1,4 +1,4 @@
-use crate::management_lease::{Manager, Reply};
+use crate::management_lease::{Manager, Reply, STOP_ANSWER};
 use crate::management_record::suffixed;
 use crate::support::*;
 use orbit_protocol::management::{
@@ -76,6 +76,7 @@ fn until_leads(child: i32, leads: bool) {
 
 /// Stop through the lease ends the run.
 fn stop(mut server: Server, mut lease: Manager) {
+    lease.set_timeout(STOP_ANSWER);
     let reply = lease.send(&ClientMessage::Stop);
     assert!(
         matches!(reply, Reply::Message(ServerMessage::Stopped(_))),

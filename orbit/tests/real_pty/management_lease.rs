@@ -341,6 +341,7 @@ pub fn run() {
 
     // Stop through the lease runs the bounded shutdown: the child is hung up,
     // the lease hears the tombstone, and the server exits 0.
+    winner.set_timeout(STOP_ANSWER);
     match winner.send(&ClientMessage::Stop) {
         Reply::Message(ServerMessage::Stopped(stopped)) => assert_eq!(
             (stopped.reason, stopped.outcome),

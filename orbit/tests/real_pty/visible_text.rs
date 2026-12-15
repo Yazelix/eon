@@ -1,5 +1,5 @@
 use crate::kitty::size;
-use crate::management_lease::{Manager, Reply, leased};
+use crate::management_lease::{Manager, Reply, STOP_ANSWER, leased};
 use crate::management_record::{suffixed, tombstone};
 use crate::support::*;
 use orbit_protocol::{
@@ -137,6 +137,7 @@ impl Driven {
     /// Stops the run through the lease: the lease hears Stopped and the
     /// server exits 0.
     pub fn stop(mut self) {
+        self.lease.set_timeout(STOP_ANSWER);
         let reply = self.lease.send(&ClientMessage::Stop);
         assert!(
             matches!(reply, Reply::Message(ServerMessage::Stopped(_))),
@@ -361,6 +362,7 @@ fn a_stop_finishes_the_answer_first() {
     run.lease.post(&ClientMessage::ReadVisible);
     sleep(0.2);
     signal(run.server.pid(), libc::SIGTERM);
+    run.lease.set_timeout(STOP_ANSWER);
     let text = visible(run.lease.read());
     assert!(text.text == kept.join("\n"), "the answer differs");
     let reply = run.lease.read();
