@@ -68,7 +68,9 @@ Enter the pinned x86_64-linux development environment with `nix develop`.
 It provides Rust/Cargo 1.100.0, formatting and lint tools, Git, `br` 0.7.2,
 `bv` 0.25.2, the prebuilt pinned `libghostty-vt` static library (the shipped
 `ReleaseFast` `-Dcpu=baseline` build via `pkg-config`, deliberately shared by
-dev and tests), native libraries and fonts for Orbit and Venus, and `eon-test`.
+dev and tests), native libraries and fonts for Orbit and Venus, Nushell (for
+runtime tests that paste printed commands into Eon's Nushell), Bun, and
+`eon-test`.
 The Beads binaries come from hash-verified release archives and retain their
 full upstream licenses under `share/licenses/<tool>/LICENSE`, including the
 OpenAI/Anthropic rider.
