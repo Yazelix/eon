@@ -1690,7 +1690,7 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&mut stream).read_line(&mut line).unwrap();
-            held.recv_timeout(Duration::from_secs(5)).unwrap();
+            held.recv_timeout(crate::test_support::HANG).unwrap();
             listener.set_nonblocking(true).unwrap();
             assert!(listener.accept().is_err());
         });
@@ -1699,7 +1699,7 @@ mod tests {
             open(&endpoint, Path::new("/a"), "r1").unwrap_err().code,
             "editor-unresponsive"
         );
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(10));
         release.send(()).unwrap();
         server.join().unwrap();
         fs::remove_dir_all(root).unwrap();

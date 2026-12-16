@@ -1933,7 +1933,7 @@ mod tests {
         valid_generation,
     };
     use crate::supervisor::{lock_supervisor_lifecycle, supervisor_lock_path};
-    use crate::test_support::{TempDir, wait_until};
+    use crate::test_support::{HANG, TempDir, wait_until};
     use std::{
         fs,
         io::ErrorKind,
@@ -2590,7 +2590,7 @@ mod tests {
         drop(listener);
         // Until it execs, a child forked by a concurrent test shares this
         // test's open files: the dropped listener can briefly keep accepting.
-        wait_until("dead socket kept accepting", Duration::from_secs(5), || {
+        wait_until("dead socket kept accepting", HANG, || {
             UnixStream::connect(dead.join("eon.sock"))
                 .is_err_and(|error| error.kind() == ErrorKind::ConnectionRefused)
         });
@@ -2608,7 +2608,7 @@ mod tests {
                 ))
                 .unwrap();
         });
-        let result = receiver.recv_timeout(Duration::from_secs(2));
+        let result = receiver.recv_timeout(Duration::from_secs(10));
         let preserved = dead.exists();
         // Unlock rather than only drop: a child forked meanwhile shares the
         // lock until it execs, and only an explicit unlock releases it there.

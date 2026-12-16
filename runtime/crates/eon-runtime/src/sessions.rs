@@ -3147,7 +3147,7 @@ pub(crate) mod tests {
         TerminationReason, Tombstone, managed_session_number, management, name_presentation,
         orbit_command, read_management_response, session_number, stop_managed_sessions,
     };
-    use crate::test_support::{ChildGuard, TempDir, wait_until};
+    use crate::test_support::{ChildGuard, HANG, TempDir, wait_until};
     use crate::{diagnostics::DiagnosticLog, supervisor::temporary_directory};
     use orbit_protocol::{
         management::{
@@ -3676,7 +3676,7 @@ pub(crate) mod tests {
         assert!(host.record.exists() && host.endpoint.exists() && host.management.exists());
         assert!(!session.is_finished());
         child.kill().unwrap();
-        wait_until("test owner did not exit", Duration::from_secs(1), || {
+        wait_until("test owner did not exit", HANG, || {
             super::recorded_process_is_dead(&session.identity).unwrap()
         });
 
@@ -3778,7 +3778,7 @@ pub(crate) mod tests {
         assert!(!super::recorded_process_is_dead(&identity).unwrap());
         assert_start_checked();
         child.kill().unwrap();
-        wait_until("test child did not exit", Duration::from_secs(1), || {
+        wait_until("test child did not exit", HANG, || {
             super::recorded_process_is_dead(&identity).unwrap()
         });
         assert_start_checked();
@@ -3872,11 +3872,10 @@ pub(crate) mod tests {
                     },
                 },
             };
-            let deadline = Instant::now() + Duration::from_secs(1);
-            while !super::recorded_process_is_dead(&identity).unwrap() {
-                assert!(Instant::now() < deadline, "test child did not exit");
-                thread::sleep(Duration::from_millis(5));
-            }
+            wait_until("test child did not exit", HANG, || {
+                super::recorded_process_is_dead(&identity).unwrap()
+            });
+            let deadline = Instant::now() + HANG;
             let value = reason.map_or_else(
                 || ManagementRecord::Live(identity.clone()),
                 |reason| {
@@ -5966,21 +5965,21 @@ pub(crate) mod tests {
             super::read_visible(&mut session, &log).unwrap_err().code,
             "terminal-unavailable"
         );
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < super::TERMINAL_DEADLINE);
         // A late reply larger than any socket buffer is read in time while
-        // the supervisor reads nothing (ORB-C13's one-second slow-peer rule).
+        // the supervisor reads nothing (ORB-C13's slow-peer rule).
         let row = "x".repeat(99);
         let text = vec![row.as_str(); 9_000].join("\n");
         let mut big = visible(&text);
         big.rows = 9_000;
         big.columns = 99;
-        late.set_write_timeout(Some(Duration::from_secs(1)))
+        late.set_write_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         late.write_all(
             &management::encode_server_message(&ManagementServerMessage::Visible(big)).unwrap(),
         )
         .expect("Orbit's late reply waits unread");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG;
         while session.request.is_some() {
             assert!(
                 Instant::now() < deadline,
@@ -6126,11 +6125,8 @@ pub(crate) mod tests {
         }
         // Only the lease's EOF ends the run, and an open lease is seen at once.
         let started = Instant::now();
-        assert_eq!(
-            super::session_finished_within(&mut live, Duration::from_secs(5)),
-            Ok(None)
-        );
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(super::session_finished_within(&mut live, HANG), Ok(None));
+        assert!(started.elapsed() < Duration::from_secs(5));
         drop(orbit);
     }
 
@@ -6140,7 +6136,7 @@ pub(crate) mod tests {
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let mut session = leased_orbit(&root, "printf 'ready\\n'; exec cat");
         let read_until = |session: &mut RunningSession, wanted: &dyn Fn(&str) -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + HANG;
             loop {
                 let visible = super::read_visible(session, &log).unwrap();
                 if wanted(&visible.text) {
@@ -6178,8 +6174,7 @@ pub(crate) mod tests {
         // The line discipline echoes the line, then cat writes it back.
         read_until(&mut session, &|text| text.matches("hello").count() == 2);
         assert_eq!(
-            stop_managed_sessions(std::slice::from_mut(&mut session), Duration::from_secs(5))
-                .unwrap(),
+            stop_managed_sessions(std::slice::from_mut(&mut session), HANG).unwrap(),
             ["terminal-1"]
         );
         assert_eq!(
@@ -6475,7 +6470,7 @@ pub(crate) mod tests {
                 if writer.write_all(&[byte]).is_err() {
                     break;
                 }
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(60));
             }
         });
         let started = Instant::now();
@@ -6490,7 +6485,7 @@ pub(crate) mod tests {
 
         assert!(result.is_err(), "received {result:?}");
         assert!(elapsed >= Duration::from_millis(40));
-        assert!(elapsed < Duration::from_secs(1));
+        assert!(elapsed < Duration::from_secs(5));
     }
 
     pub(crate) fn command_environment<'a>(

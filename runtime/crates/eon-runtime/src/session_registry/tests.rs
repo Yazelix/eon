@@ -926,7 +926,7 @@ fn c38_lock_contention_is_immediately_busy_without_mutating_state() {
     let allocator = fs::read(registry.root.join("allocator.json")).unwrap();
     let start = Instant::now();
     let error = registry.create(None).unwrap_err();
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < super::BUSY_RETRY_LIMIT);
     assert!(error.busy);
     assert_eq!(
         registry

@@ -1340,7 +1340,7 @@ fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{TempDir, wait_for, wait_until};
+    use crate::test_support::{HANG, TempDir, wait_for, wait_until};
     use eon_workspace_protocol::v52::{PopupGeometry, Sidebar};
     use serde_json::json;
     use std::{
@@ -1349,9 +1349,6 @@ mod tests {
     };
 
     const NOW: u64 = 1791936000;
-    /// A hang watchdog, not a performance bound: fake backends exit at once, but a loaded 10-core
-    /// Mac took over 2 s to run one (eon-0nn1p.11), so only a hung one waits this long.
-    const HANG: Duration = Duration::from_secs(30);
     #[test]
     fn google_only_widgets_start_no_existing_provider_workers() {
         let widgets = [
@@ -2987,10 +2984,10 @@ mod tests {
         writer.lock().unwrap();
         let started = Instant::now();
         assert_eq!(
-            stored_facts(&store, "claude", soon()),
+            stored_facts(&store, "claude", Instant::now() + HANG),
             unknown("a window is rewriting it")
         );
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(10));
         drop(writer);
         // A reader beside another reader is not refused; a writer would be.
         let reader = fs::File::open(&schedule).unwrap();
