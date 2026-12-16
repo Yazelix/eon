@@ -212,13 +212,6 @@ impl Pairs {
         Ok(())
     }
 
-    fn hide(&mut self, marker: &Path, log: &DiagnosticLog) -> Option<LeaveStep> {
-        if let Err(error) = self.finish_start(marker) {
-            log.note_once(&error);
-        }
-        self.leaving.remove(marker).map(|_| LeaveStep::Done)
-    }
-
     fn screen(&mut self, marker: &Path, now: Instant, log: &DiagnosticLog) -> Screen {
         let ready = marker_identity(marker);
         if let Some(startup) = self.starting.get(marker) {
@@ -282,10 +275,6 @@ pub(crate) fn quick_search_admitted(marker: &Path, now: Instant) {
     if let Some(startup) = pairs().starting.get_mut(marker) {
         startup.deadline = Some(now + START_RECOVERY);
     }
-}
-
-pub(crate) fn hide(marker: &Path, log: &DiagnosticLog) {
-    pairs().hide(marker, log);
 }
 
 pub(crate) fn quick_search_settled(marker: &Path) -> Result<(), String> {
@@ -464,7 +453,11 @@ fn advance_leave(
 ) -> Option<LeaveStep> {
     let mut pairs = pairs();
     if !shown {
-        return pairs.hide(marker, log);
+        // End a pending leave while keeping a starting request registered until
+        // its ready token, failure, exit or recovery bound settles it.
+        let step = pairs.leaving.remove(marker).map(|_| LeaveStep::Done);
+        pairs.screen(marker, now, log);
+        return step;
     }
     let screen = pairs.screen(marker, now, log);
     let step = pairs.leaving.get_mut(marker)?.step(screen, now);
@@ -696,7 +689,9 @@ fn run_reveal_ya(
     Err(format!("{action} timed out waiting for the Files pair"))
 }
 
-/// Forgets the leave of the pair at `marker`: writing its key failed for good.
+/// Forgets the leave of the pair at `marker`: its leave key failed for good, its
+/// pair is hidden unshown, or an accepted Project action cancels a pending leave
+/// while quick search starts.
 pub(crate) fn forget_leave(marker: &Path) {
     pairs().leaving.remove(marker);
 }
@@ -1209,9 +1204,9 @@ mod tests {
         }
     }
 
-    /// A leave asked for twice keeps its first state; one asked for while
-    /// quick search starts waits for readiness. A replacement, a hide or a
-    /// terminal ending cancels the leave.
+    /// A leave asked for twice keeps its first state, and one asked for while
+    /// quick search starts waits for readiness. Hiding or a new request
+    /// cancels the leave while a starting request stays until fzf listens.
     #[test]
     fn a_pending_leave_is_kept_once_and_ended_by_hiding_or_a_new_quick_search() {
         let root = TempDir::new();
@@ -1238,8 +1233,7 @@ mod tests {
         assert!(pending_marker(&path, "1-1-1").exists());
         leave_requested(&path);
         assert_eq!(step(false, now), Some(LeaveStep::Done));
-        assert!(!pending_marker(&path, "1-1-1").exists());
-        assert_eq!(quick_search_state(&path, now, &log), (false, false));
+        quick_search_settled(&path).unwrap();
 
         let late = now + LEAVE_BOUND + RESEND;
         fs::write(&path, "").unwrap();
@@ -1256,6 +1250,57 @@ mod tests {
         leave_requested(&path);
         forget_leave(&path);
         assert_eq!(step(true, now), None);
+    }
+
+    /// Hiding a starting pair keeps its request until fzf listens, fails, exits or its bound expires.
+    #[test]
+    fn hiding_a_starting_pair_keeps_its_request_until_it_listens_or_settles() {
+        let root = TempDir::new();
+        let path = root.join("terminal-2.quick");
+        let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
+        let now = Instant::now();
+        let token = "1-1-1";
+        let pending = pending_marker(&path, token);
+        quick_search_requested(&path, token, Some(now)).unwrap();
+        assert_eq!(advance_leave(&path, false, now, &log), None);
+        assert!(pending.exists());
+        assert!(pairs().starting.contains_key(&path));
+        leave_requested(&path);
+        assert_eq!(advance_leave(&path, true, now, &log), Some(LeaveStep::Wait));
+        fs::write(&path, token).unwrap();
+        assert_eq!(advance_leave(&path, true, now, &log), Some(LeaveStep::Send));
+        assert!(!pending.exists());
+        fs::remove_file(&path).unwrap();
+        assert_eq!(advance_leave(&path, true, now, &log), Some(LeaveStep::Done));
+        quick_search_requested(&path, "1-1-2", Some(now)).unwrap();
+        assert_eq!(advance_leave(&path, false, now, &log), None);
+        fail_dispatch(&pending_marker(&path, "1-1-2"), "late failure", &log);
+        assert_eq!(advance_leave(&path, false, now, &log), None);
+        assert!(!pairs().starting.contains_key(&path));
+        quick_search_requested(&path, "1-1-3", Some(now)).unwrap();
+        assert_eq!(advance_leave(&path, false, now, &log), None);
+        leave_requested(&path);
+        fs::remove_file(pending_marker(&path, "1-1-3")).unwrap();
+        assert!(matches!(
+            advance_leave(&path, true, now, &log),
+            Some(LeaveStep::Expired(_))
+        ));
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert!(!pairs().starting.contains_key(&path));
+        assert!(!pairs().leaving.contains_key(&path));
+        quick_search_requested(&path, "1-1-4", Some(now)).unwrap();
+        assert_eq!(advance_leave(&path, false, now, &log), None);
+        assert_eq!(
+            advance_leave(&path, false, now + START_RECOVERY, &log),
+            None
+        );
+        assert!(!pairs().starting.contains_key(&path));
+        assert!(!pending_marker(&path, "1-1-4").exists());
+        quick_search_requested(&path, "1-1-5", Some(now)).unwrap();
+        fs::write(&path, "1-1-5").unwrap();
+        assert_eq!(advance_leave(&path, false, now, &log), None);
+        assert!(!pending_marker(&path, "1-1-5").exists() && !any_pending_in(&root));
+        assert!(path.exists());
     }
 
     /// A supervisor prunes only its runtime, even with no live pairs; another

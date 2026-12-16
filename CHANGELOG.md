@@ -540,6 +540,10 @@ names the old key and its replacement.
 - A fast second Alt+Z no longer hides a quick search that is still starting,
   or dismisses a pending tab, and shortcuts no longer wait up to 25 ms for
   the window's idle turn (`eon-quick-search-parity-23y9.11`).
+- Hiding a Files pair whose quick search is still starting keeps the starting
+  request until its fzf listens, fails or exits. A quick Alt+Z reuses it, and
+  a quick Alt+Shift+Y shows Files after the delayed quick search leaves,
+  without a duplicate search (`eon-quick-search-parity-23y9.10`).
 - A multi-line selection highlights only the text it copies, with one cell
   after each line break it crosses, instead of lighting up the empty rest of
   short rows (`eon-jur9p`).

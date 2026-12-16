@@ -5678,32 +5678,38 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
     window.stop_generation(&mut supervisor);
 }
 
-/// A quick search closed with Esc before its fzf answered a key stops
-/// counting as starting once its pair is hidden: the next Alt+Z asks for
-/// quick search again, and Alt+Shift+Y shows Files without leaving a quick
-/// search that is not coming (EON-C18).
+/// A quick search that is still starting keeps its request when its pair is
+/// hidden: Alt+Z reuses it, Alt+Shift+Y waits for fzf to listen, and a later
+/// Alt+Z cancels that pending leave while Project stays shown (EON-C18).
 #[test]
-fn hiding_a_starting_quick_search_lets_the_next_key_ask_again() {
+fn hiding_a_starting_quick_search_keeps_its_request_until_the_next_key() {
     let window = PairWindow::new();
     let mut supervisor = window.spawn(&[]);
     let id = prepare_hotkey_pair(&window);
     let invoke = |id, entry| first_pair_shown(&window.invoke_popup(id, entry, Some("u1")));
+    let leaves = || leave_keys(&window.root.join("input.log"), "terminal-2");
 
     // Alt+Z, Esc (the pair's `eon popup hide`), Alt+Z before fzf reports ready.
     assert!(invoke("z-show", "project"));
-    window.expect_quick_dispatch("terminal-2", id, 1);
+    let token = window.expect_quick_dispatch("terminal-2", id, 1);
     assert!(window.eon(&["popup", "hide", "u1"]).status.success());
     assert!(invoke("z-again", "project"));
-    window.expect_quick_dispatch("terminal-2", id, 2);
-    // Esc, then Alt+Shift+Y: Files shows and no fzf is asked to leave.
+    // Esc, Alt+Shift+Y shows Files and queues its leave, then Alt+Z cancels
+    // that pending leave before fzf listens.
     assert!(window.eon(&["popup", "hide", "u1"]).status.success());
-    assert!(invoke("y-show", "files"));
-    let quick = QuickSearch::up(&window, "terminal-2", None);
+    assert!(invoke("y-wait", "files"));
+    assert!(invoke("z-cancel", "project"));
+    let quick = QuickSearch::up(&window, "terminal-2", Some(&token));
     settle_supervisor_turns(&window);
-    assert!(window.pending_quick("terminal-2").is_none());
-    assert_eq!(quick.leaves(), 0);
-    assert_eq!(window.quick_dispatches().len(), 2);
-    quick.end(&window);
+    assert_eq!((window.quick_dispatches().len(), leaves()), (1, 0));
+    let settled = window.inspect("z-settled");
+    assert_eq!(settled.tabs[0].selected_popup.as_deref(), Some("u1"));
+    assert!(quick.marker.exists() && window.pending_quick("terminal-2").is_none());
+    // Esc, then Alt+Shift+Y: Files shows and leaves the ready search.
+    assert!(window.eon(&["popup", "hide", "u1"]).status.success());
+    assert!(invoke("y-leave", "files"));
+    quick.finish_leave(&window);
+    assert_eq!(window.quick_dispatches().len(), 1);
     window.stop_generation(&mut supervisor);
 }
 

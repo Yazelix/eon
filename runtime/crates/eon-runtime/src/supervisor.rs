@@ -35,8 +35,8 @@ use eon_workspace_protocol::launch::{
 };
 use eon_workspace_protocol::v52::{
     Action, Availability, BusyTerminals, CloseConsent, CloseEnd, CloseScope, CloseTerminal,
-    Editing, Ended, FILES_ENTRY, Failure, Focus, InvokeIntent, LifecycleResponse, Request,
-    Response, Runtime, Screen, SendTarget, Sent, Snapshot, TargetId, TerminalHistory,
+    Editing, Ended, FILES_ENTRY, Failure, Focus, InvokeIntent, LifecycleResponse, PROJECT_ENTRY,
+    Request, Response, Runtime, Screen, SendTarget, Sent, Snapshot, TargetId, TerminalHistory,
     TerminalInput, TerminalKey, TerminalText, UntrackedRun, VERSION, WindowEntry, WindowState,
     WorkspaceAction, WorkspaceTarget,
 };
@@ -2307,11 +2307,11 @@ fn fail_edits(streams: impl IntoIterator<Item = Option<UnixStream>>, detail: &st
     }
 }
 
-fn hide_unshown_pairs(workspace: &WorkspaceSet, sessions: &[RunningSession], log: &DiagnosticLog) {
+fn hide_unshown_pairs(workspace: &WorkspaceSet, sessions: &[RunningSession]) {
     if pair::any_pending() {
         for (session, shown) in workspace.pairs() {
             if !shown && let Some(running) = sessions.iter().find(|item| item.id == session) {
-                pair::hide(&pair::marker(&running.endpoint), log);
+                pair::forget_leave(&pair::marker(&running.endpoint));
             }
         }
     }
@@ -2446,7 +2446,7 @@ impl SupervisorState {
                         }
                         other => unreachable!("finish_edit_reuse only stops popups: {other:?}"),
                     })?;
-                    hide_unshown_pairs(ws, &self.sessions, &self.log);
+                    hide_unshown_pairs(ws, &self.sessions);
                     self.workspace_snapshot_in(Some(&reuse.workspace))
                 })
                 .map_or_else(Response::Failure, Response::Snapshot);
@@ -4921,7 +4921,8 @@ fn dispatch_registered_request(
                         let (dispatched, switch) =
                             pair::plan(entry, *intent, shown, quick, starting);
                         *intent = dispatched;
-                        Some((switch, id, session.to_owned(), marker))
+                        let cancel_leave = entry.as_str() == PROJECT_ENTRY && starting;
+                        Some((switch, id, session.to_owned(), marker, cancel_leave))
                     }),
                 _ => None,
             };
@@ -5043,7 +5044,7 @@ fn dispatch_registered_request(
                     &mut operate,
                 ),
             };
-            hide_unshown_pairs(workspace, &state.sessions, &state.log);
+            hide_unshown_pairs(workspace, &state.sessions);
             if let Some(snapshot) = snapshot {
                 settle_snapshot(
                     &mut state.scrollback,
@@ -5065,8 +5066,11 @@ fn dispatch_registered_request(
                 record_visit(inputs, config, &state.log, &directory, &mut state.visits);
             }
             if result.is_ok()
-                && let Some((switch, id, session, marker)) = pair_switch
+                && let Some((switch, id, session, marker, cancel_leave)) = pair_switch
             {
+                if cancel_leave {
+                    pair::forget_leave(&marker);
+                }
                 let ya = inputs.managed.shell_bin.as_ref().map(|bin| bin.join("ya"));
                 state
                     .pair_dispatches
@@ -11110,7 +11114,7 @@ mod tests {
     }
 
     #[test]
-    fn hiding_files_cancels_startup_and_leave_in_the_action_reply() {
+    fn hiding_files_keeps_startup_and_cancels_leave_in_the_action_reply() {
         use eon_workspace_protocol::v52::Response;
 
         let (root, pair_root) = (TempDir::private(), TempDir::new());
@@ -11137,8 +11141,10 @@ mod tests {
         );
         let reply = dismiss_picker(&mut state, &inputs, &root);
         let pending_at_reply = pending.exists();
+        let starting_at_reply =
+            crate::pair::quick_search_state(&marker, Instant::now(), &state.log);
         let leave_at_reply =
-            crate::pair::drive_leave(&mut state.sessions[0], true, Instant::now(), &state.log);
+            crate::pair::drive_leave(&mut state.sessions[0], false, Instant::now(), &state.log);
         stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap();
         let super::ControlResponse::Workspace(reply) = reply else {
             panic!("hide returned a lifecycle reply");
@@ -11148,9 +11154,10 @@ mod tests {
             "{reply:?}"
         );
         assert!(
-            !pending_at_reply,
-            "the hide reply left the startup ticket live"
+            pending_at_reply,
+            "the hide reply cleared the startup ticket"
         );
+        assert_eq!(starting_at_reply, (true, true));
         assert_eq!(leave_at_reply, None);
     }
 
