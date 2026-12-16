@@ -593,8 +593,9 @@ fn workspace_pick_arguments(output: &str) -> Option<Vec<&str>> {
 /// `eon agent`'s quota facts (EON-C40), in the session JSON's projection. Each provider's
 /// snapshot and failure come from the calling terminal's window, which gets at most half the
 /// time left; a provider that window does not supply, because it cannot answer or has neither
-/// for it, comes from the quota store windows share. `quota_source` names each provider's
-/// source (`window ID` or `store`) and `quota_unreadable` why no source has one.
+/// for it, comes from the quota store windows share, which supplies every provider when there
+/// is no calling terminal. `quota_source` names each provider's source (`window ID` or `store`)
+/// and `quota_unreadable` why no source has one.
 pub fn quota_facts_json(inputs: &Inputs, deadline: Instant) -> Result<String, String> {
     let now = Instant::now();
     let window = caller_window(
@@ -662,17 +663,20 @@ pub fn quota_facts_json(inputs: &Inputs, deadline: Instant) -> Result<String, St
 }
 
 /// The calling terminal's window's session snapshot and full ID, inspected by `deadline`.
+/// Without a calling terminal, no window supplies quota facts.
 fn caller_window(inputs: &Inputs, deadline: Instant) -> Result<(Snapshot, String), String> {
-    let caller = calling_terminal().map_err(|error| error.detail)?;
+    let Some(caller) = calling_terminal().map_err(|error| error.detail)? else {
+        return Err("no calling Eon terminal".into());
+    };
     let target = WorkspaceTarget {
         deadline: Some(deadline),
         ..WorkspaceTarget::default()
     };
     let resolved =
-        resolve_workspace(inputs, target, caller.as_deref()).map_err(|error| error.detail)?;
+        resolve_workspace(inputs, target, Some(&caller)).map_err(|error| error.detail)?;
     match send_action_from_until(
         &resolved.socket,
-        caller,
+        Some(caller),
         Action::Workspace(WorkspaceAction::Inspect),
         deadline,
     ) {

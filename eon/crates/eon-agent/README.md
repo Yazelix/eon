@@ -380,8 +380,9 @@ Custom popup and headless argv remain your explicit command choices too.
   `timeout_seconds` (default 30) covers the whole native read, including
   discovery and inspection; the caller's window gets at most half of it. A
   provider that window does not supply (it runs another EONW, cannot be
-  reached or answer in time, or has no facts for that provider) is read from
-  the quota store Eon's windows share, without calling the provider: Claude's
+  reached or answer in time, or has no facts for that provider), or every
+  provider when there is no calling Eon terminal, is read from the quota store
+  Eon's windows share, without calling the provider: Claude's
   recorded failure comes with it and an unreadable failure record refuses it,
   and a stored Codex reading counts only while at most 120 s old. Native
   readers never invoke an incompatible generation's recorded launcher. Each

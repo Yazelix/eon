@@ -29196,8 +29196,12 @@ fn agent_native_quota_matches_session_json_for_stored_facts_without_spawning_eon
             },
         );
         let mut command = window.command(&[]);
-        command.env("EON_CODEXBAR", &collector);
+        command
+            .arg("--dir")
+            .arg(&window.launch)
+            .env("EON_CODEXBAR", &collector);
         let mut supervisor = window.start_ready(command);
+        let caller = terminal_caller(&window.generation().join("orbit.sock"));
         let generation = window.generation();
         if failed {
             wait_for_snapshot(&window.control(), "quota-failure", |snapshot| {
@@ -29234,6 +29238,7 @@ fn agent_native_quota_matches_session_json_for_stored_facts_without_spawning_eon
             .args(["agent", "status", "--json"])
             .env("EON_RUNTIME_DIR", &window.runtime)
             .env("EON_CONFIG_HOME", &window.config)
+            .env("EON_TERMINAL", &caller)
             .env("PATH", path)
             .output()
             .unwrap();
@@ -29337,6 +29342,7 @@ fn agent_native_quota_matches_session_json_for_stored_facts_without_spawning_eon
                 .arg(&prompt)
                 .env("EON_RUNTIME_DIR", &window.runtime)
                 .env("EON_CONFIG_HOME", &window.config)
+                .env("EON_TERMINAL", &caller)
                 .output()
                 .unwrap();
             let stderr = String::from_utf8_lossy(&launch.stderr);
@@ -29370,8 +29376,9 @@ fn write_native_quota_config(root: &Path) {
 }
 
 /// A supervisor of this EONW for generation `id` that answers runtime inspection after
-/// `runtime_delay` and session inspection with `snapshot` after `inspect_delay`, until the
-/// returned flag is set.
+/// `runtime_delay` and session inspection with `snapshot` after `inspect_delay`, except that
+/// the first `prompt_inspects` Inspects answer at once (caller validation), until the returned
+/// flag is set; joining it returns how many Inspects it answered.
 #[cfg(target_os = "linux")]
 fn native_quota_window(
     runtime: &Path,
@@ -29379,7 +29386,11 @@ fn native_quota_window(
     mut snapshot: Snapshot,
     runtime_delay: Duration,
     inspect_delay: Duration,
-) -> (Arc<std::sync::atomic::AtomicBool>, thread::JoinHandle<()>) {
+    prompt_inspects: usize,
+) -> (
+    Arc<std::sync::atomic::AtomicBool>,
+    thread::JoinHandle<usize>,
+) {
     let listener = generation_listener(runtime, id);
     listener.set_nonblocking(true).unwrap();
     snapshot.generation = id.to_owned();
@@ -29390,6 +29401,7 @@ fn native_quota_window(
     let stop = done.clone();
     let id = id.to_owned();
     let server = thread::spawn(move || {
+        let mut inspects = 0;
         while !stop.load(Ordering::SeqCst) {
             let (mut stream, _) = match listener.accept() {
                 Ok(peer) => peer,
@@ -29410,13 +29422,17 @@ fn native_quota_window(
                         .unwrap()
                 }
                 ProtocolAction::Workspace(Action::Inspect) => {
-                    thread::sleep(inspect_delay);
+                    inspects += 1;
+                    if inspects > prompt_inspects {
+                        thread::sleep(inspect_delay);
+                    }
                     encode_response(&Response::Snapshot(snapshot.clone())).unwrap()
                 }
                 other => panic!("{other:?}"),
             };
             let _ = stream.write_all(&response);
         }
+        inspects
     });
     (done, server)
 }
@@ -29510,12 +29526,12 @@ fn write_native_quota_backends(root: &Path, timeout_seconds: u64) {
 
 /// `eon agent status --json` for the backends beside `runtime`, with the Eon state in `state`.
 #[cfg(target_os = "linux")]
-fn native_quota_status(runtime: &Path, state: &Path) -> serde_json::Value {
+fn native_quota_status(runtime: &Path, state: &Path, caller: Option<&str>) -> serde_json::Value {
     let output = routed_eon(
         runtime,
         state,
         &["agent", "status", "--json"],
-        None,
+        caller,
         None,
         b"",
     );
@@ -29548,18 +29564,23 @@ fn native_quota_deadline_bounds_the_window_and_leaves_time_for_the_store() {
             snapshot,
             Duration::from_millis(runtime_delay),
             Duration::from_millis(inspect_delay),
+            1,
         );
         let started = Instant::now();
-        let actual = native_quota_status(&runtime, &root.join("state"));
+        let actual = native_quota_status(&runtime, &root.join("state"), Some("terminal-1.run-1"));
         let elapsed = started.elapsed();
         done.store(true, Ordering::SeqCst);
-        server.join().unwrap();
+        let inspects = server.join().unwrap();
+        if (runtime_delay, inspect_delay) == (0, 1500) {
+            assert!(inspects >= 2, "Inspects answered: {inspects}");
+        }
         assert!(
             elapsed < Duration::from_secs(2),
             "native read took {elapsed:?}"
         );
         // The window gets half the 1 s reader deadline, so the store, absent here, still answers
-        // inside it: the reading names both reasons rather than `check timed out`.
+        // inside it: the reading names both reasons rather than `check timed out`. Caller
+        // validation answers promptly, leaving the deadline to the final quota inspection.
         let problem = actual[0]["implement"].as_str().unwrap();
         let store = root.join("state/eon/quota/codex.json");
         assert!(
@@ -29588,7 +29609,7 @@ fn native_quota_refuses_another_eonw_without_running_its_recorded_launcher() {
     recording_eon(&launcher, &marker);
     record_window_identity(&runtime, &id, OTHER_BUILD, OTHER_BUILD, Some(&launcher));
     write_native_quota_config(&root);
-    let actual = native_quota_status(&runtime, &root.join("state"));
+    let actual = native_quota_status(&runtime, &root.join("state"), Some("terminal-1.run-1"));
     let problem = actual[0]["implement"].as_str().unwrap();
     // Without a stored reading, the message names both sources' reasons.
     assert!(
@@ -29633,7 +29654,7 @@ fn native_quota_reads_the_store_when_the_callers_window_runs_another_eonw() {
     stored_claude_schedule(&state, None);
     let before = tree_listing(&[&runtime, &state]);
 
-    let actual = native_quota_status(&runtime, &state);
+    let actual = native_quota_status(&runtime, &state, Some("terminal-1.run-1"));
     for (index, provider) in ["codex", "claude"].into_iter().enumerate() {
         assert_eq!(actual[index]["implement"], "available", "{actual}");
         assert_eq!(
@@ -29653,7 +29674,7 @@ fn native_quota_reads_the_store_when_the_callers_window_runs_another_eonw() {
             OsStr::new("--dry-run"),
             prompt.as_os_str(),
         ],
-        None,
+        Some("terminal-1.run-1"),
         None,
         b"",
     );
@@ -29767,7 +29788,7 @@ fn native_quota_store_refuses_what_a_window_would_not_admit() {
     for (case, prepare, codex, claude) in cases {
         let state = root.join(format!("state-{}", case.replace(' ', "-")));
         prepare(&state);
-        let actual = native_quota_status(&runtime, &state);
+        let actual = native_quota_status(&runtime, &state, Some("terminal-1.run-1"));
         for (index, expected) in [codex, claude].into_iter().enumerate() {
             let problem = actual[index]["implement"].as_str().unwrap();
             // Claude's facts beside its newer recorded failure are marked stale.
@@ -29835,7 +29856,8 @@ fn native_quota_store_admits_one_launch_on_a_stale_claude_reading() {
     let before = tree_listing(&[&runtime, &state]);
     let ledger = root.join("admissions.json");
 
-    let status = native_quota_status(&runtime, &state);
+    let caller = Some("terminal-1.run-1");
+    let status = native_quota_status(&runtime, &state, caller);
     assert_eq!(status[1]["implement"], "available", "{status}");
     let stale = &status[1]["reading"]["source"]["stale"];
     assert_eq!(stale["failure"], "provider_error", "{status}");
@@ -29860,7 +29882,7 @@ fn native_quota_store_admits_one_launch_on_a_stale_claude_reading() {
             arguments.push(OsStr::new("--dry-run"));
         }
         arguments.push(prompt.as_os_str());
-        routed_eon(&runtime, &state, &arguments, None, None, b"")
+        routed_eon(&runtime, &state, &arguments, caller, None, b"")
     };
     let dry = launch(true);
     assert!(dry.status.success(), "{dry:?}");
@@ -29928,7 +29950,7 @@ fn native_quota_reads_the_store_inside_the_deadline_when_the_window_never_answer
     stored_quota_reading(&state, "codex", observed, 80);
     stored_quota_reading(&state, "claude", observed, 70);
     stored_claude_schedule(&state, None);
-    let actual = native_quota_status(&runtime, &state);
+    let actual = native_quota_status(&runtime, &state, Some("terminal-1.run-1"));
     // Each backend's 2 s deadline holds: a reading past it would say `check timed out`.
     for index in 0..2 {
         assert_eq!(actual[index]["implement"], "available", "{actual}");
@@ -29938,11 +29960,12 @@ fn native_quota_reads_the_store_inside_the_deadline_when_the_window_never_answer
     fs::remove_dir_all(root).unwrap();
 }
 
-/// A window without a provider's chip supplies the providers it has; the store fills the rest,
-/// and each reading names its own source.
+/// A calling terminal reads its own window's facts over conflicting store readings; without a
+/// calling terminal, the shared store supplies them even while the `default` window runs, and
+/// a launch picks from the store (EON-C40).
 #[cfg(target_os = "linux")]
 #[test]
-fn native_quota_fills_only_the_providers_the_window_lacks_from_the_store() {
+fn native_quota_selects_window_for_a_caller_and_store_without_one() {
     let root = temporary_directory();
     let runtime = root.join("r");
     let state = root.join("state");
@@ -29954,7 +29977,7 @@ fn native_quota_fills_only_the_providers_the_window_lacks_from_the_store() {
         observed_at: now - 5,
         windows: vec![eon_workspace_protocol::v52::QuotaWindow {
             duration_minutes: 300,
-            remaining_percent: 90,
+            remaining_percent: 10,
             resets_at: None,
             scope: None,
         }],
@@ -29963,24 +29986,57 @@ fn native_quota_fills_only_the_providers_the_window_lacks_from_the_store() {
     snapshot.claude_quota = None;
     snapshot.claude_quota_failure = None;
     let (done, server) =
-        native_quota_window(&runtime, &id, snapshot, Duration::ZERO, Duration::ZERO);
+        native_quota_window(&runtime, &id, snapshot, Duration::ZERO, Duration::ZERO, 1);
     write_native_quota_backends(&root, 5);
-    stored_quota_reading(&state, "codex", now - 20, 50);
+    stored_quota_reading(&state, "codex", now - 20, 80);
     stored_quota_reading(&state, "claude", now - 20, 70);
     stored_claude_schedule(&state, None);
-    let actual = native_quota_status(&runtime, &state);
+    let with_caller = native_quota_status(&runtime, &state, Some("terminal-1.run-1"));
+    let callerless = native_quota_status(&runtime, &state, None);
+    let prompt = root.join("prompt");
+    fs::write(&prompt, "work").unwrap();
+    let launch = routed_eon(
+        &runtime,
+        &state,
+        &[
+            OsStr::new("agent"),
+            OsStr::new("launch"),
+            OsStr::new("--only"),
+            OsStr::new("codex"),
+            OsStr::new("--dry-run"),
+            prompt.as_os_str(),
+        ],
+        None,
+        None,
+        b"",
+    );
     done.store(true, Ordering::SeqCst);
     server.join().unwrap();
-    assert_eq!(actual[0]["implement"], "available", "{actual}");
     assert_eq!(
-        actual[0]["reading"]["source"],
-        serde_json::json!({"account": "codex", "observed_at": (now - 5) * 1000, "via": "window w-default"}),
+        with_caller[0]["implement"],
+        "quota limit on account codex: 300m/0 left 10% (min_remaining >= 20%)",
+        "{with_caller}"
     );
-    assert_eq!(actual[0]["reading"]["remaining"]["300m/0"], 90.0);
-    assert_eq!(actual[1]["implement"], "available", "{actual}");
     assert_eq!(
-        actual[1]["reading"]["source"],
-        serde_json::json!({"account": "claude", "observed_at": (now - 20) * 1000, "via": "store"}),
+        with_caller[0]["reading"]["source"],
+        serde_json::json!({"account": "codex", "observed_at": (now - 5) * 1000, "via": "window w-default"}),
+        "{with_caller}"
+    );
+    assert_eq!(with_caller[0]["reading"]["remaining"]["300m/0"], 10.0);
+    let store = |account: &str| serde_json::json!({"account": account, "observed_at": (now - 20) * 1000, "via": "store"});
+    assert_eq!(with_caller[1]["implement"], "available", "{with_caller}");
+    assert_eq!(with_caller[1]["reading"]["source"], store("claude"));
+    assert_eq!(callerless[0]["implement"], "available", "{callerless}");
+    assert_eq!(callerless[0]["reading"]["source"], store("codex"));
+    assert_eq!(callerless[0]["reading"]["remaining"]["300m/0"], 80.0);
+    assert_eq!(callerless[1]["implement"], "available", "{callerless}");
+    assert_eq!(callerless[1]["reading"]["source"], store("claude"));
+    assert!(launch.status.success(), "{launch:?}");
+    assert!(stdout(&launch).starts_with("pick: codex\n"), "{launch:?}");
+    assert!(
+        String::from_utf8_lossy(&launch.stderr)
+            .contains("eon agent: codex [available]: 300m/0_left=80% via store\n"),
+        "{launch:?}"
     );
     fs::remove_dir_all(root).unwrap();
 }

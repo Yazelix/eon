@@ -149,8 +149,9 @@ parsers require `command`. All readers use `timeout_seconds` (default 30): a
 native read shares one deadline across discovery, connection and inspection,
 and the caller's window gets at most half of it. A provider that window does
 not supply (it runs another EONW, cannot be reached or answer in time, or has
-no facts for that provider) is read from the quota store in
-`$XDG_STATE_HOME/eon/quota` without calling the provider: a recorded Claude
+no facts for that provider), or every provider when there is no calling Eon
+terminal, is read from the quota store in `$XDG_STATE_HOME/eon/quota` without
+calling the provider: a recorded Claude
 failure still holds, an unreadable failure record refuses the reading, and a
 stored Codex reading counts only while at most 120 s old. The store assumes one
 account per provider for each Eon state directory, as the quota chips do. The

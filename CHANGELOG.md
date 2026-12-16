@@ -16,6 +16,9 @@ names the old key and its replacement.
   start (`eon-gleqd`).
 - `eon tutor` explains when it cannot resolve an editor, includes the reason in
   `--json`, and still lets you continue to the next lesson (`eon-2e0dh`).
+- `eon agent` reads Codex and Claude quota facts from the quota store all Eon
+  windows share when run without a calling Eon terminal, even while the
+  `default` window runs (`eon-4cv70`, EON-C40).
 - `eon session` running rows and `eon keys` human output name each window by its
   typed ID (`w-g1-HEX` or `w-HEX`), and the ambiguous-window error names
   `w-default`, so copied values work with `--window` and window commands
