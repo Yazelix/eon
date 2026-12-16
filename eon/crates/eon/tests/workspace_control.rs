@@ -29113,6 +29113,10 @@ fn google_collection_never_executes_agy_planted_in_the_supervisor_start_director
 #[test]
 fn agent_native_quota_matches_session_json_for_stored_facts_without_spawning_eon() {
     use std::time::{SystemTime, UNIX_EPOCH};
+    assert_eq!(
+        include_str!("../../eon-agent/tests/fixtures/workspace.json"),
+        include_str!("../../../../runtime/crates/eon-runtime/testdata/quota-facts.json")
+    );
 
     // Facts retained beside a newer failed poll hold a Codex backend that sets limits; Claude's
     // admit as stale under 30 minutes (EON-C40). `available` is (Codex, Claude).
@@ -29141,6 +29145,14 @@ fn agent_native_quota_matches_session_json_for_stored_facts_without_spawning_eon
         if let Some(age) = age {
             for provider in ["codex", "claude"] {
                 stored_quota_reading(&window.root.join("state"), provider, now - age, 80);
+            }
+            if case == "fresh" {
+                let reading = serde_json::json!({"version":1,"observed_at":now - age,
+                "windows":[
+                    {"duration_minutes":10080,"remaining_percent":80,"resets_at":null,"scope":"Fable"},
+                    {"duration_minutes":10080,"remaining_percent":60,"resets_at":null,"scope":"Opus"}
+                ]});
+                store_quota(&window.root.join("state"), "claude.json", reading);
             }
         }
         let collector = window.root.join("collector");
@@ -29201,6 +29213,9 @@ fn agent_native_quota_matches_session_json_for_stored_facts_without_spawning_eon
         let config = rota::config::Config::parse(&text, "rota").unwrap();
         let ledger = rota::admissions::Ledger::load(&config.state_file);
         let facts = stdout(&session).to_string();
+        if case == "fresh" {
+            assert!(facts.contains(r#""scope":"Fable""#), "{case}: {facts}");
+        }
         for (index, backend) in config.backends.iter().enumerate() {
             // The core reading `eon session --json` as a host reader gives the same answer.
             let expected = rota::readings::read(
@@ -29264,6 +29279,11 @@ fn agent_native_quota_matches_session_json_for_stored_facts_without_spawning_eon
                 "{case}/{}: {source}",
                 backend.name
             );
+            if case == "fresh" && backend.name == "eon_claude" {
+                let remaining = &actual[index]["reading"]["remaining"];
+                assert_eq!(remaining["10080m/0"], 80.0, "{case}: {remaining}");
+                assert_eq!(remaining["10080m/1"], 60.0, "{case}: {remaining}");
+            }
             if case == "failed missing" {
                 let problem = actual[index]["implement"].as_str().unwrap();
                 assert!(

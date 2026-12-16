@@ -226,47 +226,14 @@ fn running_in(proc: &Path, uid: u32, cap: &Cap) -> Result<usize, String> {
     Ok(count)
 }
 
-/// The host's quota facts, read by the native parsers `eon_codex` and `eon_claude`.
-///
-/// The reader is called with a deadline and returns one JSON object as text, or an error
-/// message (which makes the reading fail). A host without facts returns an error; backends that
-/// use a native parser then fail their reading. Only these keys are read; others are ignored:
-///
-/// ```text
-/// {
-///   "codex_quota":  SNAPSHOT,   // read by parser "eon_codex"
-///   "claude_quota": SNAPSHOT,   // read by parser "eon_claude"
-///   "codex_quota_failure":  FAILURE,   // optional; present while the last poll failed
-///   "claude_quota_failure": FAILURE,
-///   "quota_source": {"codex": "store", "claude": "window ID"},  // optional; where each
-///                               // provider's facts came from, reported as Source::via
-///   "quota_unreadable": {"codex": "why"}   // optional; a provider no source has: its
-///                               // reading fails with this reason
-/// }
-/// FAILURE = { "at": 123, "reason": "deadline" }   // `at`: Unix milliseconds of the failed poll
-/// SNAPSHOT = {
-///   "state": "fresh",           // any other value ("stale", ...) fails the reading
-///   "observed_at": 1720000001000,  // Unix milliseconds when the provider data was fetched;
-///                               // reported as Source::observed_at_ms; an unsigned
-///                               // integer; required by backends that set limits
-///   "windows": [                // nonempty; in the provider's order
-///     { "duration_minutes": 300,      // unsigned integer
-///       "remaining_percent": 25 }     // number, 0 to 100
-///   ]
-/// }
-/// ```
-///
-/// A missing snapshot, a missing or empty `windows`, or a window without both fields fails the
-/// reading. Window `i` is named `DURATIONm/i` (for example `300m/0`) in limits and output, so
-/// windows sharing a duration stay distinct; a limit key `DURATIONm` covers all of them.
-/// Beside Claude facts, a FAILURE older than the snapshot is superseded by it, and a newer
-/// FAILURE (valid `at`, after `observed_at`, not in the future) leaves them stale: they still admit
-/// a backend that sets limits while under 30 minutes old, within its limits and once per
-/// observation, and are marked stale. Any other present FAILURE holds a backend that sets
-/// limits, since the facts beside it are retained from an earlier poll (EON-C40). Eon supplies
-/// this object in the projection of
-/// `eon session --json`, from the caller's window or, for a provider that window does not
-/// supply, from the quota store Eon's windows share (EON-C40).
+/// The host's quota facts, read by the native parsers `eon_codex` and `eon_claude`: the
+/// projection `eon_runtime::quota_facts_json` writes for `eon agent`, or an error message that
+/// fails the reading. Each provider's snapshot has EON-C27's semantics and EON-C31's CLI JSON
+/// shape. EON-C40 defines `quota_source`, the failure keys, `quota_unreadable` and the 30-minute
+/// stale Claude admission bound. The callback respects its `Instant` deadline (late results are
+/// rejected) and returns `Err` when the host has no facts. Window `i` is named `DURATIONm/i` in
+/// limits and output, alongside an unindexed `DURATIONm` limit that matches every window of that
+/// duration.
 pub type SessionReader<'a> = dyn Fn(Instant) -> Result<String, String> + 'a;
 
 /// How much of a backend's quota a check reads.
@@ -747,8 +714,7 @@ mod tests {
             .source,
             None
         );
-        // Host facts report their snapshot's own `observed_at`, in milliseconds, as Eon
-        // Runtime writes it (`workspace.rs` session JSON test: 1720000001000).
+        // Host facts report their snapshot's own `observed_at` in milliseconds.
         let native = "account = 'claude-main'\n[quota]\nparser = 'eon_claude'\n";
         for at in [1_720_000_001_000_u64, 1_720_000_002_000] {
             let facts = format!(

@@ -355,14 +355,21 @@ mod tests {
             .unwrap()
         );
         let workspace = include_str!("../tests/fixtures/workspace.json");
-        assert_eq!(
-            parse(Parser::EonCodex, None, workspace).unwrap().remaining["9000m/1"],
-            42.0
-        );
-        assert_eq!(
-            parse(Parser::EonClaude, None, workspace).unwrap().remaining["240m/0"],
-            76.5
-        );
+        let codex = parse(Parser::EonCodex, None, workspace).unwrap();
+        assert_eq!(codex.remaining.len(), 2);
+        assert_eq!(codex.remaining["300m/0"], 80.0);
+        assert_eq!(codex.remaining["10080m/1"], 60.0);
+        assert_eq!(codex.observed_at_ms, Some(1_720_000_000_000));
+        assert_eq!(codex.via.as_deref(), Some("window w-default"));
+        let claude = parse(Parser::EonClaude, None, workspace).unwrap();
+        assert_eq!(claude.remaining.len(), 2);
+        assert_eq!(claude.remaining["300m/0"], 25.0);
+        assert_eq!(claude.remaining["10080m/1"], 40.0);
+        assert_eq!(claude.observed_at_ms, Some(1_720_000_001_000));
+        assert_eq!(claude.via.as_deref(), Some("store"));
+        let failure = claude.failure.unwrap();
+        assert_eq!(failure.reason, "invalid_window");
+        assert_eq!(failure.at_ms, Some(1_720_000_002_000));
         assert_eq!(
             parse(Parser::RemainingJson, None, "{\"week\": 43}")
                 .unwrap()

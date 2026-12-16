@@ -7395,6 +7395,22 @@ pub(crate) mod tests {
             r#","attention_queue":[{"session":"s1","tab":"t1","target":"p1","attention":{"state":"needs-input","app":"codex","name":"eon \"9a\"","kind":"permission","progress":40,"title":"secret \"title\"","message":"secret \"message\"\\path","changed_at":1720000000123,"stale":true,"others":3}},{"session":"s2","tab":"t\"2","target":"p\\2","attention":{"state":"finished","app":null,"name":null,"kind":null,"progress":null,"title":null,"message":null,"changed_at":1720000000456,"stale":false,"others":0}}],"running":null,"busy":null}"#,
             "\n"
         )));
+        let mut codex = snapshot.codex_quota.clone().unwrap();
+        codex.state = CodexQuotaState::Fresh;
+        let claude = (
+            snapshot.claude_quota.as_ref(),
+            snapshot.claude_quota_failure,
+        );
+        let sources = serde_json::json!({"codex": "window w-default", "claude": "store"});
+        assert_eq!(
+            quota_facts_json(
+                (Some(&codex), None),
+                claude,
+                sources.as_object().unwrap().clone(),
+                serde_json::Map::new(),
+            ),
+            include_str!("../testdata/quota-facts.json")
+        );
         snapshot.codex_quota.as_mut().unwrap().windows[0].resets_at = Some(18_446_744_073_709_552);
         assert!(json(&snapshot).contains(r#""resets_at":18446744073709552000"#));
         let google = snapshot.google_quota.as_mut().unwrap();
