@@ -26201,6 +26201,10 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
         ("session-unavailable", None, 1, false),
         ("duplicate-request", None, 1, false),
         ("unknown-caller", None, 3, false),
+        ("malformed-action", None, 2, false),
+        ("unsupported-version", None, 1, false),
+        ("invalid-key", None, 2, false),
+        ("invalid-text", None, 2, false),
         ("terminal-ended", None, 1, true),
         ("unrepresentable-state", None, 1, true),
         ("unrepresentable-state", Some(Reply::Wrong), 1, true),
@@ -26619,7 +26623,13 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
                 ),
                 (Some(code), false) => unsent(&output, code, status),
                 (None, true) => assert!(output.stdout.is_empty(), "{arguments:?}"),
-                (None, false) => json_error(&output, "invalid-arguments", 2),
+                (None, false) => {
+                    json_error(&output, "invalid-arguments", 2);
+                    assert!(
+                        json(&output).get("delivery_uncertain").is_none(),
+                        "{arguments:?}: invalid-arguments must not carry delivery_uncertain"
+                    );
+                }
             }
         }
     }
