@@ -244,6 +244,7 @@
               ./flake.nix
               ./flake.lock
               ./components
+              ./.github/ISSUE_TEMPLATE/bug_report.yml
               ./docs/CONFIGURATION.md
               ./docs/USAGE.md
               ./venus/docs/INTERACTION.md

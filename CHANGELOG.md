@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon report` uses the bug-report template's `Doctor results` and
+  `Logs or screenshot` section headings and derives its redaction threshold text
+  from `SHORTEST_SECRET` (`eon-0nn1p.21`).
 - On Linux without agent configuration and on macOS, the Agent popup starts
   the first available command in the order `claude --resume`,
   `codex resume --no-daemon`, `agy --continue`, `opencode --continue`, `grok`,

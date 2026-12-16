@@ -112,7 +112,7 @@ fn assemble(
     let checks = fenced("text", checks);
     redaction.apply(&format!(
         "<!-- eon report: read this before sharing it. Paths under your home are shown as ~;
-     long environment values (8 bytes or more) are removed. The log tail may still hold other
+     long environment values ({SHORTEST_SECRET} bytes or more) are removed. The log tail may still hold other
      private text: read it before sharing. Add steps, expected and actual results yourself. -->
 ### Eon version
 {versions}
@@ -128,9 +128,9 @@ fn assemble(
 not detected yet; please fill in
 ### Configuration warnings
 {warnings}
-### Doctor
+### Doctor results
 {checks}
-### Logs
+### Logs or screenshot
 {log}
 "
     ))
@@ -1071,6 +1071,7 @@ fn sweep_slashes_chain(
 
 #[cfg(test)]
 mod tests {
+    use super::SHORTEST_SECRET;
     use super::{Redaction, assemble, install_route, linux_distribution, macos_name, pretty_name};
     use crate::doctor::compositor;
     use std::{ffi::OsString, path::PathBuf};
@@ -1628,19 +1629,56 @@ mod tests {
     }
 
     #[test]
-    fn install_kinds_map_to_the_template_options() {
-        for (kind, option) in [
-            ("nix-profile", "Nix profile (nix profile add)"),
-            (
+    fn report_sections_and_install_routes_match_the_bug_template() {
+        const TEMPLATE: &str = include_str!("../../../../.github/ISSUE_TEMPLATE/bug_report.yml");
+        let labels: Vec<&str> = TEMPLATE
+            .lines()
+            .filter_map(|line| line.strip_prefix("      label: "))
+            .collect();
+        let options: Vec<&str> = TEMPLATE
+            .lines()
+            .skip_while(|line| line.trim() != "id: install")
+            .skip_while(|line| line.trim() != "options:")
+            .skip(1)
+            .map_while(|line| line.strip_prefix("        - "))
+            .collect();
+        assert!(!options.is_empty());
+        assert_eq!(
+            [
+                "nix-profile",
                 "externally-managed",
-                "Flake input (NixOS, Home Manager or another flake)",
-            ),
-            ("eon-install", "Eon installer (eon-install)"),
-            ("unmanaged", "Other"),
-            ("unknown", "Other"),
-        ] {
-            assert_eq!(install_route(kind), option, "{kind}");
-        }
+                "eon-install",
+                "unmanaged"
+            ]
+            .map(install_route)
+            .as_slice(),
+            options.as_slice()
+        );
+        assert_eq!(install_route("unknown"), install_route("unmanaged"));
+        let facts = eon_runtime::ReportFacts {
+            versions: Ok("eon 0.1.0\n".into()),
+            window: Ok(None),
+            log: Ok((PathBuf::from("/tmp/eon.log"), String::new())),
+        };
+        let report = assemble(
+            &facts,
+            Ok("unmanaged"),
+            Ok("NixOS".into()),
+            "sway",
+            &Ok(Vec::new()),
+            "",
+            &redaction(&[], None),
+        );
+        assert!(report.contains(&format!("{SHORTEST_SECRET} bytes or more")));
+        let unexpected: Vec<&str> = report
+            .lines()
+            .filter_map(|line| line.strip_prefix("### "))
+            .filter(|heading| !labels.contains(heading) && *heading != "Configuration warnings")
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "headings missing from bug_report.yml or report-only list: {unexpected:?}"
+        );
     }
 
     #[test]
@@ -1663,7 +1701,7 @@ mod tests {
             "### Configuration warnings\nunknown (cannot parse config.toml: TOML parse error at line 2)\n"
         ));
         assert!(report.contains("### Distribution\nunknown (one)\n"));
-        assert!(report.ends_with("### Logs\nunknown (no log)\n"));
+        assert!(report.ends_with("### Logs or screenshot\nunknown (no log)\n"));
         assert!(!report.contains("secret"));
     }
 
@@ -1692,7 +1730,7 @@ mod tests {
         assert!(!report.contains("abcdefgh"), "{report}");
         assert!(!report.contains("ijklmnop"), "{report}");
         assert!(
-            report.contains("### Doctor\n```text\nWARN config — [redacted]\n```"),
+            report.contains("### Doctor results\n```text\nWARN config — [redacted]\n```"),
             "{report}"
         );
     }

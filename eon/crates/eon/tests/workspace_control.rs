@@ -2528,8 +2528,8 @@ fn report_prints_a_redacted_bug_report_without_preparing_anything() {
             "### Configuration warnings\n```text\neon: ignoring unknown setting \
              terminal.future_border_width in ~/.config/eon/config.toml\n```\n"
                 .to_owned(),
-            "### Doctor\n```text\n".to_owned(),
-            "### Logs\n".to_owned(),
+            "### Doctor results\n```text\n".to_owned(),
+            "### Logs or screenshot\n".to_owned(),
         ] {
             let at = report[from..]
                 .find(&heading)
@@ -2547,7 +2547,7 @@ fn report_prints_a_redacted_bug_report_without_preparing_anything() {
     // Without logs, the Logs section is unknown and nothing is created.
     let report = check(&eon(built, &["report"]), "Other (install_kind: unmanaged)");
     assert!(
-        report.contains("### Logs\nunknown (cannot list ~/.local/state/eon/logs: "),
+        report.contains("### Logs or screenshot\nunknown (cannot list ~/.local/state/eon/logs: "),
         "{report}"
     );
     assert!(!state.exists());
@@ -2576,7 +2576,7 @@ fn report_prints_a_redacted_bug_report_without_preparing_anything() {
     .unwrap();
     let report = check(&eon(built, &["report"]), "Other (install_kind: unmanaged)");
     let tail = format!(
-        "### Logs\n```text\n~/.local/state/eon/logs/{generation}-1000-1.log\n{}```\n",
+        "### Logs or screenshot\n```text\n~/.local/state/eon/logs/{generation}-1000-1.log\n{}```\n",
         (21..=60)
             .map(|line| format!("line {line} in ~ with [redacted] on [user]-desktop\n"))
             .collect::<String>()
