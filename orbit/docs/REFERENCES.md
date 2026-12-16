@@ -52,18 +52,19 @@ Mars, Mars Next, or another project by default.
 ## Attachment and terminal state
 
 - For OSC 10/11 and 110/111 (ORB-C2), Ghostty
-  `0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec` keeps launch defaults and
+  `573c4a21e02311ae87844af26b6a7a179f82858e` keeps launch defaults and
   overrides in `DynamicRGB` and replies from that effective state. Its
   `RenderState.update` reads both effective colors together. The Rust
-  bindings at `9b598d6528c08c013407052767bb2e885ba869ba` expose setters for
+  bindings at `4466c0f45f51f964f86d1974a50502dbec7cb0de` expose setters for
   both defaults. Orbit uses those setters and the existing bounded PTY
   reply path. XTerm Patch #411 describes the corresponding dynamic color
   operations separately from palette operations. The `orbit-command-line`
   real-PTY check exercises the launch pair and the existing canonical
   frames. [XTerm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
 - Scroll-position extraction uses `libghostty-vt` 0.2.1 `Terminal::scrollbar`
-  and Ghostty `a887df42c56f6de86c0fe6da9c4eeca37931e083`, public
-  `terminal.h` and `PageList.zig::scrollbar`. The engine owns cached viewport
+  at upstream `Uzaaft/libghostty-rs` `4466c0f45f51f964f86d1974a50502dbec7cb0de`
+  and pinned Ghostty vt-1.0.2 `573c4a21e02311ae87844af26b6a7a179f82858e`,
+  public `terminal.h` and `PageList.zig::scrollbar`. The engine owns cached viewport
   offsets and invalidates them after pruning and reflow; its no-history screen
   reports total equal to viewport length even when page capacity has spare rows.
   Orbit reads these values with each complete frame and projects only distance
@@ -115,10 +116,10 @@ Mars, Mars Next, or another project by default.
   scrollbar state unchanged. Orbit therefore uses the existing read-only grid
   API and rejects temporary viewport mutation, a new dependency, and a second
   row schema.
-- Host-selection gestures use the existing
-  [`libghostty-vt` 0.2.1 gesture API](https://docs.rs/libghostty-vt/0.2.1/libghostty_vt/selection/gesture/index.html)
-  and pinned Ghostty
-  [`a887df42c56f6de86c0fe6da9c4eeca37931e083`](https://github.com/ghostty-org/ghostty/tree/a887df42c56f6de86c0fe6da9c4eeca37931e083).
+- Host-selection gestures use the existing `libghostty-vt` 0.2.1 gesture API
+  from the [pinned upstream crate](https://github.com/Uzaaft/libghostty-rs/tree/4466c0f45f51f964f86d1974a50502dbec7cb0de/crates/libghostty-vt/src)
+  and pinned Ghostty vt-1.0.2
+  [`573c4a21e02311ae87844af26b6a7a179f82858e`](https://github.com/ghostty-org/ghostty/tree/573c4a21e02311ae87844af26b6a7a179f82858e).
   `SelectionGesture.zig`, its C binding, and `Surface.zig` establish the adopted
   cell, word, and line behavior table, matching drag granularity, tracked-anchor
   reset, one-cell repeat distance, and 500-millisecond Linux repeat interval.

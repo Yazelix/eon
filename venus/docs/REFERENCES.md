@@ -1041,10 +1041,10 @@ window or event-loop owner.
 
 ## Required for numeric scrollback position
 
-`ven-scrollback-position-ddo` consumes Orbit
-`ea9fd28ce0908f218cf65d4e6df368f0a4e565f5`: ORBF v2 / ORBS v11 carries
+`ven-scrollback-position-ddo` consumed Orbit
+`ea9fd28ce0908f218cf65d4e6df368f0a4e565f5`: ORBF v2 / ORBS v11 carried
 `ScrollPosition` with wrapped display-row distance and retained history size.
-Its Ghostty `a887df42c56f6de86c0fe6da9c4eeca37931e083` projection owns
+Its Ghostty `a887df42c56f6de86c0fe6da9c4eeca37931e083` projection owned
 reflow, pruning and alternate-screen semantics. Venus formats the accepted
 reducer frame directly; wheel deltas and preview pixels cannot update the count.
 
