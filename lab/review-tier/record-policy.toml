@@ -120,5 +120,5 @@ models = ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.3-astra"]
 models = ["gemini-4-hydrogen", "gemini-4-neon", "claude-opus-5-5"]
 
 [harness.opencode]
-models = ["deepseek-v4.1-flash"]
-efforts = ["default"]
+models = ["deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "hy4-flash"]
+efforts = ["default", "high", "max"]

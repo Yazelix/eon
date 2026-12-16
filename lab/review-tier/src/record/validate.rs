@@ -558,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn opencode_uses_only_its_listed_model_and_default_effort() {
+    fn opencode_accepts_its_listed_models_and_efforts() {
         let facts = facts();
         let mut record = input();
         let set = |r: &mut Record, h: &str, m: &str, e: &str| {
@@ -569,16 +569,31 @@ mod tests {
             r.review[0].model = m.into();
             r.review[0].rounds[0].effort = e.into();
         };
-        set(&mut record, "opencode", "deepseek-v4.1-flash", "default");
         record.builder[0].harness_version = "2.5.0".into();
         record.review[0].harness_version = "2.5.0".into();
+        for model in [
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-fast",
+            "hy4-flash",
+        ] {
+            for effort in ["default", "high", "max"] {
+                set(&mut record, "opencode", model, effort);
+                record.review[0].rounds[1].effort = effort.into();
+                assert_eq!(
+                    problems_of(&record, &facts),
+                    Vec::<String>::new(),
+                    "{model} {effort}"
+                );
+            }
+        }
+        set(&mut record, "opencode", "hy4-flash", "default");
         record.review[0].rounds[1].effort = "default".into();
-        assert_eq!(problems_of(&record, &facts), Vec::<String>::new());
         record.builder[0].model = "deepseek-v4.1-pro".into();
         assert_problem(&record, &facts, "not a listed opencode model");
-        set(&mut record, "opencode", "deepseek-v4.1-flash", "high");
-        assert_problem(&record, &facts, "builder 1: unknown effort \"high\"");
-        assert_problem(&record, &facts, "review 1: unknown effort \"high\"");
+        set(&mut record, "opencode", "hy4-flash", "xhigh");
+        record.review[0].rounds[1].effort = "xhigh".into();
+        assert_problem(&record, &facts, "builder 1: unknown effort \"xhigh\"");
+        assert_problem(&record, &facts, "review 1: unknown effort \"xhigh\"");
         for (harness, model) in [
             ("claude-code", "claude-opus-5-5"),
             ("codex-cli", "gpt-6.2-sol"),
