@@ -656,4 +656,20 @@ mod tests {
         assert!(full.len() <= 450);
         assert!(label(None, &"界".repeat(1000), "").contains('…'));
     }
+
+    #[test]
+    fn pane_label_character_matches_orbit_cleaner() {
+        for character in '\0'..=char::MAX {
+            let invisible = orbit_protocol::management::invisible_character(character);
+            if character.is_control() {
+                assert!(!invisible, "U+{:04X}", u32::from(character));
+            }
+            assert_eq!(
+                pane_label_character(character),
+                !character.is_control() && !invisible,
+                "U+{:04X}",
+                u32::from(character)
+            );
+        }
+    }
 }

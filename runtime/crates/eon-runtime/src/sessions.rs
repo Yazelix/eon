@@ -10,8 +10,9 @@ use super::{
     },
 };
 use eon_workspace_protocol::v52::{
-    Failure, MAX_HISTORY_TEXT_BYTES, MAX_PASTE_BYTES, MAX_SESSIONS, MAX_TERMINAL_METADATA_BYTES,
-    MAX_TERMINAL_TEXT_BYTES,
+    Failure, MAX_APP_BYTES, MAX_HISTORY_TEXT_BYTES, MAX_NAME_BYTES, MAX_OTHER_RECORDS,
+    MAX_PASTE_BYTES, MAX_SESSIONS, MAX_STATUS_MESSAGE_BYTES, MAX_TERMINAL_METADATA_BYTES,
+    MAX_TERMINAL_TEXT_BYTES, MAX_TITLE_BYTES,
 };
 use orbit_protocol::management::{
     self as management, ClientMessage as ManagementClientMessage, EndpointIdentity, HistoryText,
@@ -1072,6 +1073,11 @@ const _: () = assert!(MAX_PASTE_BYTES == management::MAX_INPUT_PASTE_BYTES);
 const _: () = assert!(MAX_TERMINAL_TEXT_BYTES == management::MAX_VISIBLE_TEXT_BYTES);
 const _: () = assert!(MAX_HISTORY_TEXT_BYTES == management::MAX_HISTORY_TEXT_BYTES);
 const _: () = assert!(MAX_TERMINAL_METADATA_BYTES == orbit_protocol::session::MAX_METADATA_BYTES);
+const _: () = assert!(MAX_APP_BYTES == management::MAX_PROGRAM_APP_BYTES);
+const _: () = assert!(MAX_NAME_BYTES == management::MAX_TERMINAL_TITLE_BYTES);
+const _: () = assert!(MAX_TITLE_BYTES == management::MAX_PROGRAM_TITLE_BYTES);
+const _: () = assert!(MAX_STATUS_MESSAGE_BYTES == management::MAX_PROGRAM_MESSAGE_BYTES);
+const _: () = assert!(MAX_OTHER_RECORDS == management::MAX_PROGRAM_RECORDS - 1);
 
 #[derive(Clone, Copy)]
 enum ReplyProgress {

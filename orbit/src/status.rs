@@ -15,7 +15,7 @@ use std::{collections::HashMap, time::Instant};
 
 /// The most records a terminal keeps; a new record past it evicts the one
 /// updated longest ago.
-const MAX_RECORDS: usize = 256;
+const MAX_RECORDS: usize = protocol::MAX_PROGRAM_RECORDS as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -217,7 +217,9 @@ impl Records {
         let terminal_title = truncated(
             &title
                 .chars()
-                .filter(|&character| !character.is_control() && !invisible(character))
+                .filter(|&character| {
+                    !character.is_control() && !protocol::invisible_character(character)
+                })
                 .collect::<String>(),
             protocol::MAX_TERMINAL_TITLE_BYTES,
         );
@@ -340,37 +342,8 @@ fn beneath(key: &[u8], id: &[u8]) -> bool {
 fn disarmed(text: &[u8]) -> String {
     String::from_utf8_lossy(text)
         .chars()
-        .filter(|&character| !invisible(character))
+        .filter(|&character| !protocol::invisible_character(character))
         .collect()
-}
-
-/// Unicode's format characters (Cf) and the invisible Khmer vowels, as
-/// herdr 143bf5fd filters status text (src/app/tab_bar_status.rs).
-fn invisible(character: char) -> bool {
-    matches!(
-        character,
-        '\u{00ad}'
-            | '\u{0600}'..='\u{0605}'
-            | '\u{061c}'
-            | '\u{06dd}'
-            | '\u{070f}'
-            | '\u{0890}'..='\u{0891}'
-            | '\u{08e2}'
-            | '\u{17b4}'..='\u{17b5}'
-            | '\u{180e}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{110bd}'
-            | '\u{110cd}'
-            | '\u{13430}'..='\u{1343f}'
-            | '\u{1bca0}'..='\u{1bca3}'
-            | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0001}'
-            | '\u{e0020}'..='\u{e007f}'
-    )
 }
 
 #[cfg(test)]

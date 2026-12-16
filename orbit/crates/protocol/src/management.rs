@@ -52,6 +52,34 @@ pub const MAX_PROGRAM_MESSAGE_BYTES: usize = 256;
 /// The reply's bound on the terminal title, which Orbit cuts at a UTF-8
 /// boundary.
 pub const MAX_TERMINAL_TITLE_BYTES: usize = 64;
+/// Unicode's format characters (Cf) and the invisible Khmer vowels, as
+/// herdr 143bf5fd filters status text (src/app/tab_bar_status.rs).
+pub fn invisible_character(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00ad}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061c}'
+            | '\u{06dd}'
+            | '\u{070f}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08e2}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
+}
 /// The bound on a `Visible` reply's text (ORB-C17).
 pub const MAX_VISIBLE_TEXT_BYTES: usize = 1024 * 1024;
 /// The bytes a `Visible` reply's payload takes besides its title, working

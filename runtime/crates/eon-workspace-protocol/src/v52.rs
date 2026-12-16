@@ -102,12 +102,12 @@ pub const MAX_COMMAND_ARGUMENTS: usize = 256;
 pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 32 * 1024;
 /// The bounds of a status record and the terminal title in Orbit's
 /// ProgramStatus reply (ORB-C15).
-const MAX_APP_BYTES: usize = 32;
-const MAX_NAME_BYTES: usize = 64;
-const MAX_TITLE_BYTES: usize = 96;
-const MAX_STATUS_MESSAGE_BYTES: usize = 256;
+pub const MAX_APP_BYTES: usize = 32;
+pub const MAX_NAME_BYTES: usize = 64;
+pub const MAX_TITLE_BYTES: usize = 96;
+pub const MAX_STATUS_MESSAGE_BYTES: usize = 256;
 /// Orbit keeps at most 256 records per terminal.
-const MAX_OTHER_RECORDS: u16 = 255;
+pub const MAX_OTHER_RECORDS: u16 = 255;
 /// The bound on a terminal's visible text (EON-C35, ORB-C17).
 pub const MAX_TERMINAL_TEXT_BYTES: usize = 1024 * 1024;
 /// The bound on a terminal's history text (EON-C35, ORB-C17).
