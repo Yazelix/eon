@@ -264,6 +264,28 @@ fn missing_signer_refuses_before_download_or_prefix_creation() {
 }
 
 #[test]
+fn curl_argv_enforces_the_shared_https_policy() {
+    let command = download_command(
+        "https://proof.invalid/eon-0.1.21-x86_64-linux.tar.zst",
+        Path::new("/tmp/out"),
+    );
+    let args: Vec<String> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(args.first().map(String::as_str), Some("--disable"));
+    for flag in ["--globoff", "--tlsv1.2"] {
+        assert!(args.iter().any(|arg| arg == flag), "{args:?}");
+    }
+    let pairs: Vec<_> = args
+        .windows(2)
+        .map(|window| (window[0].as_str(), window[1].as_str()))
+        .collect();
+    assert!(pairs.contains(&("--proto", "=https")), "{args:?}");
+    assert!(pairs.contains(&("--proto-redir", "=https")), "{args:?}");
+}
+
+#[test]
 fn extraction_preserves_relative_links_and_hardlinks() {
     use tar::EntryType as T;
     let temp = tempfile::tempdir().unwrap();

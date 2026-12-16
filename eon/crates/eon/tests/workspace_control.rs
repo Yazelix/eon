@@ -6537,7 +6537,9 @@ fn update_check_reports_a_profile_entry_as_one_json_object_without_changing_it()
         "nix profile list --json --profile {}",
         profile.display()
     )));
-    assert!(calls.contains("curl -q --silent --show-error --proto =https --max-redirs 0"));
+    assert!(calls.contains(
+        "curl --disable --silent --show-error --globoff --proto =https --proto-redir =https --tlsv1.2 --max-redirs 0"
+    ));
     let count = |calls: &str, program| {
         calls
             .lines()

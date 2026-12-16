@@ -560,7 +560,21 @@ fn metadata(message: &str) -> Trouble {
     ("metadata-invalid", message.into())
 }
 
-fn releases(host: &dyn Host, deadline: Instant) -> Result<Option<Release>, Trouble> {
+fn releases(
+    host: &dyn Host,
+    started: Instant,
+    budget: Duration,
+) -> Result<Option<Release>, Trouble> {
+    let deadline = started + budget;
+    let timeout = || {
+        (
+            "offline",
+            format!(
+                "Release discovery exceeded its total {}-second deadline",
+                budget.as_secs_f64()
+            ),
+        )
+    };
     let mut latest: Option<([u64; 3], Value)> = None;
     let mut seen = std::collections::HashSet::new();
     // Fixed network safety budget; reaching it cannot establish currentness.
@@ -568,10 +582,7 @@ fn releases(host: &dyn Host, deadline: Instant) -> Result<Option<Release>, Troub
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .filter(|limit| !limit.is_zero())
-            .ok_or((
-                "offline",
-                "Release discovery exceeded its total 30-second deadline".into(),
-            ))?;
+            .ok_or_else(timeout)?;
         let body = response(host.get(
             &format!("{API}/releases?per_page=100&page={page}"),
             "application/vnd.github+json",
@@ -579,10 +590,7 @@ fn releases(host: &dyn Host, deadline: Instant) -> Result<Option<Release>, Troub
         )?)?
         .ok_or_else(|| metadata("GitHub returned no release listing"))?;
         if Instant::now() >= deadline {
-            return Err((
-                "offline",
-                "Release discovery exceeded its total 30-second deadline".into(),
-            ));
+            return Err(timeout());
         }
         let value: Value = serde_json::from_slice(&body)
             .map_err(|_| metadata("GitHub returned malformed release JSON"))?;
@@ -672,10 +680,7 @@ fn releases(host: &dyn Host, deadline: Instant) -> Result<Option<Release>, Troub
         }
     }
     if Instant::now() >= deadline {
-        return Err((
-            "offline",
-            "Release discovery exceeded its total 30-second deadline".into(),
-        ));
+        return Err(timeout());
     }
     Ok(Some(Release {
         version: number.into(),
@@ -693,7 +698,7 @@ fn refresh(report: &mut Report, host: &dyn Host) {
     if !report.proved || report.capability.reason == Some("unsupported-platform") {
         return;
     }
-    match releases(host, Instant::now() + Duration::from_secs(30)) {
+    match releases(host, Instant::now(), NETWORK_DEADLINE) {
         Err((reason, message)) => {
             report.availability = unknown(Some(reason));
             report.fail("remote-unavailable", "check", message);
@@ -992,7 +997,7 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(
-            releases(&fake, Instant::now() + Duration::from_secs(30))
+            releases(&fake, Instant::now(), NETWORK_DEADLINE)
                 .unwrap()
                 .unwrap()
                 .version,
@@ -1022,14 +1027,21 @@ mod tests {
         assert_eq!(report.availability.state, "unknown");
         assert_eq!(report.error.unwrap().code, "remote-unavailable");
         let expired = Fake::default();
-        assert_eq!(releases(&expired, Instant::now()).unwrap_err().0, "offline");
+        let (reason, message) = releases(
+            &expired,
+            Instant::now() - Duration::from_millis(500),
+            Duration::from_millis(500),
+        )
+        .unwrap_err();
+        assert_eq!(reason, "offline");
+        assert!(message.contains("total 0.5-second deadline"), "{message}");
         assert!(expired.requests.borrow().is_empty());
         let fake = Fake {
             responses: vec![("releases?", Ok((200, page)))],
             ..Fake::default()
         };
         assert_eq!(
-            releases(&fake, Instant::now() + Duration::from_secs(30))
+            releases(&fake, Instant::now(), NETWORK_DEADLINE)
                 .unwrap_err()
                 .0,
             "metadata-invalid"

@@ -17,6 +17,7 @@ use std::{
 };
 
 const MARKER: &str = "eon-install-v1\n";
+const SMOKE_LIMIT: Duration = Duration::from_secs(30);
 const SIGNERS_REQUIRED: &str = "provide --signers /ABS/ALLOWED_SIGNERS from an independently trusted release key; a key downloaded with the archive does not establish trust";
 const HELP: &str =
     "Usage: eon-install install HTTPS_ARCHIVE --signers ALLOWED_SIGNERS [--prefix DIR] [--dry-run]
@@ -238,9 +239,10 @@ fn smoke(root: &Path, expected: Option<&str>) -> io::Result<()> {
         command.arg("--foreground");
     }
     let (mut output, writer) = UnixStream::pair().map_err(|error| failure(11, error))?;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + SMOKE_LIMIT;
     let mut child = command
-        .args(["--signal=KILL", "30s"])
+        .arg("--signal=KILL")
+        .arg(format!("{}s", SMOKE_LIMIT.as_secs()))
         .arg(root.join("eon"))
         .arg("versions")
         .stdin(Stdio::null())
@@ -326,8 +328,10 @@ fn remove(prefix: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn download(url: &str, destination: &Path) -> io::Result<()> {
-    let status = Command::new("curl")
+fn download_command(url: &str, destination: &Path) -> Command {
+    // Shared curl HTTPS policy: docs/INSTALLER.md.
+    let mut command = Command::new("curl");
+    command
         .args([
             "--disable",
             "--fail",
@@ -351,8 +355,12 @@ fn download(url: &str, destination: &Path) -> io::Result<()> {
         .arg(destination)
         .arg("--url")
         .arg(url)
-        .stdin(Stdio::null())
-        .status()?;
+        .stdin(Stdio::null());
+    command
+}
+
+fn download(url: &str, destination: &Path) -> io::Result<()> {
+    let status = download_command(url, destination).status()?;
     if status.success() {
         Ok(())
     } else {

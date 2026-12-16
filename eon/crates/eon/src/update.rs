@@ -61,8 +61,11 @@ const BUILD_LOCATORS: [&str; 18] = [
 /// How long `nix profile list` may take: a fixed safety budget for a local read.
 const NIX_LIMIT: Duration = Duration::from_secs(30);
 const PROFILE_MANIFEST_LIMIT: u64 = 4 * 1024 * 1024;
-/// curl's own limit is 30 s; this bounds a curl that ignores it.
-const CURL_LIMIT: Duration = Duration::from_secs(45);
+/// Fixed network safety budget shared by release discovery and curl.
+const NETWORK_DEADLINE: Duration = Duration::from_secs(30);
+/// Grace for the wrapper to stop a curl that ignores its own limit.
+const CURL_GRACE: Duration = Duration::from_secs(15);
+const CURL_LIMIT: Duration = NETWORK_DEADLINE.checked_add(CURL_GRACE).unwrap();
 /// Fixed cancellation safety budget: how long the leader has after TERM before
 /// the helper-owned process group is killed.
 const TERMINATION_GRACE: Duration = Duration::from_secs(5);
@@ -696,8 +699,7 @@ impl Host for System {
                     .into(),
             ));
         };
-        // The installer's discipline: no curlrc, HTTPS only, no redirects,
-        // bounded time and size (a fixed safety budget).
+        // Shared curl HTTPS policy: docs/INSTALLER.md.
         let mut command = Command::new(curl);
         if !curl_ca_configured(|name| env::var_os(name))
             && let Ok(executable) = env::current_exe()
@@ -708,13 +710,17 @@ impl Host for System {
                 command.env("CURL_CA_BUNDLE", certificates);
             }
         }
-        let max_time = limit.min(Duration::from_secs(30)).as_secs_f64().to_string();
+        let max_time = limit.min(NETWORK_DEADLINE).as_secs_f64().to_string();
         command.args([
-            "-q",
+            "--disable",
             "--silent",
             "--show-error",
+            "--globoff",
             "--proto",
             "=https",
+            "--proto-redir",
+            "=https",
+            "--tlsv1.2",
             "--max-redirs",
             "0",
             "--connect-timeout",

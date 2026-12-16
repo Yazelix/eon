@@ -85,8 +85,12 @@ file.
 Dry-run downloads and verifies the signed checksum and archive bytes without
 changing the installation prefix. Actual installation additionally validates
 extraction and runs the packaged `eon versions` before selecting the version.
-TLS verification remains enabled for downloads and redirects. The installer
-does not load curlrc or accept an HTTP fallback.
+Both `eon-install` and `eon update` run curl under one HTTPS policy.
+`--disable` comes first, where curl honours it to ignore curlrc, `--globoff`
+disables URL globbing, `--proto =https` and `--proto-redir =https` restrict
+transfers and redirects to HTTPS, and `--tlsv1.2` sets the TLS floor. TLS
+verification remains enabled for downloads and redirects. No HTTP fallback is
+accepted.
 
 The default prefix is `$XDG_DATA_HOME/eon/install`, or
 `$HOME/.local/share/eon/install` when the data directory is unset, empty or

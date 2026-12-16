@@ -32,8 +32,7 @@ const PROTOCOL: u8 = 1;
 /// A usage or fixture error: this program, not the request, is wrong.
 const USAGE: u8 = 2;
 
-const SWITCHES: [&str; 8] = [
-    "-q",
+const SWITCHES: [&str; 7] = [
     "--disable",
     "--fail",
     "--location",
@@ -267,11 +266,15 @@ mod tests {
     /// `eon update`'s argv (eon/crates/eon/src/update.rs, `System::get`).
     fn update_args(url: &str) -> Vec<&str> {
         vec![
-            "-q",
+            "--disable",
             "--silent",
             "--show-error",
+            "--globoff",
             "--proto",
             "=https",
+            "--proto-redir",
+            "=https",
+            "--tlsv1.2",
             "--max-redirs",
             "0",
             "--connect-timeout",
@@ -352,6 +355,7 @@ mod tests {
         let http = LISTING.replacen("https", "http", 1);
         assert_eq!(net.run(&update_args(&http)).0.unwrap_err().0, PROTOCOL);
         for bad in [
+            vec!["-q", SUMS],
             vec!["--insecure", SUMS],
             vec!["--proto", "=http", SUMS],
             vec!["--write-out", "%{http_code}", SUMS],
