@@ -320,6 +320,7 @@ fn initial_picker_header_claims_once_and_only_with_ready_context() {
         let help = command(eon).args(args).output().unwrap();
         assert!(help.status.success(), "{help:?}");
         assert!(!String::from_utf8_lossy(&help.stdout).contains(COMMAND[0]));
+        assert!(!String::from_utf8_lossy(&help.stdout).contains("--eon-editor-available"));
     }
     assert!(!state.exists());
     let first = command(eon)
@@ -369,4 +370,42 @@ fn tutor_prints_every_complete_lesson_within_the_budget_offline() {
     let help = run(root.path(), &["--help"]);
     assert!(help.status.success());
     assert!(!String::from_utf8(help.stdout).unwrap().contains(" check"));
+}
+
+#[test]
+fn tutor_reports_missing_editor_reason_and_keeps_navigation() {
+    const REASON: &str = "Tutor found no editor in this environment.";
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let lesson = json(root, &["6", "--json"]);
+    assert_eq!(lesson["current_lesson"], 6);
+    assert_eq!(lesson["lessons"][5]["blocked_reason"], REASON);
+    assert!(
+        lesson["lessons"][5]["text"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str() == Some(REASON))
+    );
+    for (index, entry) in lesson["lessons"].as_array().unwrap().iter().enumerate() {
+        if index != 5 {
+            assert!(entry["blocked_reason"].is_null(), "{index}: {entry}");
+        }
+    }
+    assert_eq!(
+        json(root, &["list", "--json"])["lessons"][5]["blocked_reason"],
+        REASON
+    );
+    assert_eq!(json(root, &["next", "--json"])["current_lesson"], 7);
+    let human = run(root, &["6"]);
+    assert!(human.status.success(), "{human:?}");
+    assert!(String::from_utf8(human.stdout).unwrap().contains(REASON));
+    fs::create_dir_all(root.join("config")).unwrap();
+    let eon = serde_json::to_string(env!("CARGO_BIN_EXE_eon")).unwrap();
+    fs::write(
+        root.join("config/config.toml"),
+        format!("[editor]\ncommand = [{eon}]\n"),
+    )
+    .unwrap();
+    assert!(json(root, &["6", "--json"])["lessons"][5]["blocked_reason"].is_null());
 }

@@ -28715,6 +28715,31 @@ fn tutor_consumes_the_real_effective_keymap_projection() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn tutor_next_advances_when_config_read_stalls() {
+    let root = temporary_directory();
+    let config = root.join("config/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let fifo = Command::new("mkfifo").arg(&config).status().unwrap();
+    assert!(fifo.success());
+    let mut command = eon_command(Path::new(env!("CARGO_BIN_EXE_eon")));
+    command
+        .current_dir(&root)
+        .env("EON_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("EON_RUNTIME_DIR", root.join("runtime"))
+        .env_remove("EON_WINDOW_RUNTIME_DIR");
+    let started = Instant::now();
+    let output = bounded_output(command.args(["tutor", "next", "--json"]));
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["current_lesson"], 2);
+    assert!(value["lessons"][5]["blocked_reason"].is_null());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn keys_cli_errors_and_live_projection() {
     use eon_workspace_protocol::shortcuts::{ALT, Platform, display_chord, viewer_groups};

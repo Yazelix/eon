@@ -41,6 +41,9 @@ fn main() -> ExitCode {
     if let Some(venus) = app_venus {
         inputs.venus = venus;
     }
+    if product_cli && matches!(&arguments[1..], [flag] if flag == "--eon-editor-available") {
+        return ExitCode::from(tutor::editor_available_probe(&inputs));
+    }
     if product_cli && arguments.get(1).is_some_and(|command| command == "tutor") {
         return ExitCode::from(tutor::run(&arguments[2..]));
     }

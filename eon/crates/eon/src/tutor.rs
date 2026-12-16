@@ -1,6 +1,7 @@
 //! Printed lessons in the caller's terminal; workspace actions remain the learner's choice.
 mod state;
 
+use eon_runtime::Inputs;
 use serde_json::{Value, json};
 use std::{
     env,
@@ -252,16 +253,40 @@ fn parse(arguments: &[OsString]) -> Result<Operation, &'static str> {
     Ok(operation.unwrap_or(Operation::Current))
 }
 
+// Fixed interactive-read budget: missing state must not hold up a printed lesson.
+const INTERACTIVE_READ_LIMIT: Duration = Duration::from_secs(2);
+
 fn keymap() -> Option<Value> {
     let mut command = Command::new(std::env::current_exe().ok()?);
     command.arg("keys").arg("--json");
-    // Fixed interactive-read budget: missing state must not hold up a printed lesson.
-    let output = crate::update::bounded(command, Duration::from_secs(2)).ok()?;
+    let output = crate::update::bounded(command, INTERACTIVE_READ_LIMIT).ok()?;
     if !output.status.success() {
         return None;
     }
     let value: Value = serde_json::from_slice(&output.stdout).ok()?;
     (value["bindings"].is_array() && value["popups"].is_array()).then_some(value)
+}
+
+fn bounded_editor_available() -> Option<bool> {
+    let mut command = Command::new(std::env::current_exe().ok()?);
+    command.arg("--eon-editor-available");
+    let output = crate::update::bounded(command, INTERACTIVE_READ_LIMIT).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice::<Option<bool>>(&output.stdout)
+        .ok()
+        .flatten()
+}
+
+// Internal re-exec target for bounded_editor_available; never a public command.
+pub(crate) fn editor_available_probe(inputs: &Inputs) -> u8 {
+    let line = match eon_runtime::diagnostic_configuration(inputs).editor_available {
+        Some(true) => "true\n",
+        Some(false) => "false\n",
+        None => "null\n",
+    };
+    write_stdout(line).map_or(1, |()| 0)
 }
 
 fn binding<'a>(keys: Option<&'a Value>, line: &Line) -> Option<&'a str> {
@@ -286,14 +311,23 @@ fn binding<'a>(keys: Option<&'a Value>, line: &Line) -> Option<&'a str> {
     .then_some(display)
 }
 
-fn blocked(lesson: &Lesson, keys: Option<&Value>) -> Option<String> {
-    let entries = keys?["popups"].as_array()?;
-    lesson.lines.iter().find_map(|line| match line {
-        Popup(id, _) if !entries.iter().any(|entry| entry["id"] == *id) => {
-            Some(format!("{} disabled or unavailable.", lesson.title))
-        }
-        _ => None,
-    })
+fn blocked(
+    lesson: &Lesson,
+    keys: Option<&Value>,
+    editor_available: Option<bool>,
+) -> Option<String> {
+    if let Some(entries) = keys.and_then(|keys| keys["popups"].as_array())
+        && let Some(reason) = lesson.lines.iter().find_map(|line| match line {
+            Popup(id, _) if !entries.iter().any(|entry| entry["id"] == *id) => {
+                Some(format!("{} disabled or unavailable.", lesson.title))
+            }
+            _ => None,
+        })
+    {
+        return Some(reason);
+    }
+    (lesson.id == "editor" && editor_available == Some(false))
+        .then(|| "Tutor found no editor in this environment.".to_owned())
 }
 
 fn wrap(lines: &mut Vec<String>, text: &str) {
@@ -316,7 +350,12 @@ fn wrap(lines: &mut Vec<String>, text: &str) {
     lines.push(current);
 }
 
-fn render(index: usize, progress: &state::Progress, keys: Option<&Value>) -> Vec<String> {
+fn render(
+    index: usize,
+    progress: &state::Progress,
+    keys: Option<&Value>,
+    editor_available: Option<bool>,
+) -> Vec<String> {
     let lesson = &LESSONS[index];
     let mut lines = Vec::new();
     wrap(&mut lines, "Welcome to Eon. Learn in your own pane.");
@@ -343,7 +382,7 @@ fn render(index: usize, progress: &state::Progress, keys: Option<&Value>) -> Vec
             }
         }
     }
-    if let Some(reason) = blocked(lesson, keys) {
+    if let Some(reason) = blocked(lesson, keys, editor_available) {
         wrap(&mut lines, &reason);
     }
     if keys.is_none() {
@@ -405,7 +444,11 @@ pub(crate) fn run(arguments: &[OsString]) -> u8 {
 
 fn execute(args: &[OsString], json: bool) -> Result<io::Result<()>, (u8, bool, String)> {
     let op = parse(args).map_err(|e| (2, true, e.into()))?;
-    let keys = (op != Operation::List || json).then(keymap).flatten();
+    let (keys, editor_available) = if op != Operation::List || json {
+        (keymap(), bounded_editor_available())
+    } else {
+        (None, None)
+    };
     state::run(None, op, |progress| {
         let output = if op == Operation::List && !json {
             let mut lines = vec!["Eon tutor: lessons".to_owned()];
@@ -427,7 +470,7 @@ fn execute(args: &[OsString], json: bool) -> Result<io::Result<()>, (u8, bool, S
             lines.push("10 is an ungraded guide.".into());
             format!("{}\n", lines.join("\n"))
         } else if !json {
-            let mut lines = render(progress.current, progress, keys.as_ref());
+            let mut lines = render(progress.current, progress, keys.as_ref(), editor_available);
             if op == Operation::Next && progress.current == 9 {
                 wrap(&mut lines, "Last lesson; select any number to revisit.");
             }
@@ -439,9 +482,10 @@ fn execute(args: &[OsString], json: bool) -> Result<io::Result<()>, (u8, bool, S
                 .map(|(index, lesson)| {
                     json!({
                         "id": lesson.id, "number": index + 1, "title": lesson.title,
-                        "text": render(index, progress, keys.as_ref()), "read": progress.read[index],
+                        "text": render(index, progress, keys.as_ref(), editor_available),
+                        "read": progress.read[index],
                         "verified": progress.verified[index], "checkable": index != 9,
-                        "blocked_reason": blocked(lesson, keys.as_ref()),
+                        "blocked_reason": blocked(lesson, keys.as_ref(), editor_available),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -468,10 +512,10 @@ mod tests {
             "input_locked": true
         });
         let progress = state::Progress::default();
-        let locked = render(1, &progress, Some(&keys)).join("\n");
+        let locked = render(1, &progress, Some(&keys), None).join("\n");
         assert!(locked.contains("CLI: eon pane create"), "{locked}");
         keys["input_locked"] = false.into();
-        let unlocked = render(1, &progress, Some(&keys)).join("\n");
+        let unlocked = render(1, &progress, Some(&keys), None).join("\n");
         assert!(unlocked.contains("Key: Alt+M"), "{unlocked}");
     }
 
@@ -481,7 +525,7 @@ mod tests {
             "bindings": [{"action": "create_pane", "display": null, "source": "released"}],
             "popups": []
         });
-        let text = render(1, &state::Progress::default(), Some(&keys)).join("\n");
+        let text = render(1, &state::Progress::default(), Some(&keys), None).join("\n");
         assert!(text.contains("CLI: eon pane create"), "{text}");
     }
 
@@ -494,7 +538,7 @@ mod tests {
         let progress = state::Progress::default();
         for map in [None, Some(&keys)] {
             for index in 3..=6 {
-                let text = render(index, &progress, map).join("\n");
+                let text = render(index, &progress, map, None).join("\n");
                 assert!(text.contains("eon session --json"), "{text}");
                 assert!(text.contains("Existing: eon focus uN"), "{text}");
                 assert!(text.contains("Absent: eon popup show"), "{text}");
@@ -527,34 +571,55 @@ mod tests {
             Some(keys.clone()),
             Some(json!({"bindings": [], "popups": []})),
         ] {
-            for index in 0..10 {
-                let lines = render(index, &progress, data.as_ref());
-                assert!(lines.len() <= 20, "{}: {lines:?}", index + 1);
-                assert!(lines.iter().all(|line| line.is_ascii() && line.len() <= 44));
+            for available in [None, Some(false)] {
+                for index in 0..10 {
+                    let lines = render(index, &progress, data.as_ref(), available);
+                    assert!(lines.len() <= 20, "{}: {lines:?}", index + 1);
+                    assert!(lines.iter().all(|line| line.is_ascii() && line.len() <= 44));
+                }
             }
         }
         assert!(
-            render(0, &progress, Some(&keys))
+            render(0, &progress, Some(&keys), None)
                 .join("\n")
                 .contains("Key: Control+Option+Shift+Command+PageDown")
         );
         assert!(
-            render(9, &progress, Some(&keys))
+            render(9, &progress, Some(&keys), None)
                 .join("\n")
                 .contains("eon window ls")
         );
         keys["bindings"][0]["display"] = Value::Null;
         assert!(
-            render(0, &progress, Some(&keys))
+            render(0, &progress, Some(&keys), None)
                 .join("\n")
                 .contains("CLI: eon tab create")
         );
         keys["bindings"][0]["display"] = json!("\u{1b}[2J");
         assert!(
-            render(0, &progress, Some(&keys))
+            render(0, &progress, Some(&keys), None)
                 .join("\n")
                 .contains("CLI: eon tab create")
         );
+    }
+
+    #[test]
+    fn blocked_reports_editor_availability_and_popup_reason() {
+        let reason = "Tutor found no editor in this environment.";
+        let listed = json!({"bindings": [], "popups": [{"id": "editor"}]});
+        let disabled = json!({"bindings": [], "popups": []});
+        let deny = Some("Editor disabled or unavailable.");
+        let cases = [
+            (&LESSONS[5], None, Some(false), Some(reason)),
+            (&LESSONS[5], Some(&listed), Some(false), Some(reason)),
+            (&LESSONS[5], Some(&listed), Some(true), None),
+            (&LESSONS[5], Some(&listed), None, None),
+            (&LESSONS[5], Some(&disabled), Some(false), deny),
+            (&LESSONS[0], None, Some(false), None),
+        ];
+        for (lesson, keys, available, expected) in cases {
+            assert_eq!(blocked(lesson, keys, available).as_deref(), expected);
+        }
     }
 
     #[test]

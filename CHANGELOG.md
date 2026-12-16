@@ -14,6 +14,8 @@ names the old key and its replacement.
   `terminal.columns` would make the window wider than the 8192-pixel surface
   limit and the requested grid fits in one pane, where Venus used to refuse to
   start (`eon-gleqd`).
+- `eon tutor` explains when it cannot resolve an editor, includes the reason in
+  `--json`, and still lets you continue to the next lesson (`eon-2e0dh`).
 - `eon session` running rows and `eon keys` human output name each window by its
   typed ID (`w-g1-HEX` or `w-HEX`), and the ambiguous-window error names
   `w-default`, so copied values work with `--window` and window commands
