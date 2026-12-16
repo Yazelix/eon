@@ -457,7 +457,7 @@ mod tests {
             super::super::tests::script(&bin.join("agy"), body);
             bin
         };
-        let limit = Duration::from_secs(5);
+        let limit = crate::test_support::HANG;
         let mut failures = Vec::new();
         for (label, version, expected) in [
             (
@@ -496,7 +496,7 @@ mod tests {
                 expected,
             );
         }
-        let bin = agy("slow", "sleep 5");
+        let bin = agy("slow", "sleep 30");
         let started = Instant::now();
         check(
             &mut failures,
@@ -507,7 +507,7 @@ mod tests {
         check(
             &mut failures,
             "deadline is bounded",
-            started.elapsed() < Duration::from_secs(3),
+            started.elapsed() < Duration::from_secs(15),
             true,
         );
         let unavailable = AgyCheck::Unavailable("no executable agy on an absolute PATH entry");

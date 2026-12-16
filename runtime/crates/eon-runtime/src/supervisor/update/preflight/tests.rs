@@ -613,6 +613,23 @@ fn bare_check(size: usize) -> TargetCheck {
     }
 }
 
+thread_local! {
+    static EXCHANGE_READY: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Waits for the validation child to publish its ready PID file, then returns
+/// the instant its exchange deadline starts.
+pub(super) fn await_exchange_ready() -> Option<Instant> {
+    let ready = EXCHANGE_READY.with(|ready| ready.borrow_mut().take())?;
+    crate::test_support::wait_until(
+        "the validation child did not signal ready",
+        crate::test_support::HANG,
+        || ready.exists(),
+    );
+    Some(Instant::now())
+}
+
 #[test]
 fn pipe_failures_and_early_refusal_reap_the_exact_child() {
     let root = crate::test_support::TempDir::new();
@@ -620,18 +637,13 @@ fn pipe_failures_and_early_refusal_reap_the_exact_child() {
     let response = root.join("response");
     let (cancelled, _cancel) = io::pipe().unwrap();
     let mut sequence = 0;
-    let mut run = |body: String, size| {
+    let mut run = |body: String, size, timeout| {
         sequence += 1;
         let pid = root.join(format!("pid-{sequence}"));
         let mut command = Command::new("/bin/sh");
         command.args(["-c", &body, "--"]).arg(&pid).arg(&response);
-        let result = exchange(
-            command,
-            &bare_check(size),
-            &cancelled,
-            &log,
-            Duration::from_secs(2),
-        );
+        EXCHANGE_READY.with(|ready| *ready.borrow_mut() = Some(pid.clone()));
+        let result = exchange(command, &bare_check(size), &cancelled, &log, timeout);
         let child: i32 = fs::read_to_string(&pid).unwrap().parse().unwrap();
         assert!(matches!(
             rustix::process::waitpid(
@@ -642,7 +654,7 @@ fn pipe_failures_and_early_refusal_reap_the_exact_child() {
         ));
         result
     };
-    let mark = r#"printf '%s' "$$" > "$1"; "#;
+    let mark = r#"printf '%s' "$$" > "$1.tmp" && mv "$1.tmp" "$1"; "#;
     for (body, size, expected) in [
         ("exec sleep 60", 8 << 20, io::ErrorKind::TimedOut),
         (
@@ -653,8 +665,14 @@ fn pipe_failures_and_early_refusal_reap_the_exact_child() {
         ("printf 'not EONU'; exit", 1024, io::ErrorKind::Other),
         ("exit", 1024, io::ErrorKind::Other),
     ] {
+        let timeout = match expected {
+            io::ErrorKind::TimedOut => Duration::from_secs(2),
+            _ => crate::test_support::HANG,
+        };
         assert_eq!(
-            run(format!("{mark}{body}"), size).unwrap_err().kind(),
+            run(format!("{mark}{body}"), size, timeout)
+                .unwrap_err()
+                .kind(),
             expected
         );
     }
@@ -665,7 +683,12 @@ fn pipe_failures_and_early_refusal_reap_the_exact_child() {
     );
     fs::write(&response, refusal.encode().unwrap()).unwrap();
     assert_eq!(
-        run(format!("{mark}exec cat \"$2\""), 8 << 20).unwrap(),
+        run(
+            format!("{mark}exec cat \"$2\""),
+            8 << 20,
+            crate::test_support::HANG,
+        )
+        .unwrap(),
         Err(refusal)
     );
     let verdict = TargetVerdict {
@@ -675,7 +698,12 @@ fn pipe_failures_and_early_refusal_reap_the_exact_child() {
     };
     fs::write(&response, verdict.encode().unwrap()).unwrap();
     assert_eq!(
-        run(format!("{mark}cat >/dev/null; exec cat \"$2\""), 1024).unwrap(),
+        run(
+            format!("{mark}cat >/dev/null; exec cat \"$2\""),
+            1024,
+            crate::test_support::HANG,
+        )
+        .unwrap(),
         Ok(verdict)
     );
     drop(log);

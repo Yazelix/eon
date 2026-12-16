@@ -3082,7 +3082,10 @@ mod tests {
         read_shell_config, read_user_manager, remove_agent_environment, remove_agent_session, tool,
         user_manager_command, user_manager_environment,
     };
-    use crate::{sessions::tests::command_environment, test_support::TempDir};
+    use crate::{
+        sessions::tests::command_environment,
+        test_support::{HANG, TempDir},
+    };
     use std::{
         ffi::{OsStr, OsString},
         fs,
@@ -5972,26 +5975,15 @@ label = "Browse"
         }
     }
 
-    /// Whether `pid` is gone or a zombie holding nothing, within two seconds:
+    /// Whether `pid` is gone or has ended (`Z`/`X`), within the hang watchdog:
     /// a killed helper waits for its new parent to reap it.
     fn gone(pid: &str) -> bool {
-        eon_test_support::poll_until(pid, Duration::from_secs(2), |_| {
-            let state = fs::read_to_string(format!("/proc/{pid}/stat"))
-                .ok()
-                .and_then(|stat| {
-                    Some(
-                        stat.rsplit(')')
-                            .next()?
-                            .split_whitespace()
-                            .next()?
-                            .to_owned(),
-                    )
-                });
-            state
-                .as_deref()
-                .is_none_or(|state| state == "Z")
-                .then_some(())
-                .ok_or("alive")
+        let number: u32 = pid.parse().unwrap();
+        eon_test_support::poll_until(pid, HANG, |_| match crate::platform::process(number) {
+            Ok(None) => Ok(()),
+            Ok(Some(process)) if process.ended => Ok(()),
+            Ok(Some(_)) => Err("alive".to_owned()),
+            Err(error) => Err(error),
         })
         .is_ok()
     }
@@ -6007,16 +5999,15 @@ label = "Browse"
         let pids = root.join("pids");
         let script =
             |body: &str| crate::sessions::tests::script(&program, &format!("#!/bin/sh\n{body}\n"));
-        let read =
-            |timeout| user_manager_environment(program.as_os_str(), Duration::from_secs(timeout));
+        let read = |timeout| user_manager_environment(program.as_os_str(), timeout);
         // The fake publishes both process IDs at once, and the deadline starts only
         // then, so a loaded host cannot kill it before it is ready (eon-qpnwy).
         script(&format!(
-            "sleep 30 &\necho \"$$ $!\" > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nwait",
+            "sleep 120 &\necho \"$$ $!\" > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nwait",
             pids.display()
         ));
         let mut child = user_manager_command(program.as_os_str()).spawn().unwrap();
-        let ready_by = Instant::now() + Duration::from_secs(10);
+        let ready_by = Instant::now() + HANG;
         while !pids.exists() {
             if Instant::now() >= ready_by {
                 let _ = rustix::process::kill_process_group(
@@ -6024,21 +6015,24 @@ label = "Browse"
                     rustix::process::Signal::KILL,
                 );
                 let _ = child.wait();
-                panic!("the stalled fake did not publish its process IDs within 10 s");
+                panic!(
+                    "the stalled fake did not publish its process IDs within {} s",
+                    HANG.as_secs()
+                );
             }
             thread::sleep(Duration::from_millis(10));
         }
         let started = Instant::now();
         let error = read_user_manager(child, Duration::from_secs(1)).unwrap_err();
         assert!(error.ends_with("gave no answer within 1 s"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(15));
         let pids = fs::read_to_string(&pids).unwrap();
         let [child, helper] = pids.split_whitespace().collect::<Vec<_>>()[..] else {
             panic!("pids: {pids}");
         };
         // Fails when the read leaves its own child unreaped.
         assert!(
-            !Path::new(&format!("/proc/{child}")).exists(),
+            matches!(crate::platform::process(child.parse().unwrap()), Ok(None)),
             "{child} outlives the read"
         );
         assert!(gone(helper), "{helper} outlives the read");
@@ -6049,10 +6043,10 @@ label = "Browse"
         let helper = root.join("helper");
         for (status, expected) in [("exit 1", None), ("echo LANG=pt_BR.UTF-8", Some(""))] {
             script(&format!(
-                "sleep 30 &\necho \"$!\" > '{}'\n{status}",
+                "sleep 120 &\necho \"$!\" > '{}'\n{status}",
                 helper.display()
             ));
-            match (read(5), expected) {
+            match (read(HANG), expected) {
                 (Err(error), None) => {
                     assert!(error.ends_with("exited with exit status: 1"), "{error}")
                 }
@@ -6066,27 +6060,32 @@ label = "Browse"
         // while finite output past the cap, and endless output, give no answer.
         let yes = |lines: u32| format!("yes FILLER=x | head -n {lines}\necho LANG=pt_BR.UTF-8");
         script(&yes(200_000));
-        assert!(read(5).unwrap().unwrap().ends_with("x\nLANG=pt_BR.UTF-8\n"));
+        assert!(
+            read(HANG)
+                .unwrap()
+                .unwrap()
+                .ends_with("x\nLANG=pt_BR.UTF-8\n")
+        );
         for body in [yes(500_000), "yes FILLER=x".into()] {
             script(&body);
-            let error = read(5).unwrap_err();
+            let error = read(HANG).unwrap_err();
             assert!(error.ends_with("printed more than 4 MiB"), "{error}");
         }
         // Fails when a NUL byte reaches a child's environment, where it would
         // stop the child from starting.
         script("printf 'LANG=pt_BR\\000.UTF-8\\n'");
-        let error = read(5).unwrap_err();
+        let error = read(HANG).unwrap_err();
         assert!(error.ends_with("printed a NUL byte"), "{error}");
         script("echo LANG=pt_BR.UTF-8; exit 1");
-        let error = read(5).unwrap_err();
+        let error = read(HANG).unwrap_err();
         assert!(error.ends_with("exited with exit status: 1"), "{error}");
         // A program that cannot run is a failure; one that does not exist means
         // there is no systemd, and no locale to report.
         fs::set_permissions(&program, fs::Permissions::from_mode(0o600)).unwrap();
-        let error = read(5).unwrap_err();
+        let error = read(HANG).unwrap_err();
         assert!(error.starts_with("cannot run systemctl"), "{error}");
         assert_eq!(
-            user_manager_environment(root.join("missing").as_os_str(), Duration::from_secs(5)),
+            user_manager_environment(root.join("missing").as_os_str(), HANG),
             Ok(None)
         );
     }

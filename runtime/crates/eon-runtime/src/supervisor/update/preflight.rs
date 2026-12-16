@@ -434,6 +434,11 @@ fn exchange(
             .stderr(Stdio::piped())
             .spawn()?,
     );
+    #[cfg(test)]
+    let deadline = match tests::await_exchange_ready() {
+        Some(now) => now + timeout,
+        None => deadline,
+    };
     let mut stdin = child.0.stdin.take();
     let mut stdout = child.0.stdout.take().expect("piped child stdout");
     let mut stderr = child.0.stderr.take().expect("piped child stderr");

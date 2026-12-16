@@ -91,6 +91,9 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Hang watchdog for tests that spawn real children.
+pub(crate) const HANG: Duration = Duration::from_secs(30);
+
 /// Waits up to `bound` for `ready`, backing off 1 to 25 ms between probes,
 /// and panics with `what` when it never holds.
 pub(crate) fn wait_until(what: &str, bound: Duration, mut ready: impl FnMut() -> bool) {

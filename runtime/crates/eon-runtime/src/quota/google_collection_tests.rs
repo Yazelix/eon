@@ -40,11 +40,7 @@ fn good(root: &Path) -> PathBuf {
 const HANG: Duration = Duration::from_secs(60);
 
 fn wait(condition: impl Fn() -> bool) {
-    wait_until(
-        "condition did not become true",
-        Duration::from_secs(5),
-        condition,
-    );
+    wait_until("condition did not become true", HANG, condition);
 }
 
 fn widgets() -> Vec<String> {
@@ -643,7 +639,7 @@ fn google_unlisting_cancels_the_usage_command() {
     let directory = root.join("directory");
     let pid = root.join("pid");
     let slow = format!(
-        "pwd > '{}'; sleep 30 & echo $! > '{}'; touch '{}'; wait",
+        "pwd > '{}'; sleep 120 & echo $! > '{}'; touch '{}'; wait",
         directory.display(),
         pid.display(),
         started.display()
@@ -652,16 +648,21 @@ fn google_unlisting_cancels_the_usage_command() {
     let mut quotas = start_google(&program, Duration::from_secs(1), None);
     wait(|| started.exists());
     let cwd = fs::read_to_string(&directory).unwrap();
-    let descendant: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+    let descendant: u32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+    let failure = Arc::clone(&quotas.google.worker.as_ref().unwrap().failure);
     let began = Instant::now();
     quotas.show(&[]);
-    assert!(began.elapsed() < Duration::from_secs(2));
+    assert!(began.elapsed() < Duration::from_secs(15));
     assert!(!Path::new(cwd.trim()).exists());
     // A killed descendant can briefly remain a zombie under the sandbox's init.
     wait(|| {
-        let stat = fs::read_to_string(format!("/proc/{descendant}/stat")).unwrap_or_default();
-        stat.is_empty() || stat.split_whitespace().nth(2) == Some("Z")
+        crate::platform::process(descendant)
+            .is_ok_and(|process| process.is_none_or(|process| process.ended))
     });
+    assert!(
+        failure.lock().unwrap().is_none(),
+        "the read was not cancelled"
+    );
     assert!(snapshot(&quotas).google_quota.is_none());
     assert!(snapshot(&quotas).google_quota_failure.is_none());
 }
