@@ -695,7 +695,7 @@ work kinds) are fixed policy invariants documented in
 
 `generation`, `created_build`, `active_build` and known `origin_build` use the
 fixed `g1-` plus 32 lowercase hexadecimal spelling. They describe lifetime and
-build roles, not configurable names. This baseline uses EONW v45; the ordinary
+build roles, not configurable names. This baseline uses EONW v52. The ordinary
 frame ceiling remains 2 MiB. Lifecycle `terminal_inventory` follows the existing
 terminal-ID list and has at most 256 entries, with terminal/run IDs bounded by
 128 bytes and at most 78,850 encoded inventory bytes. Unknown recovered launch
