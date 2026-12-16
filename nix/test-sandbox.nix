@@ -28,7 +28,10 @@ let
         ;;
       *)
         if [ "$#" -gt 0 ]; then
-          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --no-fail-fast "$@"
+          no_fail_fast=
+          for arg in "$@"; do case $arg in --) break ;; --no-fail-fast | --nff | --fail-fast | --ff | --max-fail | --max-fail=* | --no-run) no_fail_fast=1; break ;; esac; done
+          if [ -z "$no_fail_fast" ]; then set -- --no-fail-fast "$@"; fi
+          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline "$@"
         else
           ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --no-fail-fast --workspace
           ${runner} cargo test --locked --offline --workspace --doc
@@ -386,6 +389,28 @@ let
     }
     RS
     cd "$work/fixture"
+    emit() { printf '%s\0' "$@"; }
+    forward() {
+      ${tests "emit" false}
+    }
+    check() {
+      local name=$1 inject=$2 got="$work/argv.got" want="$work/argv.want"
+      shift 2
+      forward "$@" > "$got"
+      local -a expected=("${testTools.cargoNextest}/bin/cargo-nextest" nextest run --locked --offline)
+      if [ "$inject" = 1 ]; then expected+=(--no-fail-fast); fi
+      printf '%s\0' "''${expected[@]}" "$@" > "$want"
+      cmp "$want" "$got" || { echo "FAIL [$name]: argv mismatch" >&2; exit 1; }
+    }
+    check default 1 -p foo
+    check caller_nff 0 --no-fail-fast -p foo
+    check caller_ff 0 --fail-fast -p foo
+    check caller_ff_alias 0 --ff -p foo
+    check max_fail 0 --max-fail 1 -p foo
+    check max_fail_eq 0 --max-fail=1 -p foo
+    check nff_alias 0 --nff -p foo
+    check no_run 0 --no-run -p foo
+    check after_dashdash 1 -- --fail-fast
     run_row() {
       local name=$1 want_rc=$2 want_ctr=$3 rc=0
       shift 3

@@ -215,7 +215,8 @@ A test that passes on its bead-linked retry still appears as `FLAKY` and counts
 toward `(K flaky)` in the summary, and the proof record names it with its flake bead.
 
 Stress runs (`--stress-count`, `--stress-duration`) invoke the pinned patched
-`cargo-nextest` directly with `--no-fail-fast`, printing `Summary [...] ...
+`cargo-nextest` directly with the default `--no-fail-fast`, which an explicit
+failure control before `--` overrides, printing `Summary [...] ...
 stress run iterations: P passed[, F failed]` on stderr. They exit non-zero
 (`100` for test failures, `105` for setup-script failures) whenever any
 iteration fails—even if the final iteration passes—via
@@ -225,8 +226,9 @@ Arguments pass to nextest, for example `eon-test -p eon-venus`.
 `eon-test list --workspace --message-format json` lists tests and ignored status;
 `eon-test --doc -p eon-runtime` selects doctests separately. Focused executable
 runs do not include doctests. `list` and `--doc` must be the first argument to
-`eon-test`. `--no-run` conflicts with the runner's `--no-fail-fast`; use
-`eon-test list` to build and discover tests without executing them.
+`eon-test`. A caller's `--no-fail-fast`, `--fail-fast`, `--max-fail`,
+`--no-run`, `--nff` or `--ff` replaces the runner's default `--no-fail-fast`.
+Use `eon-test list` to build and discover tests without executing them.
 Use native nextest controls: `--run-ignored only`, `--test-threads N` and
 `--no-capture` before `--`, and `--cargo-profile NAME` for the Cargo profile.
 `.config/nextest.toml` defines workspace test locks, Orbit's metadata observer timing,
