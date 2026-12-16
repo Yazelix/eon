@@ -20115,6 +20115,7 @@ fn default_alias_refuses_multiple_older_generations() {
             );
             assert_eq!(output.status.code(), Some(1), "{args:?}: {text}");
             assert!(text.contains("ambiguous-window"), "{text}");
+            assert!(text.contains("w-default runs generations"), "{text}");
             for id in ids {
                 assert!(text.contains(&format!("w-{}", id)), "{text}");
             }

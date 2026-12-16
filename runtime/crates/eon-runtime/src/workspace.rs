@@ -3945,7 +3945,8 @@ pub(crate) fn human(snapshot: &Snapshot) -> String {
                 .map(|entry| ("other", entry)),
         ) {
             output.push_str(&format!("running {kind} window={} generation={} name={} started_at={} live_terminals={} state={}\n",
-                entry.window.as_deref().unwrap_or("default"), entry.generation.escape_debug(),
+                super::windows::canonical_window_id(entry.window.as_deref(), &entry.generation),
+                entry.generation.escape_debug(),
                 entry.name.as_deref().unwrap_or("unknown").escape_debug(),
                 entry.started_at.map_or_else(|| "unknown".into(), |v| v.to_string()),
                 entry.live_terminals.map_or_else(|| "unknown".into(), |v| v.to_string()),
@@ -4776,7 +4777,7 @@ pub(crate) fn keys_human(
 ) -> String {
     let mut output = format!(
         "window={} generation={} platform={} sidebar={} number_keys={} number_keys_source=config running={} input_locked={}\n",
-        window.unwrap_or("default"),
+        super::windows::canonical_window_id(window, generation),
         generation,
         keymap.platform.name(),
         sidebar_name(keymap.sidebar),
@@ -7114,6 +7115,23 @@ pub(crate) mod tests {
         let human = human(&snapshot);
         assert_eq!(human.matches("\nrunning ").count(), 2, "{human}");
         assert!(human.contains("a\\\"\\n🦀"), "{human}");
+        let running: serde_json::Value = serde_json::from_str(&json(&snapshot)).unwrap();
+        let expected = [
+            running["running"]["this"]["window"].as_str().unwrap(),
+            running["running"]["others"][0]["window"].as_str().unwrap(),
+        ];
+        for (line, expected) in human
+            .lines()
+            .filter(|line| line.starts_with("running "))
+            .zip(expected)
+        {
+            let window = line
+                .split_whitespace()
+                .find_map(|t| t.strip_prefix("window="))
+                .unwrap();
+            assert_eq!(window, expected, "{line}");
+            assert!(crate::windows::window_id_argument(std::ffi::OsStr::new(window)).is_ok());
+        }
     }
 
     #[test]
@@ -13315,12 +13333,13 @@ pub(crate) mod tests {
                 &crate::fixtures::input_lock(),
             ),
         );
+        let generation = format!("g1-{:032x}", 7);
+        let expected_window = format!("w-{generation}");
         let parsed: serde_json::Value =
-            serde_json::from_str(&keys_json(&format!("g1-{:032x}", 7), None, &keymap, false))
-                .unwrap();
+            serde_json::from_str(&keys_json(&generation, None, &keymap, false)).unwrap();
         assert_eq!(
             parsed.as_object().unwrap().get("window"),
-            Some(&format!("w-g1-{:032x}", 7).into())
+            Some(&serde_json::json!(expected_window))
         );
         let group_titles: Vec<&str> = parsed["groups"]
             .as_array()
@@ -13420,10 +13439,17 @@ pub(crate) mod tests {
             ["focus_left", "focus_right", "focus_up", "focus_down"]
         );
 
-        let human = keys_human("g1-test", None, &keymap, false);
-        assert!(human.starts_with(
-            "window=default generation=g1-test platform=linux sidebar=closed number_keys=false number_keys_source=config running=true input_locked=false\n"
-        ));
+        let human = keys_human(&generation, None, &keymap, false);
+        let header = human.lines().next().unwrap();
+        let window = header
+            .split_whitespace()
+            .find_map(|t| t.strip_prefix("window="))
+            .unwrap();
+        assert_eq!(window, expected_window, "{header}");
+        assert!(crate::windows::window_id_argument(std::ffi::OsStr::new(window)).is_ok());
+        assert!(human.starts_with(&format!(
+            "window={expected_window} generation={generation} platform=linux sidebar=closed number_keys=false number_keys_source=config running=true input_locked=false\n"
+        )));
         assert!(human.contains("Unbound popups\n"));
         assert!(human.contains("silent"));
         assert!(human.contains("Reserved (strict)\n"));

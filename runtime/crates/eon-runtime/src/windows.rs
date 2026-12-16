@@ -602,7 +602,7 @@ fn default_generation(
     Err(cli_failure(
         "ambiguous-window",
         format!(
-            "default runs generations of {} Eon builds and none is this build's: {}; select one with `--window ID` or `eon window attach ID`",
+            "{DEFAULT_WINDOW} runs generations of {} Eon builds and none is this build's: {}; select one with `--window ID` or `eon window attach ID`",
             records.len(),
             records
                 .iter()

@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon session` running rows and `eon keys` human output name each window by its
+  typed ID (`w-g1-HEX` or `w-HEX`), and the ambiguous-window error names
+  `w-default`, so copied values work with `--window` and window commands
+  (`eon-pioqq`).
 - The attach reason in runtime inspection and `eon window ls --json` names the
   active workspace protocol (`EONW v52`, `eon-0nn1p.5`).
 - `eon report` uses the bug-report template's `Doctor results` and
