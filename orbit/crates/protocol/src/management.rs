@@ -234,10 +234,6 @@ pub struct ProgramProcesses {
     pub foreground: Option<ProcessIdentity>,
 }
 
-pub fn program_processes_len(processes: &ProgramProcesses) -> usize {
-    3 + processes.background.len() * 12 + usize::from(processes.foreground.is_some()) * 12
-}
-
 fn validate_program_processes(
     count: u16,
     background: u8,
@@ -1195,27 +1191,17 @@ fn decode_tombstone(input: &mut Decoder<'_>) -> Result<Tombstone> {
     })
 }
 
-/// The bytes one record takes in a reply.
-pub fn program_record_len(record: &ProgramRecord) -> usize {
-    // id, app, title and message lengths; state, kind, progress and previous;
-    // five sequences and ages.
-    4 * 2
-        + record.id.len()
-        + record.app.len()
-        + record.title.len()
-        + record.message.len()
-        + 4
-        + 5 * 8
+/// The bytes `encode_server_message` takes for a `ProgramStatus` reply.
+pub fn encoded_program_status_len(status: &ProgramStatus) -> Result<usize> {
+    let mut out = Encoder::<Counter>::default();
+    encode_program_status(&mut out, status)?;
+    frame_total(out.bytes.0, server_bound(SERVER_PROGRAM_STATUS))
 }
 
-/// The bytes a reply's message takes before its terminal title's text, its
-/// records and omitted creation sequences.
-pub const PROGRAM_STATUS_HEADER_BYTES: usize = HEADER_BYTES + 2 + 1 + 1 + 8 + 2 + 2;
-
-/// The bytes one omitted record's creation sequence takes in a reply.
-pub const PROGRAM_OMITTED_BYTES: usize = 8;
-
-fn encode_program_status(out: &mut Encoder, status: &ProgramStatus) -> Result<()> {
+fn encode_program_status<W: WriteBytes<Output = ()>>(
+    out: &mut Encoder<W>,
+    status: &ProgramStatus,
+) -> Result<()> {
     validate_program_counts(status.count, status.omitted.len(), status.records.len())?;
     validate_program_processes(status.count, status.background, &status.processes)?;
     out.u16(status.count);
@@ -1431,16 +1417,9 @@ fn decode_state(tag: u8) -> Result<ProgramState> {
     })
 }
 
-fn encode(
-    magic: [u8; 4],
-    tag: u8,
-    maximum: usize,
-    payload: &dyn Fn(&mut Encoder) -> Result<()>,
-) -> Result<Vec<u8>> {
-    let mut out = Encoder::default();
-    payload(&mut out)?;
+fn frame_total(payload: usize, maximum: usize) -> Result<usize> {
     let total = HEADER_BYTES
-        .checked_add(out.bytes.len())
+        .checked_add(payload)
         .ok_or(Error::PayloadTooLarge {
             size: usize::MAX,
             maximum,
@@ -1451,6 +1430,18 @@ fn encode(
             maximum,
         });
     }
+    Ok(total)
+}
+
+fn encode(
+    magic: [u8; 4],
+    tag: u8,
+    maximum: usize,
+    payload: &dyn Fn(&mut Encoder) -> Result<()>,
+) -> Result<Vec<u8>> {
+    let mut out = Encoder::default();
+    payload(&mut out)?;
+    let total = frame_total(out.bytes.len(), maximum)?;
     let payload_len = u32::try_from(out.bytes.len()).map_err(|_| Error::PayloadTooLarge {
         size: total,
         maximum,
@@ -1481,18 +1472,7 @@ fn framed_len(bytes: &[u8], magic: [u8; 4], bound: fn(u8) -> usize) -> Result<Op
     }
     let maximum = bound(bytes[6]);
     let payload = u32::from_le_bytes(bytes[8..12].try_into().expect("fixed header")) as usize;
-    let total = HEADER_BYTES
-        .checked_add(payload)
-        .ok_or(Error::PayloadTooLarge {
-            size: usize::MAX,
-            maximum,
-        })?;
-    if total > maximum {
-        return Err(Error::PayloadTooLarge {
-            size: total,
-            maximum,
-        });
-    }
+    let total = frame_total(payload, maximum)?;
     Ok(Some(total))
 }
 
@@ -1510,19 +1490,30 @@ fn decode_frame(bytes: &[u8], magic: [u8; 4], bound: fn(u8) -> usize) -> Result<
 }
 
 #[derive(Default)]
-struct Encoder {
-    bytes: Vec<u8>,
+struct Encoder<W = Vec<u8>> {
+    bytes: W,
 }
 
-impl WriteBytes for Encoder {
+impl<W: WriteBytes<Output = ()>> WriteBytes for Encoder<W> {
     type Output = ();
 
     fn write_bytes(&mut self, bytes: &[u8]) {
-        self.bytes.extend_from_slice(bytes);
+        self.bytes.write_bytes(bytes);
     }
 }
 
-impl Encoder {
+#[derive(Default)]
+struct Counter(usize);
+
+impl WriteBytes for Counter {
+    type Output = ();
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.0 += bytes.len();
+    }
+}
+
+impl<W: WriteBytes<Output = ()>> Encoder<W> {
     fn text(
         &mut self,
         field: &'static str,
@@ -1547,14 +1538,14 @@ impl Encoder {
             maximum,
         })?;
         self.u16(length);
-        self.bytes.extend_from_slice(value);
+        self.write_bytes(value);
         Ok(())
     }
 
     /// Bytes behind a 32-bit length, for values a caller already bounded.
     fn long_bytes(&mut self, value: &[u8]) {
         self.u32(u32::try_from(value.len()).expect("bounded value fits u32"));
-        self.bytes.extend_from_slice(value);
+        self.write_bytes(value);
     }
 }
 

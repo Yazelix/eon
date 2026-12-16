@@ -27,6 +27,33 @@ fn program_record(id: &str, state: ProgramState) -> ProgramRecord {
     }
 }
 
+fn full_program_record() -> ProgramRecord {
+    ProgramRecord {
+        id: "a".repeat(management::MAX_PROGRAM_ID_BYTES),
+        app: "a".repeat(management::MAX_PROGRAM_APP_BYTES),
+        title: "a".repeat(management::MAX_PROGRAM_TITLE_BYTES),
+        message: "a".repeat(management::MAX_PROGRAM_MESSAGE_BYTES),
+        ..program_record("", ProgramState::Blocked)
+    }
+}
+
+fn full_program_processes() -> management::ProgramProcesses {
+    management::ProgramProcesses {
+        background: (1..=16)
+            .map(|pid| management::ProcessIdentity { pid, start: 1 })
+            .collect(),
+        complete: false,
+        foreground: Some(management::ProcessIdentity { pid: 20, start: 1 }),
+    }
+}
+
+fn check_program_status(status: &ProgramStatus) -> Result<Vec<u8>, Error> {
+    let bytes = management::encode_server_message(&ServerMessage::ProgramStatus(status.clone()));
+    let expected = bytes.as_ref().map(Vec::len).map_err(Clone::clone);
+    assert_eq!(management::encoded_program_status_len(status), expected);
+    bytes
+}
+
 fn live_identity() -> LiveIdentity {
     LiveIdentity {
         session_id: "terminal-1".into(),
@@ -366,31 +393,18 @@ fn management_codec_rejects_incompatible_or_noncanonical_bytes() {
     ));
 }
 
-/// Orbit fills a reply by `PROGRAM_STATUS_HEADER_BYTES`, `program_record_len`
-/// and `PROGRAM_OMITTED_BYTES`, so they must match the encoding; at the
-/// reply's text and process bounds six records fit in 4 KiB beside eight
-/// omitted creation sequences, and three beside 253 (ORB-C15).
+/// Orbit fills a reply by `encoded_program_status_len`. At the reply's text
+/// and process bounds six records fit in 4 KiB beside eight omitted creation
+/// sequences, and three beside 253 (ORB-C15).
 #[test]
 fn program_status_replies_keep_their_bounds() {
-    let full = ProgramRecord {
-        id: "a".repeat(management::MAX_PROGRAM_ID_BYTES),
-        app: "a".repeat(management::MAX_PROGRAM_APP_BYTES),
-        title: "a".repeat(management::MAX_PROGRAM_TITLE_BYTES),
-        message: "a".repeat(management::MAX_PROGRAM_MESSAGE_BYTES),
-        ..program_record("", ProgramState::Blocked)
-    };
+    let full = full_program_record();
     let title = "a".repeat(management::MAX_TERMINAL_TITLE_BYTES);
     let reply = |records: Vec<ProgramRecord>, omitted: usize| {
         ServerMessage::ProgramStatus(ProgramStatus {
             count: (records.len() + omitted) as u16,
             background: u8::MAX,
-            processes: management::ProgramProcesses {
-                background: (1..=16)
-                    .map(|pid| management::ProcessIdentity { pid, start: 1 })
-                    .collect(),
-                complete: false,
-                foreground: Some(management::ProcessIdentity { pid: 20, start: 1 }),
-            },
+            processes: full_program_processes(),
             foreground: Foreground::Child,
             update: 1,
             terminal_title: title.clone(),
@@ -413,9 +427,7 @@ fn program_status_replies_keep_their_bounds() {
         Err(Error::PayloadTooLarge { .. })
     ));
 
-    let refused = |status: ProgramStatus| {
-        management::encode_server_message(&ServerMessage::ProgramStatus(status))
-    };
+    let refused = |status: ProgramStatus| check_program_status(&status);
     let mut kind_without_block = program_record("", ProgramState::Working);
     kind_without_block.kind = Some(ProgramKind::Question);
     let mut overfull = program_record("", ProgramState::Done);
@@ -461,6 +473,43 @@ fn program_status_replies_keep_their_bounds() {
         }),
         Err(Error::ValueTooLarge { .. })
     ));
+}
+
+/// Every `ProgramStatus` length prediction matches the encoder. Zero records
+/// with background identities is an intentional validation error.
+#[test]
+fn program_status_len_matches_the_encoding() {
+    let full = full_program_record();
+    let mut idle = program_record("", ProgramState::Idle);
+    (idle.app, idle.title, idle.message) = Default::default();
+    idle.progress = None;
+    let rows = [
+        (Vec::new(), 0),
+        (vec![idle], 2),
+        (vec![program_record("", ProgramState::Working)], 0),
+        (vec![full.clone()], 0),
+        (vec![full.clone(); 6], 8),
+        (vec![full; 8], 0),
+    ];
+    let processes = [full_program_processes(), Default::default()];
+    for (records, omitted) in rows {
+        for processes in &processes {
+            for title_length in [0, management::MAX_TERMINAL_TITLE_BYTES] {
+                let terminal_title = "a".repeat(title_length);
+                let status = ProgramStatus {
+                    count: (records.len() + omitted) as u16,
+                    background: processes.background.len() as u8,
+                    processes: processes.clone(),
+                    foreground: Foreground::Other,
+                    update: 9,
+                    terminal_title,
+                    omitted: (0..omitted as u64).collect(),
+                    records: records.clone(),
+                };
+                let _ = check_program_status(&status);
+            }
+        }
+    }
 }
 
 /// Management v4's new messages keep their exact bytes under generation 11,

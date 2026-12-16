@@ -80,7 +80,8 @@ the [contract index](CONTRACTS.md) owns proof status.
 Management messages (ORBM) and records (ORBR) use their own exact version,
 currently v11. The canonical codec and the managed launcher share the
 `terminal-N` and `run-…` validators under ORB-C13. Recovery consumes the same
-validated identities.
+validated identities. Orbit derives `ProgramStatus` reply size accounting from
+the encoder path through a counting `WriteBytes` sink.
 
 ### Replication boundary
 

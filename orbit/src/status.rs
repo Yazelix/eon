@@ -231,36 +231,31 @@ impl Records {
                 std::cmp::Reverse(record.changed),
             )
         });
-        // Room for every record's creation sequence is set aside; a record
-        // that fits gives its own back.
-        let mut room = protocol::MAX_MESSAGE_BYTES
-            - protocol::PROGRAM_STATUS_HEADER_BYTES
-            - protocol::program_processes_len(&processes)
-            - terminal_title.len()
-            - order.len() * protocol::PROGRAM_OMITTED_BYTES;
-        let mut records = Vec::new();
-        for &record in &order {
-            let entry = self.entry(record, now);
-            let cost = protocol::program_record_len(&entry) - protocol::PROGRAM_OMITTED_BYTES;
-            let Some(left) = room.checked_sub(cost) else {
-                break;
-            };
-            room = left;
-            records.push(entry);
-        }
-        protocol::ProgramStatus {
+        // Include records in order while the encoded reply fits, giving each
+        // included record back its omitted creation sequence.
+        let mut reply = protocol::ProgramStatus {
             count: self.records.len() as u16,
             background,
             processes,
             foreground: protocol::Foreground::Unknown,
             update: self.update,
             terminal_title,
-            omitted: order[records.len()..]
-                .iter()
-                .map(|record| record.created)
-                .collect(),
-            records,
+            omitted: order.iter().map(|record| record.created).collect(),
+            records: Vec::new(),
+        };
+        for &record in &order {
+            reply.records.push(self.entry(record, now));
+            let created = reply.omitted.remove(0);
+            if matches!(
+                protocol::encoded_program_status_len(&reply),
+                Err(protocol::Error::PayloadTooLarge { .. })
+            ) {
+                reply.records.pop();
+                reply.omitted.insert(0, created);
+                break;
+            }
         }
+        reply
     }
 
     fn entry(&self, record: &Record, now: Instant) -> ProgramRecord {
