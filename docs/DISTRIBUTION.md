@@ -460,8 +460,10 @@ cache, with the cache owner's write token from the `cachix` environment:
 Nothing else in the repository writes to it, and pull requests and forks cannot
 publish.
 
-The Linux workflow runs on every push to `edge`, every `v*` tag push and every
-manual dispatch. It pushes the `x86_64-linux` packages `default`, `eonbase` and
+The Linux workflow runs on `edge` pushes, `v*` tag pushes and manual
+dispatches. On `edge`, a newer push or manual dispatch can cancel a run in
+progress, and a commit-message skip instruction starts no run. It pushes the
+`x86_64-linux` packages `default`, `eonbase` and
 `no-helix`, their shared `eon-rust` output, the `eon-tests` check output and
 `helix-grammar-sources`, each with its runtime closure. On `edge` pushes the
 workflow also schedules a separate `orbit-proofs` job for Orbit's proof checks
