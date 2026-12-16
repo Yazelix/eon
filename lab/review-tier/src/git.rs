@@ -178,18 +178,6 @@ impl Git {
             .collect()
     }
 
-    /// Whether any `.rs` or `.nix` file in `tree` contains `path` or its
-    /// file name.
-    pub fn names(&self, tree: &str, path: &str) -> Result<bool> {
-        let args = names_args(tree, path);
-        let output = self.output(&args)?;
-        match output.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(failure(&args, &output).into()),
-        }
-    }
-
     /// `git init -q <dir>`.
     pub fn init(dir: &Path) -> Result<()> {
         let output = Self::command(None)
@@ -232,13 +220,6 @@ fn line_diff_args<'a>(base: &'a str, candidate: &'a str, paths: &[&'a str]) -> V
     args.extend([base, candidate, "--"]);
     args.extend(paths);
     args
-}
-
-fn names_args<'a>(tree: &'a str, path: &'a str) -> [&'a str; 11] {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    [
-        "grep", "-F", "-l", "-e", path, "-e", name, tree, "--", "*.rs", "*.nix",
-    ]
 }
 
 /// Rejects a revision argument that git could read as an option.
@@ -352,29 +333,5 @@ mod tests {
         assert_eq!(raw[raw.len() - 2..], ["B", "C"]);
         assert_eq!(lines[..2], ["--literal-pathspecs", "diff"]);
         assert_eq!(lines[lines.len() - 4..], ["B", "C", "--", "a.rs"]);
-    }
-
-    #[test]
-    fn markdown_search_takes_full_path_and_file_name_in_rust_and_nix() {
-        assert_eq!(
-            names_args("T", "docs/guide/a b.md"),
-            [
-                "grep",
-                "-F",
-                "-l",
-                "-e",
-                "docs/guide/a b.md",
-                "-e",
-                "a b.md",
-                "T",
-                "--",
-                "*.rs",
-                "*.nix",
-            ]
-        );
-        assert_eq!(
-            names_args("T", "README.md")[4..7],
-            ["README.md", "-e", "README.md"]
-        );
     }
 }

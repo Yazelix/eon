@@ -193,29 +193,15 @@ fn section_header(path: &str) -> String {
 }
 
 /// Decides every change. `lines` holds the added and removed lines of each
-/// path for which [`needs_lines`] holds; `read_by_code` answers whether a
-/// `.rs` or `.nix` file in the base or candidate tree names a Markdown path.
-pub fn classify(
-    changes: &[Change],
-    lines: &BTreeMap<String, Vec<String>>,
-    mut read_by_code: impl FnMut(&str) -> Result<bool>,
-) -> Result<Vec<Verdict>> {
+/// path for which [`needs_lines`] holds.
+pub fn classify(changes: &[Change], lines: &BTreeMap<String, Vec<String>>) -> Result<Vec<Verdict>> {
     if changes.is_empty() {
         return Err("empty diff: nothing to review".into());
     }
     let mut verdicts = Vec::new();
     for change in changes {
-        let mut referenced = None;
-        let mut names = || {
-            if let Some(value) = referenced {
-                return Ok(value);
-            }
-            let value = read_by_code(&change.path)?;
-            referenced = Some(value);
-            Ok(value)
-        };
-        let (tier, reason) = decide(change, lines, &mut names)?;
-        let (mut darwin, mut darwin_reason) = rules::darwin_rule(&change.path, names)?;
+        let (tier, reason) = decide(change, lines)?;
+        let (mut darwin, mut darwin_reason) = rules::darwin_rule(&change.path);
         if darwin == DarwinLevel::Ci && change.macos_cfg {
             darwin = DarwinLevel::Proof;
             darwin_reason = "macOS or non-Linux cfg in changed source";
@@ -246,11 +232,7 @@ pub fn classify(
     Ok(verdicts)
 }
 
-fn decide(
-    change: &Change,
-    lines: &BTreeMap<String, Vec<String>>,
-    read_by_code: impl FnOnce() -> Result<bool>,
-) -> Result<(Tier, String)> {
+fn decide(change: &Change, lines: &BTreeMap<String, Vec<String>>) -> Result<(Tier, String)> {
     if let Some(reason) = mode_reason(change) {
         return Ok((Tier::High, reason.into()));
     }
@@ -278,7 +260,7 @@ fn decide(
             let plain = |mode: &str| mode == rules::REGULAR || mode == rules::ABSENT;
             if !(plain(&change.old_mode) && plain(&change.new_mode)) {
                 Ok((Tier::High, rules::LOW_MODE.into()))
-            } else if change.path.ends_with(".md") && read_by_code()? {
+            } else if change.path.ends_with(".md") && rules::code_reads(&change.path) {
                 Ok((Tier::Medium, rules::READ_BY_CODE.into()))
             } else {
                 Ok((Tier::Low, rule.reason.into()))
@@ -394,7 +376,7 @@ mod tests {
         change("100644", "100644", 'M', path)
     }
 
-    fn one(change: Change, lines: &[&str], referenced: bool) -> (Tier, String) {
+    fn one(change: Change, lines: &[&str]) -> (Tier, String) {
         let mut map = BTreeMap::new();
         if needs_lines(&change) {
             map.insert(
@@ -402,12 +384,12 @@ mod tests {
                 lines.iter().map(|line| String::from(*line)).collect(),
             );
         }
-        let verdicts = classify(&[change], &map, |_| Ok(referenced)).unwrap();
+        let verdicts = classify(&[change], &map).unwrap();
         (verdicts[0].tier, verdicts[0].reason.clone())
     }
 
     fn tier(path: &str) -> (Tier, String) {
-        one(modified(path), &[], false)
+        one(modified(path), &[])
     }
 
     fn high(reason: &str) -> (Tier, String) {
@@ -507,82 +489,87 @@ mod tests {
                 "{other}"
             );
         }
-        assert_eq!(tier("docs/REMOTE.md"), (Tier::Low, "docs".into()));
-        assert_eq!(tier("README.md"), (Tier::Low, "docs".into()));
         assert_eq!(
-            one(modified("docs/CONFIGURATION.md"), &[], true),
-            (Tier::Medium, "Markdown read by code".into())
-        );
-        assert_eq!(
-            one(change("000000", "100644", 'A', "docs/NEW.md"), &[], false),
+            one(change("000000", "100644", 'A', "docs/NEW.md"), &[]),
             (Tier::Low, "docs".into())
         );
         assert_eq!(
-            one(change("100644", "000000", 'D', "docs/OLD.md"), &[], false),
+            one(change("100644", "000000", 'D', "docs/OLD.md"), &[]),
             (Tier::Low, "docs".into())
         );
         assert_eq!(
-            one(change("000000", "100755", 'A', "docs/run.md"), &[], false),
+            one(change("000000", "100755", 'A', "docs/run.md"), &[]),
             high("mode")
         );
-        let mut asked = Vec::new();
+    }
+
+    #[test]
+    fn markdown_read_by_code_uses_exact_paths() {
+        let unread = "Markdown not read by code";
+        let read = rules::READ_BY_CODE;
+        let fixture = "lab/review-tier/proof-cases/eon-cf7ia-r1.proof.md";
+        let low = Tier::Low;
+        let med = Tier::Medium;
+        let none = DarwinLevel::None;
+        let ci = DarwinLevel::Ci;
+        let cases = [
+            ("venus/docs/CRATES.md", low, "docs", none, unread),
+            ("docs/DEVELOPMENT.md", low, "docs", none, unread),
+            ("README.md", low, "docs", none, unread),
+            ("CHANGELOG.md", low, "docs", none, unread),
+            ("orbit/docs/CRATES.md", med, read, ci, read),
+            ("docs/CONFIGURATION.md", med, read, ci, read),
+            (fixture, Tier::High, "gate or validator tool", ci, read),
+        ];
+        for (path, tier, reason, darwin, darwin_reason) in cases {
+            let verdicts = classify(&[modified(path)], &BTreeMap::new()).unwrap();
+            assert_eq!(verdicts.len(), 1, "{path}");
+            let verdict = &verdicts[0];
+            assert_eq!(
+                (
+                    verdict.path.as_str(),
+                    verdict.tier,
+                    verdict.reason.as_str(),
+                    verdict.darwin,
+                    verdict.darwin_reason,
+                ),
+                (path, tier, reason, darwin, darwin_reason),
+                "{path}"
+            );
+        }
         let verdicts = classify(
-            &[modified("docs/A.md"), modified(".beads/issues.jsonl")],
+            &[modified("CHANGELOG.md"), modified("venus/docs/CRATES.md")],
             &BTreeMap::new(),
-            |path| {
-                asked.push(String::from(path));
-                Ok(false)
-            },
         )
         .unwrap();
-        assert_eq!(asked, ["docs/A.md"]);
-        assert_eq!(verdicts.len(), 2);
-        let failed = classify(&[modified("docs/A.md")], &BTreeMap::new(), |_| {
-            Err("grep failed".into())
-        });
-        assert!(failed.is_err());
+        assert_eq!(slice_tier(&verdicts), Tier::Low);
+        assert_eq!(slice_darwin(&verdicts).to_string(), "none ()");
     }
 
     #[test]
     fn mode_and_type_rules() {
         assert_eq!(
-            one(
-                change("100644", "100755", 'M', "venus/src/a.rs"),
-                &[],
-                false
-            ),
+            one(change("100644", "100755", 'M', "venus/src/a.rs"), &[]),
             high("mode change")
         );
         assert_eq!(
-            one(change("000000", "120000", 'A', "docs/link.md"), &[], false),
+            one(change("000000", "120000", 'A', "docs/link.md"), &[]),
             high("symlink")
         );
         assert_eq!(
-            one(change("160000", "160000", 'M', "components/x"), &[], false),
+            one(change("160000", "160000", 'M', "components/x"), &[]),
             high("submodule")
         );
         assert_eq!(
-            one(
-                change("100644", "120000", 'T', "venus/src/a.rs"),
-                &[],
-                false
-            ),
+            one(change("100644", "120000", 'T', "venus/src/a.rs"), &[]),
             high("mode change")
         );
         assert_eq!(
-            one(
-                change("100644", "100644", 'T', "venus/src/a.rs"),
-                &[],
-                false
-            ),
+            one(change("100644", "100644", 'T', "venus/src/a.rs"), &[]),
             high("type change")
         );
         assert_eq!(
-            one(
-                change("100644", "100644", 'U', "venus/src/a.rs"),
-                &[],
-                false
-            ),
+            one(change("100644", "100644", 'U', "venus/src/a.rs"), &[]),
             high("unmerged")
         );
     }
@@ -593,35 +580,29 @@ mod tests {
         assert_eq!(
             one(
                 modified(path),
-                &["    let x = 1;", "    println!(\"kill\");"],
-                false
+                &["    let x = 1;", "    println!(\"kill\");"]
             ),
             (Tier::Medium, "ordinary code".into())
         );
         assert_eq!(
-            one(modified(path), &["    unsafe { libc::close(fd) };"], false),
+            one(modified(path), &["    unsafe { libc::close(fd) };"]),
             high("risky token: unsafe")
         );
         assert_eq!(
-            one(
-                modified(path),
-                &["nix::sys::signal::kill(pid, SIGTERM)"],
-                false
-            ),
+            one(modified(path), &["nix::sys::signal::kill(pid, SIGTERM)"]),
             high("risky token: kill(")
         );
         assert_eq!(
             one(
                 modified("venus/tests/a.rs"),
-                &["let l = UnixListener::bind(p);"],
-                false
+                &["let l = UnixListener::bind(p);"]
             ),
             high("risky token: UnixListener::bind")
         );
         assert!(!needs_tier_lines(&modified("venus/src/transport.rs")));
         assert!(!needs_lines(&modified("venus/assets/a.txt")));
         assert!(!needs_tier_lines(&modified("eon/crates/eon/build.rs")));
-        let missing = classify(&[modified(path)], &BTreeMap::new(), |_| Ok(false));
+        let missing = classify(&[modified(path)], &BTreeMap::new());
         assert!(missing.is_err());
     }
 
@@ -645,8 +626,7 @@ mod tests {
             assert_eq!(
                 one(
                     modified("venus/src/window.rs"),
-                    &[&format!("    let x = {token};")],
-                    false
+                    &[&format!("    let x = {token};")]
                 ),
                 high(&format!("risky token: {token}")),
                 "{token}"
@@ -667,7 +647,6 @@ mod tests {
                 ("venus/src/a.rs".into(), vec![]),
                 ("venus/src/b.rs".into(), vec![]),
             ]),
-            |_| Ok(false),
         )
         .unwrap();
         assert_eq!(slice_tier(&verdicts), Tier::High);
@@ -680,37 +659,62 @@ mod tests {
         );
         assert_eq!(slice_tier(&verdicts[1..]), Tier::Medium);
         assert_eq!(slice_tier(&verdicts[3..]), Tier::Low);
-        assert!(classify(&[], &BTreeMap::new(), |_| Ok(false)).is_err());
+        assert!(classify(&[], &BTreeMap::new()).is_err());
     }
 
     #[test]
-    fn darwin_references_are_independent_of_tier_and_scanned_once() {
-        let mut scanned = Vec::new();
+    fn darwin_references_are_independent_of_tier() {
         let verdicts = classify(
             &[
                 modified("docs/guide.md"),
-                modified("orbit/docs/CONTRACTS.md"),
+                modified("AGENTS.md"),
                 modified(".beads/example.md"),
             ],
             &BTreeMap::new(),
-            |path| {
-                scanned.push(path.to_owned());
-                Ok(true)
-            },
         )
         .unwrap();
         assert_eq!(
-            scanned,
-            [
-                "docs/guide.md",
-                "orbit/docs/CONTRACTS.md",
-                ".beads/example.md"
-            ]
+            (
+                verdicts[0].path.as_str(),
+                verdicts[0].tier,
+                verdicts[0].darwin,
+                verdicts[0].darwin_reason,
+            ),
+            (
+                "AGENTS.md",
+                Tier::High,
+                DarwinLevel::Ci,
+                rules::READ_BY_CODE
+            )
         );
-        assert_eq!(verdicts[0].tier, Tier::High);
-        assert_eq!(verdicts[0].darwin_reason, rules::READ_BY_CODE);
-        assert_eq!(verdicts[1].darwin, DarwinLevel::None);
-        assert_eq!(verdicts[2].darwin, DarwinLevel::Ci);
+        assert_eq!(
+            (
+                verdicts[1].path.as_str(),
+                verdicts[1].tier,
+                verdicts[1].darwin,
+                verdicts[1].darwin_reason,
+            ),
+            (
+                ".beads/example.md",
+                Tier::Low,
+                DarwinLevel::None,
+                "planning"
+            )
+        );
+        assert_eq!(
+            (
+                verdicts[2].path.as_str(),
+                verdicts[2].tier,
+                verdicts[2].darwin,
+                verdicts[2].darwin_reason,
+            ),
+            (
+                "docs/guide.md",
+                Tier::Low,
+                DarwinLevel::None,
+                "Markdown not read by code"
+            )
+        );
     }
 
     #[test]
@@ -722,7 +726,6 @@ mod tests {
                 modified("launcher/README.md"),
             ],
             &BTreeMap::from([("venus/src/application.rs".into(), vec![])]),
-            |_| Ok(false),
         )
         .unwrap();
         assert_eq!(slice_darwin(&verdicts[1..2]).to_string(), "none ()");
@@ -764,7 +767,7 @@ mod tests {
             let changes = [modified(path)];
             assert!(needs_lines(&changes[0]));
             let lines = BTreeMap::from([(path.to_owned(), vec![line.to_owned()])]);
-            let verdicts = classify(&changes, &lines, |_| Ok(false)).unwrap();
+            let verdicts = classify(&changes, &lines).unwrap();
             assert_eq!(verdicts[0].tier, Tier::High);
             assert_eq!(verdicts[0].darwin, DarwinLevel::Proof, "{line}");
         }
@@ -773,26 +776,20 @@ mod tests {
         let mut gated = modified(path);
         gated.macos_cfg = true;
         assert_eq!(
-            classify(&[gated], &lines, |_| Ok(false)).unwrap()[0].darwin,
+            classify(&[gated], &lines).unwrap()[0].darwin,
             DarwinLevel::Proof
         );
         assert_eq!(
-            classify(&[modified(path)], &lines, |_| Ok(false)).unwrap()[0].darwin,
+            classify(&[modified(path)], &lines).unwrap()[0].darwin,
             DarwinLevel::Ci
         );
         let replaced = change("100644", "120000", 'T', path);
         assert!(!needs_lines(&replaced));
-        let verdicts = classify(&[replaced], &BTreeMap::new(), |_| Ok(false)).unwrap();
+        let verdicts = classify(&[replaced], &BTreeMap::new()).unwrap();
         assert_eq!(verdicts[0].tier, Tier::High);
         assert_eq!(verdicts[0].darwin, DarwinLevel::Proof);
         assert_eq!(
-            classify(
-                &[modified("orbit/src/socket.rs")],
-                &BTreeMap::new(),
-                |_| Ok(false)
-            )
-            .unwrap()[0]
-                .darwin,
+            classify(&[modified("orbit/src/socket.rs")], &BTreeMap::new()).unwrap()[0].darwin,
             DarwinLevel::Proof
         );
     }

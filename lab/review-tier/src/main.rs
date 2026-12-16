@@ -205,9 +205,7 @@ fn classify_trees(git: &Git, base_tree: &str, candidate_tree: &str) -> Result<Ve
     } else {
         classify::parse_line_diff(&git.line_diff(base_tree, candidate_tree, &source)?, &source)?
     };
-    classify::classify(&changes, &lines, |path| {
-        Ok(git.names(base_tree, path)? || git.names(candidate_tree, path)?)
-    })
+    classify::classify(&changes, &lines)
 }
 
 #[cfg(test)]

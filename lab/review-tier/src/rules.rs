@@ -6,7 +6,6 @@
 //! Lucca's recorded approval, like a contract change; REVIEW.md makes it a
 //! blocker without that approval, and this crate's own path is High.
 //! Lowering any Darwin level also needs Lucca's recorded approval.
-use crate::Result;
 use crate::classify::Change;
 use serde::Deserialize;
 use std::fmt;
@@ -222,6 +221,35 @@ pub const READ_BY_CODE: &str = "Markdown read by code";
 pub const LOW_MODE: &str = "mode";
 pub const UNLISTED: &str = "not on the Medium or Low lists";
 
+/// Repository-relative Markdown paths that repository code reads as content.
+/// It counts `include_str!`, `fs::read*`, Nix notice and source inputs, and
+/// runtime test fixtures, and excludes `build.rs` whole-tree digests and
+/// whole-directory filesets.
+pub const CODE_READ_MARKDOWN: &[&str] = &[
+    "AGENTS.md",
+    "REVIEW.md",
+    "THIRD_PARTY_NOTICES.md",
+    "docs/AGENT-PROTOCOLS.md",
+    "docs/AGENT-RULES.md",
+    "docs/CONFIGURATION.md",
+    "docs/UNSAFE.md",
+    "docs/USAGE.md",
+    "eon/skills/eon/SKILL.md",
+    "lab/review-tier/proof-cases/eon-57jc3.1-r3.proof.md",
+    "lab/review-tier/proof-cases/eon-cf7ia-r1.proof.md",
+    "lab/review-tier/proof-cases/eon-m1ate-r2.proof.md",
+    "nix/notices/audit-evidence.md",
+    "nix/notices/source-instructions.md",
+    "orbit/docs/CONTRACTS.md",
+    "orbit/docs/CRATES.md",
+    "venus/THIRD_PARTY_NOTICES.md",
+    "venus/docs/INTERACTION.md",
+];
+
+pub fn code_reads(path: &str) -> bool {
+    CODE_READ_MARKDOWN.contains(&path)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DarwinLevel {
@@ -323,18 +351,15 @@ const DARWIN_BUILD: &[&str] = &[
     ".github/workflows/darwin-build.yml",
 ];
 
-pub fn darwin_rule(
-    path: &str,
-    mut read_by_code: impl FnMut() -> Result<bool>,
-) -> Result<(DarwinLevel, &'static str)> {
+pub fn darwin_rule(path: &str) -> (DarwinLevel, &'static str) {
     for rule in DARWIN_RULES {
         if rule.patterns.iter().any(|pattern| glob(pattern, path))
-            && (!rule.unreferenced_markdown || !read_by_code()?)
+            && (!rule.unreferenced_markdown || !code_reads(path))
         {
-            return Ok((rule.level, rule.reason));
+            return (rule.level, rule.reason);
         }
     }
-    Err(format!("no Darwin rule matches {path:?}").into())
+    unreachable!("no Darwin rule matches {path:?}")
 }
 
 pub fn darwin_build(path: &str) -> bool {
@@ -449,7 +474,7 @@ pub fn render() -> String {
     ));
     rows.push((
         Tier::Medium,
-        "low .md path named in a .rs or .nix file".into(),
+        "low .md path read by repository code".into(),
         READ_BY_CODE.into(),
     ));
     rows.push((Tier::High, "anything else".into(), UNLISTED.into()));
@@ -459,6 +484,10 @@ pub fn render() -> String {
     );
     for (tier, rule, reason) in rows {
         out.push_str(&format!("{:<6}  {rule:<width$}  {reason}\n", tier.name()));
+    }
+    out.push_str("# Markdown read by code (exact paths):\n");
+    for path in CODE_READ_MARKDOWN {
+        out.push_str(&format!("#   {path}\n"));
     }
     out
 }
@@ -470,7 +499,7 @@ pub fn render_darwin() -> String {
     );
     for rule in DARWIN_RULES {
         let condition = if rule.unreferenced_markdown {
-            " without a name match in .rs or .nix"
+            " unless repository code reads it"
         } else {
             ""
         };
@@ -575,6 +604,32 @@ mod tests {
     fn the_rule_tables_match_their_goldens() {
         assert_eq!(render(), include_str!("rules.golden"));
         assert_eq!(render_darwin(), include_str!("darwin-rules.golden"));
+    }
+
+    #[test]
+    fn code_read_markdown_is_sorted_unique_and_guarded() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        assert!(CODE_READ_MARKDOWN.windows(2).all(|pair| pair[0] < pair[1]));
+        let mut args = vec!["ls-files", "-z", "--"];
+        args.extend(CODE_READ_MARKDOWN.iter().copied());
+        let output = crate::git::Git::at(&root).run(&args).unwrap();
+        let listed = crate::git::text(output).unwrap();
+        let tracked: Vec<&str> = listed.split('\0').filter(|path| !path.is_empty()).collect();
+        for path in CODE_READ_MARKDOWN {
+            assert!(root.join(path).is_file(), "{path}");
+            assert!(tracked.contains(path), "{path} is not tracked");
+        }
+        let output = crate::git::Git::at(&root)
+            .run(&["ls-files", "-z", "--", "lab/review-tier/proof-cases"])
+            .unwrap();
+        for path in crate::git::text(output).unwrap().split('\0') {
+            if path.ends_with(".md") {
+                assert!(CODE_READ_MARKDOWN.contains(&path), "{path}");
+            }
+        }
     }
 
     #[test]

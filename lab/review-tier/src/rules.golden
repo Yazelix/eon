@@ -76,5 +76,24 @@ low     path: .beads/config.yaml                                    planning
 low     path: .beads/metadata.json                                  planning
 low     path: **/*.md                                               docs
 high    low path with a mode other than 100644 or 000000            mode
-medium  low .md path named in a .rs or .nix file                    Markdown read by code
+medium  low .md path read by repository code                        Markdown read by code
 high    anything else                                               not on the Medium or Low lists
+# Markdown read by code (exact paths):
+#   AGENTS.md
+#   REVIEW.md
+#   THIRD_PARTY_NOTICES.md
+#   docs/AGENT-PROTOCOLS.md
+#   docs/AGENT-RULES.md
+#   docs/CONFIGURATION.md
+#   docs/UNSAFE.md
+#   docs/USAGE.md
+#   eon/skills/eon/SKILL.md
+#   lab/review-tier/proof-cases/eon-57jc3.1-r3.proof.md
+#   lab/review-tier/proof-cases/eon-cf7ia-r1.proof.md
+#   lab/review-tier/proof-cases/eon-m1ate-r2.proof.md
+#   nix/notices/audit-evidence.md
+#   nix/notices/source-instructions.md
+#   orbit/docs/CONTRACTS.md
+#   orbit/docs/CRATES.md
+#   venus/THIRD_PARTY_NOTICES.md
+#   venus/docs/INTERACTION.md

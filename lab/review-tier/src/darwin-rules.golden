@@ -24,7 +24,7 @@ proof  path: runtime/crates/eon-runtime/src/editor.rs  macOS-sensitive boundary
 proof  path: runtime/crates/eon-runtime/src/supervisor/update/handoff.rs  macOS-sensitive boundary
 proof  path: runtime/crates/eon-runtime/src/supervisor/update/handoff/**  macOS-sensitive boundary
 none   path: .beads/**  planning
-none   path: **/*.md without a name match in .rs or .nix  Markdown not read by code
+none   path: **/*.md unless repository code reads it  Markdown not read by code
 ci     path: **/*.md  Markdown read by code
 ci     path: **  workspace change
 # ci and proof run workspace-tests. Add build if any changed path matches:
