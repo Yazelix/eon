@@ -7,7 +7,7 @@ use crate::application::tests::{
 use crate::rune_candidate::fixture_messages;
 use crate::rune_candidate::offscreen_frame;
 use crate::rune_candidate::rune_host::grid_view;
-use eon_workspace_protocol::v52::{Response, Snapshot};
+use eon_workspace_protocol::v52::{Response, Sidebar, Snapshot};
 use std::{ffi::OsString, os::unix::fs::PermissionsExt, sync::mpsc};
 use winit::{
     event::{DeviceId, Touch, TouchPhase},
@@ -501,7 +501,7 @@ fn startup_factory_bounds_only_split_windows_to_the_smallest_output() {
         display((1280, 800), 1.0, (0, 0)),
     ];
     for (split, width) in [(false, 1600.0), (true, 1280.0)] {
-        let mut application = startup_width_host(split, None).app;
+        let mut application = startup_width_host(1 + usize::from(split), None).app;
         application.supervised = false;
         let fonts = FontSetup::new(&application.fonts).unwrap();
         startup_window(
@@ -531,7 +531,7 @@ fn startup_split_bounds_native_requests_without_delaying_readiness() {
         (true, true, 2.0, Some(1280), Some(true)),
         (false, true, 2.0, Some(1280), Some(false)),
     ] {
-        let mut host = startup_width_host(split, bound);
+        let mut host = startup_width_host(1 + usize::from(split), bound);
         let geometry = Geometry {
             size: (1460, 600),
             scale,
@@ -559,18 +559,20 @@ fn startup_split_bounds_native_requests_without_delaying_readiness() {
     }
 }
 
-fn startup_width_host(split: bool, bound: Option<u32>) -> Host {
+fn startup_width_host(count: usize, bound: Option<u32>) -> Host {
     let mut host = busy_host(|| {});
     host.app.columns = Some(140);
-    if split {
+    if count > 1 {
         let mut snapshot = host.app.workspace_model.snapshot().unwrap().clone();
         let tab = &mut snapshot.tabs[0];
-        let mut other = tab.columns[0].clone();
-        other.expanded = "p2".into();
-        other.panes[0].id = other.expanded.clone();
-        other.panes[0].session = "s2".into();
-        other.panes[0].endpoint = b"p2.sock".to_vec();
-        tab.columns.push(other);
+        for i in 2..=count {
+            let mut other = tab.columns[0].clone();
+            other.expanded = format!("p{i}");
+            other.panes[0].id = other.expanded.clone();
+            other.panes[0].session = format!("s{i}");
+            other.panes[0].endpoint = format!("p{i}.sock").into_bytes();
+            tab.columns.push(other);
+        }
         host.app.workspace_model.apply(Response::Snapshot(snapshot));
         if let Some(bound) = bound {
             host.startup_width.set(bound).unwrap();
@@ -579,9 +581,42 @@ fn startup_width_host(split: bool, bound: Option<u32>) -> Host {
     host
 }
 
+/// At scale 2, four 99-cell columns fill 8192 px beside a closed sidebar, and 91 is the largest
+/// request that fits beside an open one.
+#[test]
+fn startup_split_past_the_surface_limit_opens_clamped() {
+    let mut failures = Vec::new();
+    for (sidebar, columns, bound, width) in [
+        (Sidebar::Closed, 99, None, Some(4096.0)),
+        (Sidebar::Closed, 100, None, Some(4096.0)),
+        (Sidebar::Closed, 101, Some(1280), Some(1280.0)),
+        (Sidebar::Open, 91, None, Some(4064.0)),
+        (Sidebar::Open, 92, None, Some(4096.0)),
+        (Sidebar::Closed, 900, None, None),
+    ] {
+        let mut host = startup_width_host(4, bound);
+        host.app.columns = Some(columns);
+        let mut snapshot = host.app.workspace_model.snapshot().unwrap().clone();
+        snapshot.sidebar = sidebar;
+        host.app.workspace_model.apply(Response::Snapshot(snapshot));
+        let mut requested = None;
+        let mut geometry = NATIVE;
+        geometry.scale = 2.0;
+        host.apply_geometry_with(geometry, |_, size| {
+            requested = Some(size.0);
+            Ok(())
+        });
+        let failure = host.failure.get();
+        if requested != width || failure.is_some() != width.is_none() {
+            failures.push(format!("{sidebar:?} {columns}: {requested:?} {failure:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn startup_writes_ready_with_an_unanswered_display_cache() {
-    let mut host = startup_width_host(true, None);
+    let mut host = startup_width_host(2, None);
     let geometry = Geometry {
         size: (1460, 600),
         scale: 2.0,

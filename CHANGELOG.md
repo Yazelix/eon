@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- A startup tab split into columns opens with narrower columns when
+  `terminal.columns` would make the window wider than the 8192-pixel surface
+  limit and the requested grid fits in one pane, where Venus used to refuse to
+  start (`eon-gleqd`).
 - `eon session` running rows and `eon keys` human output name each window by its
   typed ID (`w-g1-HEX` or `w-HEX`), and the ambiguous-window error names
   `w-default`, so copied values work with `--window` and window commands

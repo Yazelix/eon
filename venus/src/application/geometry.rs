@@ -42,6 +42,12 @@ pub(super) fn initial_window_size(
         }),
     );
     let limit = rune::wgpu::Limits::default().max_texture_dimension_2d;
+    // Wayland sizes content in whole logical points. A fractional round trip can
+    // cross a column remainder or sidebar boundary even when it grows by one pixel.
+    let reachable = |width: u32| {
+        let logical = (f64::from(width) / scale) as f32;
+        (f64::from(logical.round()) * scale).round() as u32 == width
+    };
     let split_width = columns.zip(snapshot).and_then(|(columns, snapshot)| {
         let split = WorkspaceScene::startup_split(snapshot)?;
         let cell = metrics.width.round() as u32;
@@ -50,9 +56,7 @@ pub(super) fn initial_window_size(
             .saturating_mul(cell)
             .saturating_add(padding);
         let mut first = None;
-        // Wayland sizes content in whole logical points. A fractional round trip can
-        // cross a column remainder or sidebar boundary even when it grows by one pixel.
-        let reachable = (start..=limit).find(|&width| {
+        let exact = (start..=limit).find(|&width| {
             let terminal = WorkspaceScene::startup_column_width(
                 width as f32,
                 snapshot.sidebar,
@@ -63,12 +67,29 @@ pub(super) fn initial_window_size(
                 return false;
             }
             first.get_or_insert(width);
-            let logical = (f64::from(width) / scale) as f32;
-            (f64::from(logical.round()) * scale).round() as u32 == width
+            reachable(width)
         });
-        Some(reachable.or(first).unwrap_or(limit))
+        let exact = exact.or(first);
+        let widest = (1..=limit)
+            .rev()
+            .find(|&width| reachable(width))
+            .unwrap_or(limit);
+        // A split past the surface opens at its widest reachable width while one pane beside the
+        // same sidebar, which hides on narrow windows, holds the request at any reachable width.
+        let fits = |width: u32| {
+            let one = WorkspaceScene::startup_column_width(
+                width as f32,
+                snapshot.sidebar,
+                (1, 0),
+                metrics,
+            );
+            reachable(width) && one.saturating_sub(padding) / cell >= u32::from(columns)
+        };
+        let clamped = exact.is_none() && (start..=limit).any(fits);
+        Some((exact.unwrap_or(widest), clamped))
     });
-    size.width = split_width.unwrap_or(size.width);
+    let clamped = split_width.is_some_and(|(_, clamped)| clamped);
+    size.width = split_width.map_or(size.width, |(width, _)| width);
     // Grid admission depends on header heights, not tab text fitting.
     let measure = |size: PhysicalSize<u32>| {
         let workspace = snapshot.map(|snapshot| {
@@ -142,9 +163,12 @@ pub(super) fn initial_window_size(
     if size.width > limit
         || size.height > limit
         || admitted.is_none_or(|actual| {
-            columns.is_some_and(|columns| columns != actual.cols)
-                || rows.is_some_and(|rows| rows != actual.rows)
-                || ((terminal.width as f32 - metrics.padding * 2.0) / metrics.width).floor()
+            columns.is_some_and(|columns| {
+                columns != actual.cols && !(clamped && actual.cols < columns)
+            }) || rows.is_some_and(|rows| rows != actual.rows)
+                || ((terminal.width as f32 - metrics.padding * 2.0) / metrics.width)
+                    .floor()
+                    .max(columns.map_or(0.0, f32::from))
                     * ((terminal.height as f32 - metrics.padding * 2.0) / metrics.height).floor()
                     > MAX_CELLS as f32
         })
@@ -274,16 +298,22 @@ mod tests {
     #[test]
     fn initial_split_grid_matches_the_selected_scene_column() {
         let mut failures = Vec::new();
-        for (count, sidebar, scale, selected, target, visible) in [
-            (2, Sidebar::Closed, 1.0, 0, 100, false),
-            (2, Sidebar::Open, 1.0, 0, 100, true),
-            (3, Sidebar::Closed, 1.0, 0, 100, false),
-            (3, Sidebar::Open, 1.0, 0, 100, true),
-            (3, Sidebar::Open, 2.0, 1, 100, true),
-            (3, Sidebar::Open, 1.25, 2, 29, false),
-            (2, Sidebar::Closed, 1.75, 0, 27, false),
-            (2, Sidebar::Closed, 1.0, 0, 1, false),
-            (2, Sidebar::Closed, 1.0, 0, 500, false),
+        for (count, sidebar, scale, font, selected, target, cols, visible) in [
+            (2, Sidebar::Closed, 1.0, 16.0, 0, 100, Some(100), false),
+            (2, Sidebar::Open, 1.0, 16.0, 0, 100, Some(100), true),
+            (3, Sidebar::Closed, 1.0, 16.0, 0, 100, Some(100), false),
+            (3, Sidebar::Open, 1.0, 16.0, 0, 100, Some(100), true),
+            (3, Sidebar::Open, 2.0, 16.0, 1, 100, Some(100), true),
+            (3, Sidebar::Open, 1.25, 16.0, 2, 29, Some(29), false),
+            (2, Sidebar::Closed, 1.75, 16.0, 0, 27, Some(27), false),
+            (2, Sidebar::Closed, 1.0, 16.0, 0, 1, Some(1), false),
+            (2, Sidebar::Closed, 1.0, 16.0, 0, 500, Some(406), false),
+            (3, Sidebar::Closed, 1.25, 16.0, 0, 250, Some(206), false),
+            (2, Sidebar::Closed, 1.0, 16.0, 0, 800, Some(406), false),
+            (2, Sidebar::Open, 1.0, 16.0, 0, 800, None, true),
+            (2, Sidebar::Open, 2.0, 60.0, 0, 90, Some(39), true),
+            (2, Sidebar::Closed, 1.0, 16.0, 0, 900, None, false),
+            (2, Sidebar::Closed, 1.0, 16.0, 0, u16::MAX, None, false),
         ] {
             let mut snapshot = startup_snapshot();
             snapshot.sidebar = sidebar;
@@ -300,10 +330,17 @@ mod tests {
                 })
                 .collect();
             tab.selected_pane = Some(tab.columns[selected].expanded.clone());
-            let metrics = CellMetrics::for_scale(scale);
+            // A family-less terminal font scales the default cell with its size.
+            let mut metrics = CellMetrics::for_scale(scale);
+            (metrics.width, metrics.height) =
+                (metrics.width * font / 16.0, metrics.height * font / 16.0);
             let actual =
                 initial_window_size(Some(target), Some(30), metrics, scale, Some(&snapshot)).map(
                     |mut size| {
+                        // 8192 px at 1.25 is 6553.6 logical points, which round to 8193 px.
+                        let trip = (size.to_logical::<f64>(scale).width.round() * scale).round();
+                        let clamp = target != 250 || (size.width, trip) == (8191, 8191.0);
+                        assert!(trip <= 8192.0 && clamp, "{size:?} at {scale}");
                         size.width = size
                             .to_logical::<f32>(scale)
                             .cast::<u32>()
@@ -317,18 +354,19 @@ mod tests {
                         )
                     },
                 );
-            if target == 500 {
+            if cols != Some(target) {
+                // Orbit's cell limit applies to the requested grid, however narrow the split.
+                let cells =
+                    initial_window_size(Some(450), Some(230), metrics, scale, Some(&snapshot));
                 snapshot.tabs[0].columns.truncate(1);
-                assert!(
-                    initial_window_size(Some(target), Some(30), metrics, scale, Some(&snapshot))
-                        .is_ok()
-                );
-                assert!(actual.is_err());
-                continue;
+                let one =
+                    initial_window_size(Some(target), Some(30), metrics, scale, Some(&snapshot));
+                // A split clamps exactly when one pane with its sidebar admits the request.
+                assert!(cells.is_err() && one.is_ok() == cols.is_some(), "{target}");
             }
-            if !matches!(actual, Ok(result) if result == (Some((target, 30)), visible)) {
+            if actual.as_ref().ok() != cols.map(|cols| (Some((cols, 30)), visible)).as_ref() {
                 failures.push(format!(
-                    "{count} columns, {sidebar:?}, scale {scale}, slot {selected}: {actual:?}"
+                    "{count} x {target}, {sidebar:?}, scale {scale}, slot {selected}: {actual:?}"
                 ));
             }
         }
