@@ -510,7 +510,7 @@ fn write_leave(session: &mut RunningSession, log: &DiagnosticLog) -> Result<bool
     match sessions::send_input(session, leave_input(), 0, log) {
         Ok(_) => Ok(true),
         Err(failure) if sessions::input_refused_for_now(&failure) => Ok(false),
-        Err(failure) => Err(failure.detail),
+        Err(failure) => Err(failure.failure.detail),
     }
 }
 

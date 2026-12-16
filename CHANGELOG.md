@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- The attach reason in runtime inspection and `eon window ls --json` names the
+  active workspace protocol (`EONW v52`, `eon-0nn1p.5`).
 - `eon report` uses the bug-report template's `Doctor results` and
   `Logs or screenshot` section headings and derives its redaction threshold text
   from `SHORTEST_SECRET` (`eon-0nn1p.21`).

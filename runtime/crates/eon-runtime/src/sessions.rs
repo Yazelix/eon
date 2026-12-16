@@ -1567,14 +1567,23 @@ pub(super) fn send_input(
     input: LeaseInput,
     quiet_ms: u16,
     log: &DiagnosticLog,
-) -> Result<bool, Failure> {
+) -> Result<bool, InputFailure> {
     let request = ManagementClientMessage::Input { input, quiet_ms };
-    match terminal_request(session, &request, log)? {
-        ManagementServerMessage::Input { bracketed } => Ok(bracketed),
-        _ => Err(unavailable(
+    let other = |failure| InputFailure {
+        failure,
+        input_full: false,
+    };
+    match terminal_request(session, &request, log) {
+        Ok(ManagementServerMessage::Input { bracketed }) => Ok(bracketed),
+        Ok(ManagementServerMessage::Refused(Refusal::InputFull)) => Err(InputFailure {
+            failure: unavailable(session, INPUT_FULL),
+            input_full: true,
+        }),
+        Ok(_) => Err(other(unavailable(
             session,
             &format!("Orbit returned the wrong result; {MAY_BE_DELIVERED}"),
-        )),
+        ))),
+        Err(failure) => Err(other(failure)),
     }
 }
 
@@ -1630,7 +1639,7 @@ fn terminal_request(
         if session.request.is_none() {
             break;
         }
-        // A read or send given up earlier has already waited its 2 s.
+        // A read or send given up earlier has already waited its deadline.
         let given_up = matches!(
             session.request,
             Some(LeaseRequest {
@@ -1681,8 +1690,8 @@ fn terminal_request(
                 "the text holds a control character other than tab, line feed and carriage return",
             ),
         }),
-        Ok(ManagementServerMessage::Refused(Refusal::InputFull)) => {
-            Err(unavailable(session, INPUT_FULL))
+        Ok(ManagementServerMessage::Refused(Refusal::InputFull)) if input => {
+            Ok(ManagementServerMessage::Refused(Refusal::InputFull))
         }
         Ok(ManagementServerMessage::Refused(refusal)) => Err(unavailable(
             session,
@@ -1728,11 +1737,10 @@ fn await_reply(
                 thread::sleep(Duration::from_millis(1));
             }
             ReplyProgress::WouldBlock => {
-                let detail = match input {
-                    true => MAY_ARRIVE,
-                    false => "Orbit did not answer within 2 s",
-                };
-                return Err(unavailable(session, detail));
+                let secs = TERMINAL_DEADLINE.as_secs();
+                let suffix = if input { MAY_ARRIVE } else { "" };
+                let detail = format!("Orbit did not answer within {secs} s{suffix}");
+                return Err(unavailable(session, &detail));
             }
             ReplyProgress::Closed if !request.unsent.is_empty() => {
                 return Err(lease_closed(session, NOT_SENT));
@@ -1780,14 +1788,21 @@ const DRAIN_FAILED: &str =
 /// How a failure says Orbit may have taken input that it did not answer.
 const MAY_BE_DELIVERED: &str = "the input may have been delivered";
 /// How a failure says Orbit may yet take the input it has not answered.
-const MAY_ARRIVE: &str = "Orbit did not answer within 2 s; the input may still arrive";
+const MAY_ARRIVE: &str = "; the input may still arrive";
 /// How a failure ends when it proves that the send wrote nothing.
 const NOTHING_SENT: &str = "; nothing was sent";
 
+/// A failed request and whether Orbit refused it only for now (`InputFull`).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct InputFailure {
+    pub(super) failure: Failure,
+    input_full: bool,
+}
+
 /// Whether `send_input` failed only for now: a person is typing in the
 /// terminal, or its input queue is full. Nothing was written.
-pub(super) fn input_refused_for_now(failure: &Failure) -> bool {
-    failure.code == "person-typing" || failure.detail.ends_with(INPUT_FULL)
+pub(super) fn input_refused_for_now(failure: &InputFailure) -> bool {
+    failure.failure.code == "person-typing" || failure.input_full
 }
 
 /// Whether a failed send may still have delivered its input (EON-C36). Only
@@ -5823,14 +5838,15 @@ pub(crate) mod tests {
             ),
         ] {
             let orbit = answer(&peer, vec![reply]);
-            let failure = super::send_input(&mut session, paste(), 2000, &log).unwrap_err();
-            assert_eq!(failure.code, expected);
+            let mut failure = super::send_input(&mut session, paste(), 2000, &log).unwrap_err();
+            assert_eq!(failure.failure.code, expected);
+            assert!(!failure.failure.detail.contains("zq7"), "{failure:?}");
+            failure.failure.detail = "reworded refusal".into();
             assert_eq!(
                 super::input_refused_for_now(&failure),
                 for_now,
                 "{failure:?}"
             );
-            assert!(!failure.detail.contains("zq7"), "{failure:?}");
             orbit.join().unwrap();
             assert!(session.request.is_none());
         }
@@ -5841,9 +5857,9 @@ pub(crate) mod tests {
         );
         let failure =
             super::send_input(&mut session, crate::pair::leave_input(), 0, &log).unwrap_err();
-        assert_eq!(failure.code, "invalid-key");
+        assert_eq!(failure.failure.code, "invalid-key");
         assert!(
-            failure.detail.starts_with("Orbit refused the key"),
+            failure.failure.detail.starts_with("Orbit refused the key"),
             "{failure:?}"
         );
         assert!(!super::input_refused_for_now(&failure));
@@ -5922,8 +5938,12 @@ pub(crate) mod tests {
         // flight and holds the slot; a read behind it fails at once.
         let started = Instant::now();
         let failure = super::send_input(&mut session, paste(), 2000, &log).unwrap_err();
-        assert_eq!(failure.code, "terminal-unavailable");
-        assert!(failure.detail.contains("may still arrive"), "{failure:?}");
+        assert_eq!(failure.failure.code, "terminal-unavailable");
+        assert!(
+            failure.failure.detail.contains("may still arrive"),
+            "{failure:?}"
+        );
+        assert!(super::delivery_uncertain(&failure.failure), "{failure:?}");
         assert!(started.elapsed() >= Duration::from_secs(2));
         let mut late = peer.try_clone().unwrap();
         late.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -6018,7 +6038,7 @@ pub(crate) mod tests {
         ] {
             let orbit = answer(&peer, vec![reply]);
             let failure = super::send_input(&mut session, key(), 0, &log).unwrap_err();
-            expect(failure, code, detail, uncertain);
+            expect(failure.failure, code, detail, uncertain);
             orbit.join().unwrap();
         }
         // A stop tombstone in the reply's place says nothing of the input; a
@@ -6030,8 +6050,8 @@ pub(crate) mod tests {
         let stopping = super::send_input(&mut session, key(), 0, &log).unwrap_err();
         session.stop_sent = false;
         for (failure, uncertain) in [(stopped, true), (stopping, false)] {
-            assert_eq!(failure.code, "terminal-ended", "{failure:?}");
-            let said = super::delivery_uncertain(&failure);
+            assert_eq!(failure.failure.code, "terminal-ended", "{failure:?}");
+            let said = super::delivery_uncertain(&failure.failure);
             assert_eq!(said, uncertain, "{failure:?}");
         }
         // A code that Eon does not know proves nothing about the input.
@@ -6044,7 +6064,7 @@ pub(crate) mod tests {
         };
         let failure = super::send_input(&mut session, key(), 0, &log).unwrap_err();
         let detail = format!("{lease_closed}before replying; the input may have been delivered");
-        expect(failure, "terminal-ended", &detail, true);
+        expect(failure.failure, "terminal-ended", &detail, true);
         assert_eq!(
             orbit.join().unwrap(),
             ManagementClientMessage::Input {
@@ -6061,7 +6081,7 @@ pub(crate) mod tests {
         .map(|detail| format!("{lease_closed}{detail}"));
         for detail in &unsent {
             let failure = super::send_input(&mut session, key(), 0, &log).unwrap_err();
-            expect(failure, "terminal-ended", detail, false);
+            expect(failure.failure, "terminal-ended", detail, false);
             session.request = None;
         }
         // A request whose local reader failed.
@@ -6096,7 +6116,7 @@ pub(crate) mod tests {
             let failure = super::send_input(&mut live, key(), 0, &log).unwrap_err();
             let detail = "the local lease reader failed while draining a previous request; \
                           nothing was sent";
-            expect(failure, "terminal-unavailable", detail, false);
+            expect(failure.failure, "terminal-unavailable", detail, false);
         }
         // Only the lease's EOF ends the run, and an open lease is seen at once.
         let started = Instant::now();
@@ -6137,6 +6157,7 @@ pub(crate) mod tests {
         assert_eq!(
             super::send_input(&mut session, LeaseInput::Paste("a\nb".into()), 2000, &log)
                 .unwrap_err()
+                .failure
                 .code,
             "unbracketed-newline"
         );

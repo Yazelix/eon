@@ -5093,7 +5093,7 @@ fn dispatch_registered_request(
             {
                 state.log.record(&format!(
                     "session picker {picker} did not take its key: {}",
-                    error.detail
+                    error.failure.detail
                 ));
             }
             if previous_terminal.is_some_and(|before| before != workspace.shown_terminal())
@@ -5485,7 +5485,8 @@ fn terminal_access(request: Request, state: &mut SupervisorState) -> Result<Resp
                         state.agents.send_typing_quiet_ms
                     },
                     &state.log,
-                )?,
+                )
+                .map_err(|failure| failure.failure)?,
                 enter_delay_ms: state.agents.send_enter_delay_ms,
             })
         }
@@ -5679,10 +5680,11 @@ fn runtime_status(
         attach: Availability {
             available: true,
             reason: match mode {
-                LaunchMode::Workspace => "supervisor accepts EONW v8 presentation requests",
-                LaunchMode::Terminal => "supervisor owns one eonbase terminal",
-            }
-            .into(),
+                LaunchMode::Workspace => {
+                    format!("supervisor accepts EONW v{VERSION} presentation requests")
+                }
+                LaunchMode::Terminal => "supervisor owns one eonbase terminal".into(),
+            },
         },
         stop: Availability {
             available: true,
@@ -10062,6 +10064,12 @@ mod tests {
             panic!("an expired capture did not answer InspectRuntime");
         };
         assert_eq!(runtime.busy, Some(stale));
+        let version = format!("v{}", super::VERSION);
+        assert!(
+            runtime.attach.reason.contains(&version),
+            "{}",
+            runtime.attach.reason
+        );
         drop((state, peer));
     }
 
