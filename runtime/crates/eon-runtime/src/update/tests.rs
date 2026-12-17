@@ -241,20 +241,6 @@ fn an_endpoint_past_the_socket_path_limit_is_not_absent() {
     drop(listener);
 }
 
-#[test]
-fn a_namespace_alias_is_the_same_directory() {
-    // The /tmp and /private/tmp shape: one directory, two spellings.
-    let root = TempDir::private();
-    let alias = PathBuf::from(format!("{}-alias", root.display()));
-    std::os::unix::fs::symlink(&root, &alias).unwrap();
-    assert!(same_directory(&root, &alias));
-    assert!(same_directory(&alias.join("."), &root));
-    let other = TempDir::private();
-    assert!(!same_directory(&root, &other));
-    assert!(!same_directory(&root, &root.join("missing")));
-    fs::remove_file(&alias).unwrap();
-}
-
 // The exchange, in process: `serve_connection` on one end of a pair or a
 // fixture listener, the client or raw bytes on the other.
 

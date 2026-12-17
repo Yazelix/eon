@@ -366,6 +366,7 @@ fn source(root: &Path, inputs: &Inputs) {
             LIFE,
             root,
             &["/bin/sh".into(), "-c".into(), command.into()],
+            true,
             None,
             &log,
             Instant::now() + START,

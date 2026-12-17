@@ -208,6 +208,17 @@ pub(super) const WORKSPACE_DECORATIONS: bool = false;
 /// first tab, and this window already runs (EON-C18).
 const RUNNING_WINDOW_DIRECTORY: &str = "this Eon window is already running, so --dir has no fresh first tab to start; use `eon tab create --dir DIR` for a tab there or `eon window new --dir DIR` for a new window";
 
+/// A fresh launch starts at `--dir`, else the logical working directory for a
+/// workspace window or the physical directory for a standalone terminal.
+pub(super) fn launch_directory(mode: LaunchMode, dir: &Option<PathBuf>) -> Result<PathBuf, String> {
+    match dir {
+        Some(dir) => Ok(dir.clone()),
+        None if mode == LaunchMode::Workspace => workspace::working_directory(),
+        None => env::current_dir(),
+    }
+    .map_err(|error| format!("cannot resolve Eon launch directory: {error}"))
+}
+
 pub(super) fn launch_current(
     inputs: &Inputs,
     mode: LaunchMode,
@@ -818,7 +829,12 @@ fn venus_process_command(
         && let Ok(launch) = &inputs.launch
     {
         let base = base_runtime_directory("eon");
-        launch.native_window_environment(&mut command, config, &window_runtime_directory(&base));
+        launch.native_window_environment(
+            &mut command,
+            config,
+            &window_runtime_directory(&base),
+            workspace::working_directory().ok().as_deref(),
+        );
     } else {
         remove_inherited(&mut command, NEW_WINDOW_PREFIX);
         if mode == LaunchMode::Workspace
@@ -1308,11 +1324,7 @@ fn supervise(
     let _lifecycle_lock = lifecycle_lock;
     // A launch `--dir` gives t1 no pair (EON-C18).
     let pair = directory.is_none();
-    let launch_directory = match &directory {
-        Some(directory) => directory.clone(),
-        None => env::current_dir()
-            .map_err(|error| format!("cannot resolve Eon launch directory: {error}"))?,
-    };
+    let launch_directory = launch_directory(mode, &directory)?;
     if mode == LaunchMode::Workspace {
         workspace::validate_initial_directory(&launch_directory)?;
     }
@@ -1576,6 +1588,7 @@ fn supervise(
                     generation,
                     &launch_directory,
                     &initial_child.command,
+                    mode == LaunchMode::Workspace,
                     None,
                     log,
                     // Starts after admission, which may have used most of its own deadline.
@@ -3799,6 +3812,7 @@ fn apply_session_operation(
         component_generation,
         &directory,
         argv,
+        true,
         tab.as_deref(),
         log,
         Instant::now() + TERMINAL_START_TIMEOUT,
@@ -6228,6 +6242,7 @@ mod tests {
             "g1-00000000000000000000000000000001",
             root,
             &["sh".into(), "-c".into(), "exec sleep 300".into()],
+            true,
             None,
             &state.log,
             Instant::now() + SESSION_CLEANUP_TIMEOUT,
@@ -7351,6 +7366,7 @@ mod tests {
                     "-c".into(),
                     "printf 'recovered-terminal\\n'; exec sleep 60".into(),
                 ],
+                true,
                 None,
                 &log,
                 Instant::now() + Duration::from_secs(5),
@@ -7572,6 +7588,7 @@ mod tests {
                 &generation,
                 &root,
                 &["sh".into(), "-c".into(), script_cmd.into()],
+                true,
                 None,
                 &log,
                 Instant::now() + Duration::from_secs(5),
@@ -13088,8 +13105,25 @@ rows = 30
     }
 
     #[test]
-    fn native_new_window_receives_saved_baseline_and_installed_wrapper() {
+    fn native_new_window_baseline() {
+        use crate::sessions::tests::command_environment;
+        use eon_workspace_protocol::launch::{new_window_environment, new_window_variable};
         use std::ffi::OsStr;
+        if std::env::var_os("EON_NATIVE_PWD_CHILD").is_none() {
+            let root = TempDir::new();
+            let alias = root.join("alias");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "supervisor::tests::native_new_window_baseline"])
+                .current_dir(&alias)
+                .env("PWD", &alias)
+                .env("EON_NATIVE_PWD_CHILD", &alias)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+        let alias = PathBuf::from(std::env::var_os("EON_NATIVE_PWD_CHILD").unwrap());
         let mut inputs = crate::fixtures::inputs();
         let facts = crate::LaunchFacts::decode(
             b"EON-LAUNCH-1\0/installed/bin/eon\0/installed/bin/.eon-wrapped\0set\0EON_ORBIT\0/installed/orbit\0",
@@ -13137,6 +13171,28 @@ rows = 30
         assert!(command.get_envs().any(|(key, value)| key
             == "EON_NEW_WINDOW_ENV_454f4e5f4f52424954"
             && value == Some(OsStr::new("user orbit"))));
+        let encoded = new_window_variable(OsStr::new("PWD"));
+        assert_eq!(encoded, "EON_NEW_WINDOW_ENV_505744");
+        assert!(command_environment(&command, &encoded).flatten() == Some(alias.as_os_str()));
+        let environment = command
+            .get_envs()
+            .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())));
+        let decoded = new_window_environment(environment).unwrap().unwrap();
+        assert!(decoded.get(OsStr::new("PWD")).unwrap().as_os_str() == alias.as_os_str());
+        let physical = std::env::current_dir().unwrap();
+        assert!(super::launch_directory(LaunchMode::Terminal, &None).unwrap() == physical);
+        assert!(super::launch_directory(LaunchMode::Workspace, &None).unwrap() == alias);
+        let command = inputs.supervisor_command().unwrap();
+        assert_eq!(
+            command_environment(&command, "PWD").flatten(),
+            Some(alias.as_os_str())
+        );
+        inputs.launch = Err("unwrapped".into());
+        let command = inputs.supervisor_command().unwrap();
+        assert_eq!(
+            command_environment(&command, "PWD").flatten(),
+            Some(alias.as_os_str())
+        );
     }
 
     #[test]

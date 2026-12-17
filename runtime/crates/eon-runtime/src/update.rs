@@ -20,6 +20,7 @@ use crate::{
     generation::{LEGACY_PARENT, Namespace, SHORT_PARENT, valid_generation},
     platform,
     supervisor::{effective_uid, validate_private_directory},
+    workspace,
 };
 use eon_workspace_protocol::update::{
     self as eonu, Code, Direction, HEADER_BYTES, Inspect, Inspected, Kind, PREFIX_BYTES, Preflight,
@@ -29,7 +30,7 @@ use std::{
     fmt, fs,
     io::{self, Write},
     net::Shutdown,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream},
+    os::unix::{ffi::OsStrExt, net::UnixStream},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -586,7 +587,7 @@ pub(crate) fn inspect(
             "the window reports another lifetime",
         ));
     }
-    if !namespace.is_some_and(|namespace| same_directory(namespace, reported)) {
+    if !namespace.is_some_and(|namespace| workspace::same_directory(namespace, reported)) {
         return Err(Refusal::NotThisWindow(
             "the window reports another namespace",
         ));
@@ -764,15 +765,6 @@ fn request_id() -> RequestId {
     id[4..12].copy_from_slice(&nanos.to_le_bytes());
     id[12..].copy_from_slice(&COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
     id
-}
-
-/// Whether `a` and `b` name the same directory, whatever their spelling
-/// (`/tmp` and `/private/tmp` on macOS).
-pub(crate) fn same_directory(a: &Path, b: &Path) -> bool {
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(a), Ok(b)) => a.is_dir() && b.is_dir() && (a.dev(), a.ino()) == (b.dev(), b.ino()),
-        _ => false,
-    }
 }
 
 #[cfg(test)]

@@ -20,8 +20,11 @@ use serde::Serialize;
 use std::{
     collections::VecDeque,
     ffi::OsString,
-    fs,
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    fs, io,
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::MetadataExt,
+    },
     path::{Path, PathBuf},
 };
 
@@ -4467,6 +4470,53 @@ pub(crate) fn failure_object(failure: &Failure) -> impl Serialize {
     object! { code: &failure.code, detail: &failure.detail }
 }
 
+/// Whether `a` and `b` name the same directory, whatever their spelling
+/// (`/tmp` and `/private/tmp` on macOS).
+pub(crate) fn same_directory(a: &Path, b: &Path) -> bool {
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.is_dir() && b.is_dir() && (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// The caller's logical working directory: an absolute, bounded, dot-free `$PWD`
+/// naming the physical current directory, otherwise the physical path.
+pub(crate) fn working_directory() -> io::Result<PathBuf> {
+    let (physical, logical) = (std::env::current_dir()?, std::env::var_os("PWD"));
+    Ok(prefer_logical(&physical, logical.as_deref().map(Path::new)))
+}
+
+/// Whether any `/`-separated segment is `.` or `..`, which POSIX rejects in `PWD`.
+pub(crate) fn has_dot_components(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    bytes.split(|b| *b == b'/').any(|s| s == b"." || s == b"..")
+}
+
+fn prefer_logical(physical: &Path, logical: Option<&Path>) -> PathBuf {
+    logical
+        .filter(|&logical| {
+            logical.is_absolute()
+                && !has_dot_components(logical)
+                && logical.as_os_str().as_bytes().len() <= MAX_DIRECTORY_BYTES
+                && same_directory(physical, logical)
+        })
+        .unwrap_or(physical)
+        .to_path_buf()
+}
+
+/// An absolute `--dir` keeps its spelling; a relative one joins the logical cwd.
+/// `std::path::absolute` removes `.` and collapses redundant interior separators
+/// while preserving symlinks, `..`, and exactly two leading slashes.
+pub(crate) fn absolute_directory(directory: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let directory = directory.as_ref();
+    let path = if directory.is_absolute() {
+        directory.to_path_buf()
+    } else {
+        working_directory()?.join(directory)
+    };
+    std::path::absolute(path)
+}
+
 pub(crate) fn validate_initial_directory(directory: &Path) -> Result<(), String> {
     let bytes = directory.as_os_str().as_bytes();
     if !directory.is_absolute() || bytes.len() > MAX_DIRECTORY_BYTES || bytes.contains(&0) {
@@ -4873,6 +4923,75 @@ pub(crate) mod tests {
             catalog(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn logical_working_directory_uses_only_matching_absolute_pwd() {
+        let root = TempDir::new();
+        let actual = root.join("actual");
+        let other = root.join("other");
+        let alias = root.join("alias");
+        let sub = actual.join("sub");
+        let file = root.join("file");
+        let stale = root.join("stale");
+        let missing = root.join("missing");
+        for directory in [&actual, &sub, &other, &stale] {
+            fs::create_dir(directory).unwrap();
+        }
+        std::os::unix::fs::symlink(&actual, &alias).unwrap();
+        fs::write(&file, b"").unwrap();
+        fs::remove_dir(&stale).unwrap();
+
+        assert!(same_directory(&actual, &actual));
+        assert!(same_directory(&actual, &alias));
+        assert!(same_directory(&alias.join("."), &actual));
+        assert!(!same_directory(&actual, &other));
+        assert!(!same_directory(&actual, &missing));
+
+        let result = prefer_logical(&actual, Some(&alias));
+        assert_eq!(result.as_os_str(), alias.as_os_str());
+        assert!(has_dot_components(Path::new("/a/.")));
+        assert!(has_dot_components(Path::new("/a/./b")));
+        assert!(has_dot_components(Path::new("/a/../b")));
+        assert!(!has_dot_components(&alias));
+        assert!(!has_dot_components(Path::new("/")));
+        for (label, candidate) in [
+            ("dot", alias.join(".")),
+            ("dot-slash", alias.join("./")),
+            ("dot-segment", alias.join("./sub")),
+            ("dot-dot", alias.join("../actual")),
+        ] {
+            let result = prefer_logical(&actual, Some(&candidate));
+            assert_eq!(result.as_os_str(), actual.as_os_str(), "{label}");
+        }
+
+        let overlong = PathBuf::from(format!("/{}", "a".repeat(MAX_DIRECTORY_BYTES)));
+        for (label, candidate) in [
+            ("absent", None),
+            ("relative", Some(Path::new("relative"))),
+            ("empty", Some(Path::new(""))),
+            ("missing", Some(missing.as_path())),
+            ("file", Some(file.as_path())),
+            ("other", Some(other.as_path())),
+            ("overlong", Some(overlong.as_path())),
+            ("stale", Some(stale.as_path())),
+        ] {
+            let result = prefer_logical(&actual, candidate);
+            assert_eq!(result.as_os_str(), actual.as_os_str(), "{label}");
+        }
+
+        let working = working_directory().unwrap();
+        for (input, expected) in [
+            (alias.join("nested/./path"), alias.join("nested/path")),
+            (alias.join("."), alias.clone()),
+            (PathBuf::from("."), working.clone()),
+            (PathBuf::from("../project"), working.join("../project")),
+            (PathBuf::from("./project"), working.join("project")),
+            (PathBuf::from("relative"), working.join("relative")),
+        ] {
+            let actual = absolute_directory(&input).unwrap();
+            assert_eq!(actual.as_os_str(), expected.as_os_str(), "{input:?}");
+        }
     }
 
     /// A default pane in the caller's or the active tab.

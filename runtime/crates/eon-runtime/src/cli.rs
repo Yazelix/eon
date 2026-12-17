@@ -19,8 +19,8 @@ use super::{
     },
     windows,
     workspace::{
-        failure_human, find_caller, human as human_output, json as json_output, json_line,
-        json_text, keys_human, keys_json, list_human, list_json, object, path_json,
+        absolute_directory, failure_human, find_caller, human as human_output, json as json_output,
+        json_line, json_text, keys_human, keys_json, list_human, list_json, object, path_json,
         registration_json, resolve_target, send_failure_json, tab_number, terminal_editing_json,
         terminal_history_json, terminal_sent_json, terminal_text_json,
     },
@@ -111,6 +111,9 @@ impl Inputs {
             Err(_) => Command::new(env::current_exe().map_err(|error| error.to_string())?),
         };
         super::launch_environment::remove_launch_markers(&mut command);
+        if let Ok(directory) = super::workspace::working_directory() {
+            command.env("PWD", directory);
+        }
         let display = super::launch_environment::WAYLAND_SOCKET;
         if cfg!(target_os = "linux")
             && let Some(value) = env::var_os(display)
@@ -939,7 +942,7 @@ fn parse_launch_options(arguments: &[OsString]) -> Result<(LaunchOptions, &[OsSt
                 if directory.is_empty() || directory == "--" {
                     return Err(Error::usage(EON_USAGE));
                 }
-                options.directory = Some(std::path::absolute(directory).map_err(|error| {
+                options.directory = Some(absolute_directory(directory).map_err(|error| {
                     Error::from(format!("cannot resolve {directory:?}: {error}"))
                 })?);
                 rest = tail;
@@ -4115,7 +4118,7 @@ fn parse_tab_create_arguments(arguments: &[OsString]) -> Result<Option<(Action, 
             Err(Error::usage(EON_USAGE))
         };
     };
-    let directory = std::path::absolute(directory)
+    let directory = absolute_directory(directory)
         .map_err(|error| Error::from(format!("cannot resolve {directory:?}: {error}")))?;
     Ok(Some((
         Action::LaunchTab {
@@ -4600,9 +4603,8 @@ mod tests {
                 ("WAYLAND_SOCKET".into(), "99".into()),
             ],
         );
-        let output = inputs
-            .supervisor_command()
-            .unwrap()
+        let mut command = inputs.supervisor_command().unwrap();
+        let output = command
             .args([
                 "-c",
                 "test -z \"${EON_PARENT_ONLY+x}\" && test -z \"${EON_ROUTED+x}\" && printf \"clean $WAYLAND_SOCKET\"",
@@ -5886,11 +5888,12 @@ mod tests {
                 parse(&args).unwrap(),
                 (
                     Action::LaunchTab {
-                        directory: env::current_dir()
+                        directory: crate::workspace::working_directory()
                             .unwrap()
                             .join("project")
-                            .into_os_string()
-                            .into_vec(),
+                            .as_os_str()
+                            .as_bytes()
+                            .to_vec(),
                         argv: vec![],
                         focus,
                     },
@@ -6100,9 +6103,13 @@ mod tests {
         let arguments = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
         let parsed = arguments(&["--no-anima", "--dir", "a b", "--", "x"]);
         let (options, rest) = parse_launch_options(&parsed).unwrap();
+        let expected = crate::workspace::working_directory().unwrap().join("a b");
         assert_eq!(
-            options.directory,
-            Some(env::current_dir().unwrap().join("a b"))
+            options
+                .directory
+                .as_deref()
+                .map(|directory| directory.as_os_str().as_bytes()),
+            Some(expected.as_os_str().as_bytes())
         );
         assert!(options.no_anima);
         assert_eq!(rest, arguments(&["--", "x"]));

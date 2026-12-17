@@ -194,6 +194,7 @@ impl LaunchInputs {
         command: &mut Command,
         config: &Path,
         namespace: &Path,
+        working_directory: Option<&Path>,
     ) {
         remove_inherited(command, NEW_WINDOW_PREFIX);
         remove_inherited(command, LAUNCH_CAPTURE_PREFIX);
@@ -201,6 +202,9 @@ impl LaunchInputs {
         baseline.retain(|name, _| !TERMINAL_MARKERS.iter().any(|marker| name == *marker));
         baseline.insert("EON_CONFIG_HOME".into(), config.into());
         baseline.insert("EON_WINDOW_RUNTIME_DIR".into(), namespace.into());
+        if let Some(pwd) = working_directory {
+            baseline.insert("PWD".into(), pwd.into());
+        }
         command
             .env(NEW_WINDOW_EXECUTABLE, &self.facts.wrapper)
             .env(NEW_WINDOW_ENVIRONMENT, "1");

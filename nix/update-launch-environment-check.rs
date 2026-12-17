@@ -290,6 +290,7 @@ fn hop(arguments: Vec<OsString>) -> Result<(), String> {
             &mut native,
             Path::new("/native/config"),
             Path::new("/native/window"),
+            None,
         );
         assert!(native.arg("native").args(chain).status().unwrap().success());
         let mut command = Command::new(&before[OsStr::new("PROBE_BASH")]);

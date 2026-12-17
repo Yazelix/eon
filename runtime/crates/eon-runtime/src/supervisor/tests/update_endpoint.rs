@@ -101,6 +101,7 @@ impl Window {
             &generation,
             root,
             &["sh".into(), "-c".into(), "exec sleep 60".into()],
+            true,
             None,
             &log,
             Instant::now() + Duration::from_secs(5),

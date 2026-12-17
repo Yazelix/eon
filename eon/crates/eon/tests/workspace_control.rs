@@ -12544,6 +12544,7 @@ fn delayed_second_cli_receives_committed_workspace_and_controls_three_sessions()
 #[test]
 fn launch_directory_can_disappear_after_the_initial_session_starts() {
     let root = temporary_directory();
+    let real = root.join("real");
     let launch = root.join("launch");
     let runtime = root.join("runtime");
     let config = root.join("config");
@@ -12551,8 +12552,8 @@ fn launch_directory_can_disappear_after_the_initial_session_starts() {
     let stop = root.join("stop");
     let orbit = root.join("orbit");
     let venus = root.join("venus");
-    fs::create_dir(&launch).unwrap();
-    let launch_directory = fs::canonicalize(&launch).unwrap();
+    fs::create_dir(&real).unwrap();
+    symlink(&real, &launch).unwrap();
     managed_orbit_executable(&orbit);
     admitting_venus_executable(&venus);
 
@@ -12560,6 +12561,7 @@ fn launch_directory_can_disappear_after_the_initial_session_starts() {
     let child = eon_command(&binary)
         .arg("run")
         .current_dir(&launch)
+        .env("PWD", &launch)
         .env("EON_RUNTIME_DIR", &runtime)
         .env("EON_CONFIG_HOME", &config)
         .env("EON_ORBIT", &orbit)
@@ -12579,10 +12581,10 @@ fn launch_directory_can_disappear_after_the_initial_session_starts() {
 
     let snapshot = invoke(&binary, &runtime, &config, &["session", "--json"]);
     assert!(snapshot.status.success());
-    assert!(stdout(&snapshot).contains(&format!(
-        "\"directory\":\"{}\"",
-        launch_directory.to_str().unwrap()
-    )));
+    let session: serde_json::Value = serde_json::from_slice(&snapshot.stdout).unwrap();
+    let directory = session["tabs"][0]["directory"].as_str().unwrap().as_bytes();
+    assert_eq!(directory, launch.as_os_str().as_bytes());
+    assert_ne!(directory, real.as_os_str().as_bytes());
 
     fs::write(&stop, "").unwrap();
     wait_for_successful_exit(&mut supervisor.child);
@@ -12849,6 +12851,7 @@ fn tab_directory_retargets_future_sessions_without_crossing_tabs() {
     let child = eon_command(&binary)
         .arg("run")
         .current_dir(&first)
+        .env("PWD", &first)
         .env("EON_RUNTIME_DIR", &runtime)
         .env("EON_CONFIG_HOME", &config)
         .env("EON_ORBIT", &orbit)
@@ -12870,7 +12873,7 @@ fn tab_directory_retargets_future_sessions_without_crossing_tabs() {
     let control = generation.join("eon.sock");
     wait_for_ready(&control);
     // The exiting Venus stub dismisses t1's pair, so the tab keeps its launch directory.
-    wait_for_commit(&control, &first_directory);
+    wait_for_commit(&control, &first);
 
     assert!(
         invoke(&binary, &runtime, &config, &["tab", "create"])
@@ -13017,14 +13020,14 @@ fn tab_directory_retargets_future_sessions_without_crossing_tabs() {
     assert_eq!(
         child_directories
             .lines()
-            .filter(|line| *line == first_directory.to_string_lossy())
+            .filter(|line| line.as_bytes() == first.as_os_str().as_bytes())
             .count(),
         3
     );
     assert_eq!(
         child_directories
             .lines()
-            .filter(|line| *line == second_directory.to_string_lossy())
+            .filter(|line| line.as_bytes() == second.as_os_str().as_bytes())
             .count(),
         1
     );
@@ -13032,6 +13035,64 @@ fn tab_directory_retargets_future_sessions_without_crossing_tabs() {
     fs::write(&stop, "").unwrap();
     wait_for_successful_exit(&mut supervisor.child);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn relative_directories_resolve_against_the_logical_working_directory() {
+    let window = PairWindow::new();
+    let aliases = window.root.join("aliases");
+    fs::create_dir(&aliases).unwrap();
+    let alias = aliases.join("alias-leaf");
+    symlink(&window.launch, &alias).unwrap();
+    fs::create_dir(window.launch.join("project")).unwrap();
+    fs::create_dir(window.root.join("project-two")).unwrap();
+    assert!(!aliases.join("project-two").exists());
+
+    let mut command = window.command(&[]);
+    command
+        .args(["--dir", "project"])
+        .current_dir(&alias)
+        .env("PWD", &alias);
+    let mut supervisor = window.start_ready(command);
+    let snapshot = window.inspect("relative-launch");
+    assert_eq!(
+        snapshot.tabs[0].directory,
+        alias.join("project").as_os_str().as_bytes()
+    );
+
+    let mut create = eon_command(&window.binary);
+    window.select(&mut create);
+    create
+        .args(["tab", "create", "--json", "--dir", "../project-two"])
+        .current_dir(&alias)
+        .env("PWD", &alias);
+    let created = create.output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let reply: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let expected = alias.join("../project-two");
+    let expected_bytes = expected.as_os_str().as_bytes();
+    let last = reply["tabs"].as_array().unwrap().last().unwrap();
+    let directory = last["directory"].as_str().unwrap().as_bytes();
+    assert_eq!(directory, expected_bytes);
+    let snapshot = window.inspect("relative-tab");
+    assert_eq!(snapshot.tabs.last().unwrap().directory, expected_bytes);
+    window.stop_generation(&mut supervisor);
+}
+
+#[test]
+fn lying_pwd_falls_back_to_the_physical_launch_directory() {
+    let window = PairWindow::new();
+    let other = window.root.join("other");
+    fs::create_dir(&other).unwrap();
+    let mut command = window.command(&[]);
+    command.env("PWD", &other);
+    let mut supervisor = window.start_ready(command);
+    window.pair_launch("terminal-2");
+    assert!(window.eon(&["popup", "hide", "u1"]).status.success());
+    let snapshot = wait_for_commit(&window.control(), &window.launch);
+    let directory = snapshot.tabs[0].directory.as_slice();
+    assert_eq!(directory, window.launch.as_os_str().as_bytes());
+    window.stop_generation(&mut supervisor);
 }
 
 #[test]

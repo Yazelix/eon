@@ -2298,6 +2298,7 @@ pub(super) fn start_orbit(
     component_generation: &str,
     directory: &Path,
     child: &[OsString],
+    workspace: bool,
     tab: Option<&str>,
     log: &DiagnosticLog,
     deadline: Instant,
@@ -2329,6 +2330,7 @@ pub(super) fn start_orbit(
         component_generation,
         directory,
         child,
+        workspace,
         tab,
         Some(log),
     ).map_err(|error| format!("{error}; command was not started; safe to retry after correcting the launch configuration"))?;
@@ -2667,6 +2669,7 @@ fn orbit_command(
     component_generation: &str,
     directory: &Path,
     child: &[OsString],
+    workspace: bool,
     tab: Option<&str>,
     log: Option<&DiagnosticLog>,
 ) -> Result<Command, String> {
@@ -2695,6 +2698,13 @@ fn orbit_command(
         .current_dir(directory)
         .stdin(Stdio::null())
         .stdout(Stdio::null());
+    if workspace {
+        if super::workspace::has_dot_components(directory) {
+            orbit_command.env_remove("PWD");
+        } else {
+            orbit_command.env("PWD", directory);
+        }
+    }
     if let Some(tab) = tab {
         orbit_command.env(TAB_VARIABLE, tab);
     }
@@ -4981,6 +4991,7 @@ pub(crate) mod tests {
             "g1-00000000000000000000000000000001",
             runtime,
             &["sh".into(), "-c".into(), script.into()],
+            true,
             None,
             &log,
             Instant::now() + start,
@@ -5007,6 +5018,7 @@ pub(crate) mod tests {
             "g1-00000000000000000000000000000001",
             &root,
             &["sh".into(), "-c".into(), "exec sleep 300".into()],
+            true,
             None,
             None,
         )
@@ -5483,6 +5495,7 @@ pub(crate) mod tests {
             "g1-00000000000000000000000000000001",
             &root,
             &["sh".into(), "-c".into(), "exec sleep 30".into()],
+            true,
             None,
             &log,
             Instant::now() + Duration::from_secs(5),
@@ -6508,6 +6521,9 @@ pub(crate) mod tests {
         inputs.defaults.ansi_palette = "101010,101010,101010,101010,101010,101010,101010,101010,101010,101010,101010,101010,101010,101010,101010,101010";
         inputs.defaults.terminal_default_colors = [[1, 0x23, 0x45], [0x67, 0x89, 0xab]];
         let config = root.as_path();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(root.as_path(), &alias).unwrap();
+        let dotted = root.join("..");
         let socket = Path::new("/runtime/orbit.sock");
         fs::write(
             root.join("config.toml"),
@@ -6522,8 +6538,9 @@ pub(crate) mod tests {
             "terminal-1",
             "run-1",
             "g1-00000000000000000000000000000001",
-            root.as_path(),
+            alias.as_path(),
             &[],
+            true,
             None,
             None,
         )
@@ -6580,6 +6597,7 @@ pub(crate) mod tests {
                 "component-3",
                 root.as_path(),
                 &[],
+                true,
                 None,
                 None,
             )
@@ -6590,7 +6608,11 @@ pub(crate) mod tests {
                 "{shell}"
             );
         }
-        assert_eq!(default.get_current_dir(), Some(root.as_path()));
+        assert_eq!(default.get_current_dir(), Some(alias.as_path()));
+        assert_eq!(
+            command_environment(&default, "PWD"),
+            Some(Some(alias.as_os_str()))
+        );
         assert_eq!(
             std::env::split_paths(
                 default
@@ -6611,12 +6633,14 @@ pub(crate) mod tests {
             "terminal-2",
             "run-2",
             "component-2",
-            root.as_path(),
+            dotted.as_path(),
             &["codex".into(), "--model".into(), "test".into()],
+            true,
             Some("t3"),
             None,
         )
         .unwrap();
+        assert_eq!(command_environment(&explicit, "PWD"), Some(None));
         assert_eq!(
             command_environment(&explicit, "EON_TAB"),
             Some(Some(OsStr::new("t3")))
@@ -6656,6 +6680,40 @@ pub(crate) mod tests {
             }
             assert_eq!(command_environment(command, "CLAUDE_CONFIG_DIR"), None);
         }
+    }
+
+    #[test]
+    fn terminal_launch_without_pwd() {
+        use crate::supervisor::launch_directory;
+        if std::env::var_os("EON_TERM_PWD_CHILD").is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "sessions::tests::terminal_launch_without_pwd"])
+                .env_remove("PWD")
+                .env("EON_TERM_PWD_CHILD", "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+        assert!(std::env::var_os("PWD").is_none());
+        let inputs = crate::fixtures::inputs();
+        let command = super::orbit_command(
+            &inputs,
+            Path::new("/config"),
+            Path::new("/runtime/orbit.sock"),
+            "terminal-1",
+            "run-1",
+            "g1-00000000000000000000000000000001",
+            Path::new("/alias/leaf"),
+            &[],
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(command_environment(&command, "PWD"), None);
+        let physical = std::env::current_dir().unwrap();
+        assert!(launch_directory(super::LaunchMode::Terminal, &None).unwrap() == physical);
     }
 
     #[test]

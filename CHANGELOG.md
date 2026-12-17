@@ -10,6 +10,15 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Tabs and `eon session --json` report the authoritative launch-directory bytes
+  in the launching shell's logical `$PWD` spelling when that absolute path has
+  no `.` or `..` segments, stays within the path length bound, and names the
+  same directory by device and inode, including symlinked directories, and
+  otherwise the physical path. Relative `--dir` resolves against that
+  validated logical working directory and absolute `--dir` preserves symlink
+  spelling while removing `.` components. Newly started terminal children whose
+  starting tab directory has no `.` or `..` segments receive an initial `PWD`
+  matching that directory (`eon-2cm5`).
 - The Shortcuts viewer and selection help now say that holding Shift while
   clicking or dragging selects text even while a program captures the mouse
   (`eon-f9jc`).
