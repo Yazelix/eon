@@ -428,6 +428,9 @@ pub fn config_chord_if_valid(modifiers: u8, key: &str) -> Option<String> {
 
 const INPUT_LOCK_GROUP: &str = "Host";
 const INPUT_LOCK_LABEL: &str = "Toggle input lock";
+/// VEN-C7 host-selection override. Informational row only, with no keyboard action.
+const SELECTION_OVERRIDE_SHORTCUT: &str = "Shift+click / Shift+drag";
+const SELECTION_OVERRIDE_LABEL: &str = "Select text even while a program uses the mouse";
 
 /// A toggle cannot take a fixed shortcut or one of the bundled AppKit menu equivalents.
 /// Runtime and the Snapshot codec also check the window's effective popup catalog.
@@ -982,6 +985,10 @@ pub fn viewer_groups(
                 }
             }
             if title == INPUT_LOCK_GROUP {
+                rows.push(ViewerRow {
+                    shortcut: SELECTION_OVERRIDE_SHORTCUT.to_owned(),
+                    label: SELECTION_OVERRIDE_LABEL.to_owned(),
+                });
                 rows.push(ViewerRow {
                     shortcut: display_chord(platform, input_lock.modifiers, &input_lock.key),
                     label: INPUT_LOCK_LABEL.to_owned(),

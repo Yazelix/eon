@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- The Shortcuts viewer and selection help now say that holding Shift while
+  clicking or dragging selects text even while a program captures the mouse
+  (`eon-f9jc`).
 - A startup tab split into columns opens with narrower columns when
   `terminal.columns` would make the window wider than the 8192-pixel surface
   limit and the requested grid fits in one pane, where Venus used to refuse to

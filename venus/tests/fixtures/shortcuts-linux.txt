@@ -78,4 +78,5 @@ Alt+Shift+H	Show or hide the agent sidebar
 Ctrl+Shift+C	Copy selected text or focused link
 Ctrl+Shift+V or Paste	Paste
 Ctrl+click	Open link
+Shift+click / Shift+drag	Select text even while a program uses the mouse
 Alt+Shift+I	Toggle input lock

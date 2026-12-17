@@ -534,7 +534,7 @@ fn shortcut_viewer_uses_live_rows_and_captures_its_local_sequence() {
             .filter(|group| group.title != "Projects and tools")
             .map(|group| group.rows.len())
             .sum::<usize>(),
-        FIXED_SHORTCUTS.len() - PAIRED_ROWS.len() + 1
+        FIXED_SHORTCUTS.len() - PAIRED_ROWS.len() + 2
     );
     let display_of = |action| {
         FIXED_SHORTCUTS

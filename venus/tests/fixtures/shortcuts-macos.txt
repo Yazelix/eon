@@ -78,4 +78,5 @@ Option+Shift+H	Show or hide the agent sidebar
 Command+C	Copy selected text or focused link
 Command+V or Paste	Paste
 Command+click	Open link
+Shift+click / Shift+drag	Select text even while a program uses the mouse
 Option+Shift+I	Toggle input lock
