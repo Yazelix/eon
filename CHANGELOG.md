@@ -19,6 +19,10 @@ names the old key and its replacement.
 - `eon agent` reads Codex and Claude quota facts from the quota store all Eon
   windows share when run without a calling Eon terminal, even while the
   `default` window runs (`eon-4cv70`, EON-C40).
+- Human-mode `eon` errors for `pane send --key`, `files reveal` and routed
+  commands print quotes and backslashes literally, while `session registry
+  set-aside` human output escapes control characters in its paths and reason
+  (`eon-l2aqv`).
 - `eon session` running rows and `eon keys` human output name each window by its
   typed ID (`w-g1-HEX` or `w-HEX`), and the ambiguous-window error names
   `w-default`, so copied values work with `--window` and window commands

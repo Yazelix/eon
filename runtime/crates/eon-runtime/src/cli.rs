@@ -1346,6 +1346,7 @@ fn set_aside_command(arguments: &[OsString]) -> Result<i32, Error> {
         Err(error) => return Ok(report_failure(&error.bounded(usize::MAX), json)?),
     };
     let root = registry.root();
+    let shown = |path: &Path| super::workspace::inline_text(&path.display().to_string());
     let (status, moved) = match outcome {
         SetAside::Moved {
             destination,
@@ -1367,14 +1368,14 @@ fn set_aside_command(arguments: &[OsString]) -> Result<i32, Error> {
         format!(
             "set aside session registry {}\nmoved to {}\nreason: {}\nthe next session starts a fresh \
              registry; sessions in running windows keep their old IDs\n",
-            root.display(),
-            to.display(),
-            error.detail
+            shown(root),
+            shown(&to),
+            super::workspace::inline_text(&error.detail)
         )
     } else {
         format!(
             "session registry {} is {status}; nothing was set aside\n",
-            root.display()
+            shown(root)
         )
     })?;
     Ok(0)
@@ -3477,6 +3478,13 @@ fn character_key(index: usize) -> String {
     }
 }
 
+fn terminal_key_error(operand: &str, reason: &str) -> String {
+    format!(
+        "--key \"{}\" {reason}",
+        super::workspace::inline_text(operand)
+    )
+}
+
 /// One `--key` operand in Eon's fixed ASCII key grammar (EON-C36): optional
 /// `+`-separated modifiers, then a named key or one printable character. A
 /// bare uppercase letter or shifted character adds Shift; with modifiers,
@@ -3491,7 +3499,7 @@ fn parse_terminal_key(operand: &str) -> Result<TerminalKey, String> {
     };
     let modifiers = prefix.map_or(Ok(0), |prefix| {
         managed_environment::parse_modifiers(prefix.split('+'))
-            .map_err(|reason| format!("--key {operand:?} {reason}"))
+            .map_err(|reason| terminal_key_error(operand, &reason))
     })?;
     let lower = base.to_ascii_lowercase();
     let function = lower.strip_prefix('f').and_then(|n| n.parse::<u8>().ok());
@@ -3516,19 +3524,19 @@ fn parse_terminal_key(operand: &str) -> Result<TerminalKey, String> {
     {
         (character_key(index), true)
     } else if character(SHIFTED_KEYS).is_some() {
-        return Err(format!(
-            "--key {operand:?} has a shifted character after modifiers; use shift+ with its \
-             unshifted key"
+        return Err(terminal_key_error(
+            operand,
+            "has a shifted character after modifiers; use shift+ with its unshifted key",
         ));
     } else {
-        return Err(format!("--key {operand:?} names no key"));
+        return Err(terminal_key_error(operand, "names no key"));
     };
     let key = TerminalKey {
         modifiers: modifiers | if shift { SHIFT } else { 0 },
         key,
     };
     key.validate()
-        .map_err(|_| format!("--key {operand:?} names no key"))?;
+        .map_err(|_| terminal_key_error(operand, "names no key"))?;
     Ok(key)
 }
 

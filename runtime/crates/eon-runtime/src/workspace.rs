@@ -4448,6 +4448,12 @@ pub(crate) fn terminal_text(text: &str) -> String {
     printable
 }
 
+/// Text for one terminal line: like `terminal_text`, with line breaks escaped
+/// so an embedded operand cannot split its diagnostic.
+pub(crate) fn inline_text(text: &str) -> String {
+    terminal_text(text).replace('\n', "\\n")
+}
+
 pub(crate) fn failure_json(failure: &Failure) -> String {
     error_json(&failure.code, &failure.detail)
 }
@@ -7042,6 +7048,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn failure_human_keeps_quotes_and_escapes_controls() {
+        let failure = crate::control::failure(
+            "terminal-access-off",
+            "set [agents] terminal_access = \"window\" in Eon's config.toml\\path\nnext\x1b\x7f[31m",
+        );
+        assert_eq!(
+            super::failure_human(&failure),
+            "error terminal-access-off: set [agents] terminal_access = \"window\" in Eon's config.toml\\path\nnext\\u{1b}\\u{7f}[31m\n"
+        );
+    }
+
+    #[test]
     fn window_name_uses_shown_workspace_then_directory_and_home() {
         use std::os::unix::ffi::OsStrExt;
         let mut set = WorkspaceSet::with_recovered_sessions(
@@ -8078,7 +8096,18 @@ pub(crate) mod tests {
     fn reveal_refusals_preserve_topology_and_a_failed_navigation_keeps_its_pair() {
         let root = TempDir::new();
         let file = root.join("target.txt");
+        let missing = root.join("missing \"quotes\"\\name");
+        let quoted = format!("cannot reveal \"{}\"", missing.display());
         fs::write(&file, "target").unwrap();
+        let bad = root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+        if let Err(error) = fs::create_dir(&bad) {
+            assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}");
+        } else {
+            std::os::unix::fs::symlink(&bad, root.join("link")).unwrap();
+            let error =
+                RevealPath::validate(&format!("{}/link/../link", root.display())).unwrap_err();
+            assert!(error.contains(&format!("{bad:?}")), "{error}");
+        }
         let mut set = WorkspaceSet::with_recovered_sessions(
             root.clone(),
             root.clone(),
@@ -8099,7 +8128,7 @@ pub(crate) mod tests {
         };
         let before = set.snapshot();
         for (action, code) in [
-            (reveal(None, &root.join("missing")), "invalid-path"),
+            (reveal(None, &missing), "invalid-path"),
             (reveal(Some("bad"), &file), "invalid-tab"),
             (reveal(Some("t999"), &file), "unknown-tab"),
         ] {
@@ -8109,6 +8138,8 @@ pub(crate) mod tests {
                 })
                 .unwrap_err();
             assert_eq!(failure.code, code);
+            assert!(!super::failure_human(&failure).contains("\\\""));
+            assert!(code != "invalid-path" || super::failure_human(&failure).contains(&quoted));
             assert_eq!(set.snapshot(), before);
         }
         let mut covered = set.clone();

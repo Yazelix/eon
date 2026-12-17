@@ -61,6 +61,8 @@ const AFTER_START_ROLLBACK_MS: u128 = eon_workspace_protocol::TERMINAL_START_TIM
     .saturating_add(Duration::from_millis(100))
     .as_millis();
 
+const TERMINAL_ACCESS_OFF_DETAIL: &str = "terminal content access is off; a person can set [agents] terminal_access = \"window\" in Eon's config.toml and open a new window; this lets any same-user client with socket access read and send across all sessions in that window";
+
 static NEXT_TEST: AtomicU64 = AtomicU64::new(0);
 static CODEX_STUB: OnceLock<PathBuf> = OnceLock::new();
 
@@ -10624,7 +10626,7 @@ fn c38_registry_queries_are_read_only_and_independent_of_windows() {
 #[test]
 fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
     let root = temporary_directory();
-    let state = root.join("state");
+    let state = root.join("state\npath");
     let run = |arguments: &[&str]| {
         eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
             .args(["session", "registry"])
@@ -10696,7 +10698,7 @@ fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
     assert_eq!(text.status.code(), Some(0), "{text:?}");
     assert!(stdout(&text).starts_with(&format!(
         "set aside session registry {}\nmoved to ",
-        registry.display()
+        registry.display().to_string().replace('\n', "\\n")
     )));
     fs::DirBuilder::new().mode(0o700).create(&registry).unwrap();
     let valid = run(&["set-aside"]);
@@ -10719,6 +10721,14 @@ fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
     assert_eq!(json(&busy)["error"]["code"], "registry-busy");
     drop(lock);
     assert!(record.exists());
+    let odd = registry.join("bad\u{1b}\x7f\n.json");
+    fs::remove_file(&record).unwrap();
+    fs::write(&odd, b"{}").unwrap();
+    let text = run(&["set-aside"]);
+    assert_eq!(text.status.code(), Some(0), "{text:?}");
+    let out = stdout(&text);
+    assert!(out.contains(r"bad\u{1b}\u{7f}\n.json"), "{out}");
+    assert!(!out.contains('\u{1b}') && !out.contains('\u{7f}'), "{out}");
     for arguments in [
         vec!["set-aside", "extra"],
         vec!["set-aside", "--window", "w-default"],
@@ -21228,12 +21238,19 @@ fn session_commands_run_the_build_of_a_window_of_another_eonw() {
     };
     for (arguments, marker) in [
         (&["session", "--json"][..], id.as_str()),
-        (&["quit", "--json"][..], "forged"),
+        (&["quit", "--json"][..], "for\"ged\\path"),
         (&["events", "--json"][..], ""),
         (&["window", "reload", window, "--json"][..], "forged"),
     ] {
         refused_as_routed(&eon(arguments, caller, Some(marker), b""), marker);
     }
+    let human = eon(&["quit"], caller, Some("for\"ged\\path"), b"");
+    assert_eq!(human.status.code(), Some(4));
+    assert!(human.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&human.stderr),
+        "error supervisor-unavailable: EON_ROUTED is \"for\"ged\\path\": not a valid generation; no action sent\n"
+    );
     assert_eq!(take_log(), "");
 
     // Commands that are not session commands never route.
@@ -25487,13 +25504,15 @@ fn pane_read_prints_the_text_or_json_and_exits_by_failure() {
         .args(["pane", "read", "p1", "--json"])
         .output()
         .unwrap();
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(stdout(&refused).contains("\"code\":\"terminal-access-off\""));
+    json_error(&refused, "terminal-access-off", 1);
     assert!(!stdout(&refused).contains("screen of"));
     let refused = eon(&off).args(["pane", "read", "p1"]).output().unwrap();
     assert_eq!(refused.status.code(), Some(1));
     assert!(refused.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&refused.stderr).starts_with("error terminal-access-off: "));
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!("error terminal-access-off: {TERMINAL_ACCESS_OFF_DETAIL}\n")
+    );
     fs::write(&supervisor.stop, "").unwrap();
     wait_for_successful_exit(&mut supervisor.child);
     fs::remove_dir_all(off).unwrap();
@@ -26163,6 +26182,22 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
         assert_eq!(field, unsent, "{code}");
         assert!(keys.is_empty(), "{code}");
     }
+    // `--key` refusals keep literal quotes on one human line.
+    for (key, line) in [
+        (
+            "ctrl+\"",
+            "--key \"ctrl+\"\" has a shifted character after modifiers; use shift+ with its unshifted key",
+        ),
+        ("x\"+a", "--key \"x\"+a\" has unsupported modifier \"x\"\""),
+        ("ctrl+", "--key \"ctrl+\" names no key"),
+        ("a\nb", "--key \"a\\nb\" names no key"),
+    ] {
+        let (output, keys) = send(&[], &["p1", "--key", key]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty() && keys.is_empty(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(stderr, format!("error invalid-key: {line}\n"), "{stderr}");
+    }
     let (output, keys) = send(&[], &["p1"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(
@@ -26784,6 +26819,16 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
         .output()
         .unwrap();
     unsent(&refused, "terminal-access-off", 1);
+    let refused = eon(&off)
+        .args(["pane", "send", "p1", "--force", "--enter", "--", "x"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!("error terminal-access-off: {TERMINAL_ACCESS_OFF_DETAIL}\n")
+    );
     assert!(!off.join("input.log").exists());
     fs::write(&supervisor.stop, "").unwrap();
     wait_for_successful_exit(&mut supervisor.child);

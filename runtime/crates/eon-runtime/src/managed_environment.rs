@@ -2042,10 +2042,13 @@ pub(crate) fn parse_modifiers<'a>(names: impl IntoIterator<Item = &'a str>) -> R
             "ctrl" | "control" => CTRL,
             "alt" => ALT,
             "super" => SUPER,
-            _ => return Err(format!("has unsupported modifier {modifier:?}")),
+            _ => {
+                let shown = super::workspace::inline_text(modifier);
+                return Err(format!("has unsupported modifier \"{shown}\""));
+            }
         };
         if modifiers & bit != 0 {
-            return Err(format!("repeats modifier {modifier:?}"));
+            return Err(format!("repeats modifier \"{modifier}\""));
         }
         modifiers |= bit;
     }

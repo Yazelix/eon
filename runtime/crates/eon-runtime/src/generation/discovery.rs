@@ -209,8 +209,8 @@ pub(crate) fn routed_generation(
         return Ok(None);
     };
     let unavailable = |detail: String| {
-        let raw = routed.to_string_lossy();
-        let msg = format!("{ROUTE_MARKER} is {raw:?}: {detail}; no action sent");
+        let raw = crate::workspace::inline_text(&routed.to_string_lossy());
+        let msg = format!("{ROUTE_MARKER} is \"{raw}\": {detail}; no action sent");
         failure("supervisor-unavailable", msg)
     };
     let generation = routed
@@ -243,8 +243,8 @@ fn route(namespace: Namespace<'_>, generation: &str, command: &[OsString]) -> Op
     }
     if let Some(routed) = env::var_os(ROUTE_MARKER) {
         return Some(format!(
-            "{ROUTE_MARKER} is {:?}, so this `eon` was itself routed and does not route generation {generation} again",
-            routed.to_string_lossy(),
+            "{ROUTE_MARKER} is \"{}\", so this `eon` was itself routed and does not route generation {generation} again",
+            crate::workspace::inline_text(&routed.to_string_lossy()),
         ));
     }
     let recovery = "open a new Eon window with the installed build";

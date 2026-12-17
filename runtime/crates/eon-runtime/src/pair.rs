@@ -10,6 +10,7 @@ use super::{
     diagnostics::DiagnosticLog,
     sessions::{self, RunningSession},
     start_pump::StartPump,
+    workspace::inline_text,
 };
 use eon_workspace_protocol::TERMINAL_START_TIMEOUT;
 use eon_workspace_protocol::v52::{InvokeIntent, PROJECT_ENTRY};
@@ -507,6 +508,10 @@ fn write_leave(session: &mut RunningSession, log: &DiagnosticLog) -> Result<bool
     }
 }
 
+fn path_text(path: &Path) -> String {
+    inline_text(&path.display().to_string())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RevealPath {
     path: PathBuf,
@@ -531,7 +536,7 @@ impl RevealPath {
                     .canonicalize()
                     .map(|parent| parent.join(path.file_name().expect("file has a name")))
             };
-            resolved.map_err(|error| format!("cannot resolve {path:?}: {error}"))?
+            resolved.map_err(|error| format!("cannot resolve \"{}\": {error}", path_text(&path)))?
         } else {
             path
         };
@@ -539,8 +544,9 @@ impl RevealPath {
             return Err(format!("cannot reveal {path:?} as a UTF-8 path"));
         }
         let target = Self { path, directory };
-        fs::read_dir(target.directory())
-            .map_err(|error| format!("cannot list {:?}: {error}", target.directory()))?;
+        fs::read_dir(target.directory()).map_err(|error| {
+            format!("cannot list \"{}\": {error}", path_text(target.directory()))
+        })?;
         Ok(target)
     }
 
@@ -551,19 +557,20 @@ impl RevealPath {
             .ok_or_else(|| format!("cannot move Files to {path:?} as a UTF-8 path"))?;
         let target = Self::validate(text)?;
         if !target.directory {
-            return Err(format!("{path:?} is not a directory"));
+            return Err(format!("\"{}\" is not a directory", path_text(path)));
         }
         Ok(target)
     }
 
     fn kind(path: &Path) -> Result<bool, String> {
-        let metadata =
-            fs::metadata(path).map_err(|error| format!("cannot reveal {path:?}: {error}"))?;
+        let metadata = fs::metadata(path)
+            .map_err(|error| format!("cannot reveal \"{}\": {error}", path_text(path)))?;
         if metadata.is_dir() || metadata.is_file() {
             Ok(metadata.is_dir())
         } else {
             Err(format!(
-                "cannot reveal {path:?}: expected a regular file or directory"
+                "cannot reveal \"{}\": expected a regular file or directory",
+                path_text(path)
             ))
         }
     }
@@ -672,8 +679,8 @@ fn run_reveal_ya(
     while Instant::now() < deadline {
         if target.directory != RevealPath::kind(&target.path)? {
             return Err(format!(
-                "the path changed while revealing {:?}",
-                target.path
+                "the path changed while revealing \"{}\"",
+                path_text(&target.path)
             ));
         }
         let mut child = dispatch_child(&mut command)?;
