@@ -1350,6 +1350,7 @@ enum Kind {
     Done,
     Modifiers,
     Configure(OutputSize),
+    Close,
     Serial(u32),
     Ack(u32),
     /// `wl_keyboard.key`: (evdev code, pressed).
@@ -1494,6 +1495,9 @@ impl Log {
                         .zip(fields.next().and_then(|h| h.parse().ok()))
                         .map(|(width, height)| Kind::Configure(OutputSize { width, height }))
                 }
+                (false, "xdg_toplevel", "close") if toplevel == Some(id) && args.is_empty() => {
+                    line.ends_with('\n').then_some(Kind::Close)
+                }
                 (false, "xdg_surface", "configure") if shell == Some(id) => {
                     args.parse().ok().map(Kind::Serial)
                 }
@@ -1586,11 +1590,20 @@ impl Log {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn close_received(path: &Path, after: usize) -> Result<bool> {
+    let log = Log::read(path)?;
+    Ok(log
+        .between(after, usize::MAX)
+        .any(|kind| *kind == Kind::Close))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const ENABLE: &str = "[1.0]  -> xdg_wm_base#14.get_xdg_surface(new id xdg_surface#29, wl_surface#28)\n[1.0]  -> xdg_surface#29.get_toplevel(new id xdg_toplevel#30)\n[1.1]  -> zwp_text_input_v3#21.enable()\n[1.2]  -> zwp_text_input_v3#21.set_content_type(0, 0)\n[1.3]  -> zwp_text_input_v3#21.commit()\n";
+
     fn rect(y: u32) -> String {
         format!(
             "[2.0]  -> zwp_text_input_v3#21.set_cursor_rectangle(8, {y}, 10, 19)\n[2.1]  -> zwp_text_input_v3#21.commit()\n"
@@ -1770,7 +1783,12 @@ mod tests {
     }
 
     #[test]
-    fn configure_storm_requires_observed_configures_and_silent_unchanged_phase() {
+    fn toplevel_decoder_checks_close_and_configure_storm() {
+        let trace = format!(
+            "{ENABLE}[2] xdg_toplevel#31.close()\n[3] -> xdg_toplevel#30.close()\n[4] xdg_toplevel#30.close()\n"
+        );
+        let log = Log::parse(&format!("{trace}[5] xdg_toplevel#30.close()"));
+        assert_eq!(log.events[1..], [(trace.len(), Kind::Close)]);
         let configure = |h: u32| {
             format!(
                 "[7.0] xdg_toplevel#30.configure(1280, {h}, array[4])\n[7.0] xdg_surface#29.configure(9)\n[7.1]  -> xdg_surface#29.ack_configure(9)\n"

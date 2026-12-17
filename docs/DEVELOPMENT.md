@@ -1095,6 +1095,20 @@ This is a startup/cleanup check, without throughput, memory or latency claims.
 
 ### Installed journeys
 
+`eon-bench journey --eon PATH --case compositor-close --out DIR` uses Sway's
+`[con_id] kill` to send `xdg_toplevel.close` and passes if the window disappears,
+the supervisor exits with status 0, and no candidate processes survive, all
+without a teardown Stop.
+
+On Linux, run `nix develop -c eon-test -p eon-bench --profile compositor-journey
+--no-tests=fail` through the heavy-command wrapper to check real Sway close.
+Set `EON_BENCH_CLOSE_BENCH` to the Nix `.#bench` output's `bin/eon-bench`,
+`EON_BENCH_CLOSE_EON` to `.#default`'s `bin/eon`, and `EON_BENCH_CLOSE_OUT`
+to a new directory under the sandbox-writable `CARGO_TARGET_DIR`. Build the
+bench and product from the same clean checkout used to run the test so their
+receipt revisions match. The default and `bench-gate` profiles skip this test. Failures leave
+`result.json`, launch logs, and any pre-cleanup prompt capture in the output.
+
 `eon-bench journey (--eon PATH | --bundle ARCHIVE) --case first-launch --out DIR`
 runs one Eon window on the shared private 1280×800 Sway launcher. Use an
 x86_64 Linux candidate and a fresh evidence directory. `--eon` names a Nix

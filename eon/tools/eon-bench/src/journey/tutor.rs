@@ -3,7 +3,9 @@
 use std::{os::unix::net::UnixDatagram, path::Path, time::Duration};
 
 use super::{CALL_LIMIT, Journey, Probe, Receipt, Result, Value, error, fs, object, path_text};
-use crate::{environment, launcher, picture::Picture, response::Collector, sha256};
+use crate::{
+    environment, launcher, picture::Picture, response::Collector, sha256, terminals::sway,
+};
 
 const STARTUP: Duration = Duration::from_secs(45);
 const WAIT: Duration = Duration::from_secs(10);
@@ -14,32 +16,32 @@ const WORKING: &str = "Companion pane ready";
 const PROMPT_MARK: &str = "Tutor prompt ready";
 const END: &str = "Last lesson; select any number to revisit.";
 
-fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+pub(super) fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     value
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("missing {key}: {value:?}"))
 }
 
-fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value]> {
+pub(super) fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value]> {
     value
         .get(key)
         .and_then(Value::as_array)
         .ok_or_else(|| format!("missing {key}: {value:?}"))
 }
 
-fn number(value: &Value, key: &str) -> Result<u64> {
+pub(super) fn number(value: &Value, key: &str) -> Result<u64> {
     value
         .get(key)
         .and_then(Value::as_u64)
         .ok_or_else(|| format!("missing {key}: {value:?}"))
 }
 
-fn eon(journey: &Journey, args: &[&str]) -> Result<Value> {
+pub(super) fn eon(journey: &Journey, args: &[&str]) -> Result<Value> {
     journey.call_json(args, std::time::Instant::now() + CALL_LIMIT)
 }
 
-fn active(snapshot: &Value) -> Result<&Value> {
+pub(super) fn active(snapshot: &Value) -> Result<&Value> {
     let id = field(snapshot, "active_tab")?;
     array(snapshot, "tabs")?
         .iter()
@@ -47,7 +49,7 @@ fn active(snapshot: &Value) -> Result<&Value> {
         .ok_or_else(|| format!("missing active tab {id}"))
 }
 
-fn observe(
+pub(super) fn observe(
     journey: &mut Journey,
     limit: Duration,
     predicate: impl Fn(&Value) -> Result<bool>,
@@ -80,7 +82,7 @@ fn wait_screen(
     })
 }
 
-fn tool(journey: &Journey, program: &str, args: &[&str]) -> Result<Vec<u8>> {
+pub(super) fn tool(journey: &Journey, program: &str, args: &[&str]) -> Result<Vec<u8>> {
     journey.tool(
         Path::new(program),
         args,
@@ -131,7 +133,7 @@ command = ["/bin/sh", "-c", "printf '\\033]7501;state=blocked:kind=permission:ap
     ]))
 }
 
-fn start(journey: &mut Journey, project: &Path) -> Result<((Value, u32), Value)> {
+pub(super) fn start(journey: &mut Journey, project: &Path) -> Result<((Value, u32), Value)> {
     let project = path_text(project)?;
     journey
         .launch
@@ -144,7 +146,8 @@ fn start(journey: &mut Journey, project: &Path) -> Result<((Value, u32), Value)>
                 && array(tab, "panes")?.iter().any(live),
         )
     })?;
-    let outputs = sway(journey, "get_outputs")?;
+    let deadline = super::Instant::now() + CALL_LIMIT;
+    let outputs = sway(&journey.launch, deadline, &["-rt", "get_outputs"])?;
     journey.launch.output_size.check_outputs(&outputs)?;
     let window = wait_window(journey, true)?;
     let pid = number(&window, "pid")?.try_into().map_err(error)?;
@@ -164,7 +167,7 @@ fn start(journey: &mut Journey, project: &Path) -> Result<((Value, u32), Value)>
     Ok(((session, pid), evidence))
 }
 
-fn live(pane: &Value) -> bool {
+pub(super) fn live(pane: &Value) -> bool {
     pane.get("live").and_then(Value::as_bool) == Some(true)
 }
 
@@ -262,14 +265,9 @@ fn popup(journey: &mut Journey, entry: &str, path: &Path, marker: &str) -> Resul
     ]))
 }
 
-fn sway(journey: &Journey, request: &str) -> Result<Value> {
-    let bytes = tool(journey, "swaymsg", &["-t", request, "-r"])?;
-    Value::parse(std::str::from_utf8(&bytes).map_err(error)?)
-}
-
 fn wait_window(journey: &mut Journey, visible: bool) -> Result<Value> {
-    journey.wait(WAIT, |journey, _, _| {
-        let tree = sway(journey, "get_tree")?;
+    journey.wait(WAIT, |journey, _, deadline| {
+        let tree = sway(&journey.launch, deadline, &["-rt", "get_tree"])?;
         let mut windows = Vec::new();
         crate::terminals::find_window(&tree, &mut |node| {
             if node.get("app_id").and_then(Value::as_str) == Some("eon") {
@@ -277,20 +275,20 @@ fn wait_window(journey: &mut Journey, visible: bool) -> Result<Value> {
             }
             None::<()>
         });
-        if visible {
-            if let [window] = windows.as_slice()
-                && window.get("focused").and_then(Value::as_bool) == Some(true)
-                && number(window, "fullscreen_mode")? > 0
-                && window
-                    .get("rect")
-                    .is_some_and(|rect| journey.launch.output_size.matches(rect))
+        Ok(match windows.as_slice() {
+            [] if !visible => Probe::Ready(Value::Null),
+            [window]
+                if visible
+                    && window.get("focused").and_then(Value::as_bool) == Some(true)
+                    && number(window, "fullscreen_mode")? > 0
+                    && window
+                        .get("rect")
+                        .is_some_and(|rect| journey.launch.output_size.matches(rect)) =>
             {
-                return Ok(Probe::Ready((*window).clone()));
+                Probe::Ready((*window).clone())
             }
-        } else if windows.is_empty() {
-            return Ok(Probe::Ready(Value::Null));
-        }
-        Ok(Probe::Pending(tree))
+            _ => Probe::Pending(tree),
+        })
     })
 }
 
@@ -443,7 +441,7 @@ fn check_layout_pixels(picture: &Picture) -> Result<(bool, Value)> {
     ))
 }
 
-fn generation(snapshot: &Value) -> Result<&str> {
+pub(super) fn generation(snapshot: &Value) -> Result<&str> {
     let window = snapshot
         .get("running")
         .and_then(|running| running.get("this"))

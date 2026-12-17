@@ -9,10 +9,13 @@ real-pty = { max-threads = 1 }
 
 [profile.default]
 flaky-result = "fail"
-default-filter = 'not (package(=eon-bench) & binary(=gate)) & not test(/(^|::)soak(_|::|$)/)'
+default-filter = 'not (package(=eon-bench) & (binary(=gate) | binary(=compositor_journey))) & not test(/(^|::)soak(_|::|$)/)'
 
 [profile.bench-gate]
 default-filter = 'package(=eon-bench) & binary(=gate)'
+
+[profile.compositor-journey]
+default-filter = 'package(=eon-bench) & binary(=compositor_journey)'
 
 [profile.soak]
 default-filter = 'test(/(^|::)soak(_|::|$)/) & not (package(=eon-bench) & binary(=gate))'

@@ -260,6 +260,7 @@ let
           OBJCOPY | OBJDUMP | RANLIB | READELF | SIZE | STRINGS | STRIP | \
           BEND_* | FONTCONFIG_FILE | EON_VENUS_UI_FONT_DIR | EON_VENUS_TEST_* | \
           ORBIT_* | MISMATCHED_WORKER | EON_TEST_QUICK_* | \
+          EON_BENCH_CLOSE_BENCH | EON_BENCH_CLOSE_EON | EON_BENCH_CLOSE_OUT | \
           LANG | LC_ALL | USER | LOGNAME | SOURCE_DATE_EPOCH)
           environment+=(--setenv "$name" "''${entry#*=}")
           ;;

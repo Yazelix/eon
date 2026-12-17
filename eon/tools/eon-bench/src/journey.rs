@@ -1,4 +1,6 @@
 //! Installed Eon journeys on the shared private display.
+#[cfg(target_os = "linux")]
+mod compositor_close;
 pub(crate) mod first_launch;
 mod tutor;
 mod update_direct;
@@ -26,6 +28,7 @@ type Result<T = ()> = std::result::Result<T, String>;
 const HELP: &str = "\
 eon-bench journey (--eon PATH | --bundle ARCHIVE) --case first-launch --out DIR
 eon-bench journey --eon PATH --case tutor --out DIR [--output-size WIDTHxHEIGHT]
+eon-bench journey --eon PATH --case compositor-close --out DIR
 eon-bench journey --bundle ARCHIVE --next NEXT --case update-direct --out DIR
 
 Exercise an installed Eon candidate in private headless Sway (default 1280x800).
@@ -36,7 +39,7 @@ update-direct installs ARCHIVE with its own installer, then updates it to NEXT,
 a newer build of the same source, through eon update and a fake release
 network (no window). DIR must not exist. Linux only.
 Writes result.json, capture-*.png and private launch logs.
-Exit 0 on a passing case and Stop, 1 on a run failure, 2 on invalid arguments.";
+Exit 0 on a passing case and cleanup, 1 on a run failure, 2 on invalid arguments.";
 
 pub(crate) const PARENT_PID_NS: &str = "EON_BENCH_JOURNEY_PARENT_PID_NS";
 const PRODUCT_ROOT: &str = "EON_BENCH_JOURNEY_PRODUCT_ROOT";
@@ -50,6 +53,7 @@ const LOG_TAIL: usize = 20;
 const BUNDLE_ROOT: &str = "bundle";
 const FIRST_LAUNCH: &str = "first-launch";
 const TUTOR: &str = "tutor";
+const COMPOSITOR_CLOSE: &str = "compositor-close";
 const UPDATE_DIRECT: &str = "update-direct";
 const CALL_LIMIT: Duration = Duration::from_secs(10);
 const CAPTURE_LIMIT: Duration = Duration::from_secs(10);
@@ -114,7 +118,7 @@ pub fn options(args: &[String]) -> Result<Options> {
         }
     }
     let case = *values.get("--case").ok_or("--case is required")?;
-    if !matches!(case, FIRST_LAUNCH | UPDATE_DIRECT | TUTOR) {
+    if ![FIRST_LAUNCH, UPDATE_DIRECT, TUTOR, COMPOSITOR_CLOSE].contains(&case) {
         return Err(format!("unknown journey case {case}\n{HELP}"));
     }
     let input = match (values.get("--eon"), values.get("--bundle")) {
@@ -126,8 +130,10 @@ pub fn options(args: &[String]) -> Result<Options> {
     match (case, &input, &next) {
         (UPDATE_DIRECT, Input::Bundle(_), Some(_))
         | (FIRST_LAUNCH, _, None)
-        | (TUTOR, Input::Nix(_), None) => {}
-        (TUTOR, Input::Bundle(_), _) => return Err("tutor needs --eon".into()),
+        | (TUTOR | COMPOSITOR_CLOSE, Input::Nix(_), None) => {}
+        (TUTOR | COMPOSITOR_CLOSE, Input::Bundle(_), _) => {
+            return Err(format!("{case} needs --eon"));
+        }
         (UPDATE_DIRECT, ..) => {
             return Err(format!("update-direct needs --bundle and --next\n{HELP}"));
         }
@@ -693,6 +699,10 @@ pub fn run_inner(options: &Options) -> Result {
                 Ok(versions)
             })
             .and_then(|()| {
+                #[cfg(target_os = "linux")]
+                if options.case == COMPOSITOR_CLOSE {
+                    return compositor_close::run(&mut journey, &mut receipt, &baseline);
+                }
                 if options.case == TUTOR {
                     return tutor::run(&mut journey, &mut receipt);
                 }
@@ -716,7 +726,10 @@ pub fn run_inner(options: &Options) -> Result {
                 Some(_) => receipt.record("doctor", "cli", || doctor(&journey)),
                 None => Ok(()),
             });
-        let stopped = receipt.record("stop", "cleanup", || journey.stop(&baseline));
+        let stopped = match (options.case.as_str(), result.is_ok()) {
+            (COMPOSITOR_CLOSE, true) => Ok(()),
+            _ => receipt.record("stop", "cleanup", || journey.stop(&baseline)),
+        };
         cleaned = journey.launch.processes.cleanup();
         if !cleaned {
             let _ = receipt.record("cleanup", "cleanup", || {
@@ -739,6 +752,25 @@ pub fn run_inner(options: &Options) -> Result {
         let _ = receipt.remove_root("remove-bundle", root, cleaned);
     }
     receipt.finish(&options.out, result)
+}
+
+pub fn check_journey_revision(out: &Path, revision: &str) -> Result {
+    let receipt = Value::parse(&fs::read_to_string(out.join("result.json")).map_err(error)?)?;
+    let bench = receipt.get("bench").and_then(|b| b.get("source"));
+    let bench = bench.unwrap_or(&Value::Null);
+    if bench.get("commit").and_then(Value::as_str) != Some(revision)
+        || bench.get("dirty").and_then(Value::as_bool) != Some(false)
+        || bench.get("from").and_then(Value::as_str) != Some("build")
+    {
+        return Err(format!("expected packaged bench at {revision}"));
+    }
+    let product = receipt
+        .get("source_receipt")
+        .and_then(|r| r.get("revision"));
+    if product == Some(&Value::Null) || product.and_then(Value::as_str) == Some(revision) {
+        return Ok(());
+    }
+    Err(format!("Eon revision {product:?}, expected {revision}"))
 }
 
 /// `eon doctor --json` on the healthy bundle (eon-6zoxr): no FAIL by check
@@ -899,12 +931,7 @@ impl Journey {
                     "eon session --json returned no tabs array: {snapshot:?}"
                 ));
             }
-            if let Some(generation) = snapshot
-                .get("running")
-                .and_then(|running| running.get("this"))
-                .and_then(|window| window.get("generation"))
-                .and_then(Value::as_str)
-            {
+            if let Ok(generation) = tutor::generation(&snapshot) {
                 self.generation.get_or_insert_with(|| generation.to_owned());
             }
             match predicate(self, &snapshot, deadline) {
@@ -980,28 +1007,20 @@ impl Journey {
     fn stop(&mut self, baseline: &BTreeMap<u32, String>) -> Result<Value> {
         let reply = self.launch.stop_eon_report()?;
         let reply = reply.as_deref().map(Value::parse).transpose()?;
-        if let Some(generation) = &self.generation {
-            let stopped = reply
+        if let Some(generation) = &self.generation
+            && !reply
                 .as_ref()
                 .and_then(|reply| reply.get("windows")?.as_array())
-                .is_some_and(|windows| {
-                    windows
-                        .iter()
-                        .filter_map(|window| window.get("results")?.as_array())
-                        .flatten()
-                        .any(|result| {
-                            result
-                                .get("stopped")
-                                .and_then(|stopped| stopped.get("generation"))
-                                .and_then(Value::as_str)
-                                == Some(generation)
-                        })
-                });
-            if !stopped {
-                return Err(format!(
-                    "Stop did not acknowledge generation {generation}: {reply:?}"
-                ));
-            }
+                .into_iter()
+                .flatten()
+                .filter_map(|window| window.get("results")?.as_array())
+                .flatten()
+                .filter_map(|result| result.get("stopped")?.get("generation")?.as_str())
+                .any(|stopped| stopped == generation)
+        {
+            return Err(format!(
+                "Stop did not acknowledge generation {generation}: {reply:?}"
+            ));
         }
         let survivors = survivors(baseline)?;
         if !survivors.is_empty() {
@@ -1064,6 +1083,8 @@ mod tests {
             "--eon eon --bundle a.tar.zst --out out --case first-launch",
             "--bundle a.tar.zst --bundle b.tar.zst --out out --case first-launch",
             "--bundle a.tar.zst --out out --case first-launch --extra x",
+            "--bundle a.tar.zst --out out --case compositor-close",
+            "--eon eon --out out --case compositor-close --output-size 1x1",
         ] {
             let args = bad
                 .split_whitespace()
