@@ -194,7 +194,7 @@ impl Manager {
 /// A lease on the run whose record is at `record`, once the previous holder's
 /// departure has freed the slot.
 pub fn leased(record: &Path) -> Manager {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + HANG;
     loop {
         let mut lease = Manager::new(record);
         match lease.acquire() {

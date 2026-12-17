@@ -11,10 +11,14 @@ pub fn run() {
     observer.expect(ServerMessage::ObservingMetadata);
     observer.metadata();
 
-    // The observer stops reading while the child changes its title a
-    // thousand times, far past the socket's buffer.
+    let flooded = directory.join("slow-gate.flooded");
+    let same = directory.join("slow-gate.same");
+    // The child changes its title a thousand times past the socket's buffer.
+    // Both markers follow a verified reply, so flood and same-title finish
+    // while this observer is attached and has not read its socket.
     gate.release();
-    sleep(2.0);
+    wait_state("the flood reply", || flooded.exists());
+    assert!(poll_readable(&observer.stream, seconds(0.0)).expect("poll"));
 
     // It stays attached, and its queue kept only the latest change behind
     // what the socket already held.
@@ -37,6 +41,7 @@ pub fn run() {
     // Output that leaves the title and working directory as they were
     // publishes no metadata.
     gate.release();
+    wait_state("the same-title reply", || same.exists());
     observer.quiet(0.3, "metadata that repeats the last");
 
     gate.release();

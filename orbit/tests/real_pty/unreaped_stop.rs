@@ -4,6 +4,7 @@ use crate::support::*;
 use orbit_protocol::management::{
     ClientMessage, LiveIdentity, ProcessOutcome, ServerMessage, TerminationReason,
 };
+use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 use std::path::PathBuf;
 
 /// A managed run whose traced child the escalation cannot reap: the child's
@@ -40,7 +41,15 @@ fn held() -> Held {
     let mut lease = Manager::new(&record);
     assert_eq!(lease.acquire(), Reply::Message(ServerMessage::Lease(identity.clone())));
     assert_eq!(lease.send(&ClientMessage::Stop), Reply::Timeout);
-    sleep(2.5);
+    let pid = Pid::from_raw(server.child).expect("PID");
+    let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    wait_state("the traced child's death", || {
+        waitid(WaitId::Pid(pid), flags)
+            .expect("waitid")
+            .is_some_and(|dead| dead.terminating_signal().is_some())
+    });
+    lease.set_timeout(2.5);
+    assert_eq!(lease.read(), Reply::Timeout);
     assert_eq!(live(&record), identity);
     Held {
         _directory: directory,

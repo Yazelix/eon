@@ -23,7 +23,6 @@ pub fn run() {
     // negotiation slot only for Bend's bound, and a connection behind it is
     // turned away; a client then attaches to the same child.
     let mut silent = Peer::connect(&server.path, PEER_BOUND + MARGIN);
-    sleep(0.2);
     turned_away(&server.path);
     // The silent peer was closed without an answer.
     silent.expect_closed();
@@ -33,7 +32,6 @@ pub fn run() {
     client.frame();
     // The same holds while a client is attached, which keeps its child.
     let mut silent = Peer::connect(&server.path, PEER_BOUND + MARGIN);
-    sleep(0.2);
     turned_away(&server.path);
     silent.expect_closed();
     gate.release();

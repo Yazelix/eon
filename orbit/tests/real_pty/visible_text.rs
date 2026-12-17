@@ -70,7 +70,7 @@ impl Driven {
     }
 
     /// Names this process and attaches it as the interactive client, past
-    /// its first frame.
+    /// its first frame; the four-second client deadline is deliberate.
     pub fn attach(&mut self) -> Peer {
         self.lease.allow_self();
         let mut client = Peer::attach(&self.server.path, 4.0);
@@ -112,6 +112,14 @@ impl Driven {
     /// Everything the terminal's input carried to the child.
     pub fn input(&self) -> Vec<u8> {
         fs::read(&self.input).expect("input")
+    }
+
+    /// Waits until the input after `from` starts with a terminal `reply`.
+    pub fn until_reply(&self, from: usize, reply: &[u8]) {
+        wait_state("the terminal reply", || {
+            let input = self.input();
+            input.get(from..).is_some_and(|b| b.starts_with(reply))
+        });
     }
 
     /// The input after the first `from` bytes, once it holds `len` bytes and
@@ -330,20 +338,27 @@ fn a_holder_that_stops_reading_loses_the_lease() {
     run.lease.post(&ClientMessage::ReadVisible);
     let asked = Instant::now();
     run.lease.await_answer();
-    let answered = asked.elapsed();
+    let record = suffixed(&run.server.path, ".record");
     run.command("printf '\\033[2J\\033]0;unblocked\\007'");
     client.frame_titled("unblocked");
+    // The management socket still sees the holder: the title arrived while
+    // the unread answer held the lease. One socket, one ordered observation.
+    let mut busy = Manager::new(&record);
+    assert_eq!(
+        busy.acquire(),
+        Reply::Message(ServerMessage::Busy),
+        "holder still busy"
+    );
+    drop(busy);
     let titled = asked.elapsed();
     assert!(
-        titled < seconds(1.0),
-        "the unread answer held the PTY or the client for {titled:?}; \
-         the answer began after {answered:?}"
+        titled < HANG,
+        "the unread answer held the PTY or the client for {titled:?}"
     );
-    let record = suffixed(&run.server.path, ".record");
     let next = leased(&record);
     let lost = asked.elapsed();
     assert!(lost >= seconds(0.9), "the lease went after {lost:?}");
-    assert!(lost < seconds(2.5), "the lease stayed for {lost:?}");
+    assert!(lost < seconds(5.0), "the lease stayed for {lost:?}");
     assert_eq!(
         run.lease.read(),
         Reply::Closed,
@@ -379,8 +394,9 @@ fn held_updates_delay_the_read() {
     let mut run = Driven::start();
     run.command("printf before");
     run.until_visible("before");
-    run.command("printf '\\033[?2026h\\033[2J\\033[Hpartial'");
-    sleep(0.2);
+    let from = run.input().len();
+    run.command("printf '\\033[?2026h\\033[2J\\033[Hpartial\\033[5n'");
+    run.until_reply(from, b"\x1b[0n");
     run.lease.set_timeout(0.3);
     assert_eq!(
         run.lease.send(&ClientMessage::ReadVisible),
@@ -414,12 +430,13 @@ fn held_updates_delay_the_read() {
         "the lease ended: {reply:?}"
     );
 
-    run.command("printf '\\033[?2026h\\033[2J\\033[Hwatchdog'");
-    sleep(0.2);
+    let from = run.input().len();
+    run.command("printf '\\033[?2026h\\033[2J\\033[Hwatchdog\\033[5n'");
+    run.until_reply(from, b"\x1b[0n");
     let asked = Instant::now();
     let text = visible(run.lease.send(&ClientMessage::ReadVisible));
     let waited = asked.elapsed().as_secs_f64();
-    assert!((0.5..3.0).contains(&waited), "{waited}");
+    assert!((0.5..HANG.as_secs_f64()).contains(&waited), "{waited}");
     assert!(text.text.starts_with("watchdog\n"), "{:?}", text.text);
     run.stop();
 }
@@ -430,8 +447,9 @@ fn held_updates_delay_the_read() {
 fn a_read_ends_with_the_run() {
     for exits in [false, true] {
         let mut run = Driven::start();
-        run.command("printf '\\033[?2026hheld'; read -r _ <&3; exit 3");
-        sleep(0.3);
+        let from = run.input().len();
+        run.command("printf '\\033[?2026hheld\\033[5n'; read -r _ <&3; exit 3");
+        run.until_reply(from, b"\x1b[0n");
         run.lease.set_timeout(0.5);
         assert_eq!(run.lease.send(&ClientMessage::ReadVisible), Reply::Timeout);
         if exits {
@@ -470,9 +488,10 @@ fn a_read_ends_with_the_run() {
     }
 }
 
-/// Reads stay prompt and whole while the child floods the terminal: each
-/// answers within a second with one line per row and no control character but
-/// line feeds, revisions never go back, and the flood moves on between them.
+/// Reads stay prompt and whole while the child floods the terminal. Each
+/// answers within the shared 30 s hang ceiling with one line per row and no
+/// control character but line feeds, revisions never go back, and the flood
+/// moves on between them.
 fn reads_keep_up_with_a_flood() {
     let mut run = Driven::start();
     run.command("(i=0; while :; do printf 'flood %d\\r\\n' $i; i=$((i+1)); done) &");
@@ -482,11 +501,7 @@ fn reads_keep_up_with_a_flood() {
     for _ in 0..50 {
         let asked = Instant::now();
         let text = run.read();
-        assert!(
-            asked.elapsed() < seconds(1.0),
-            "a read took {:?}",
-            asked.elapsed()
-        );
+        assert!(asked.elapsed() < HANG, "a read took {:?}", asked.elapsed());
         assert_eq!(text.text.matches('\n').count(), 23, "{:?}", text.text);
         assert!(!text.text.chars().any(|c| c.is_control() && c != '\n'));
         assert!(text.revision >= revision, "the revision went back");

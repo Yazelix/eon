@@ -6,6 +6,8 @@ until IFS= read -r _ < "$ORBIT_FLUSH_GATE"; do :; done
 for ((i = 0; i < 3000; i++)); do
   printf "line %04d %070d\r\n" "$i" 0
 done
-printf '\033]0;FLOODED\007'
+printf '\033]0;FLOODED\007\033[5n'
+IFS= read -r -N 4 reply && [[ $reply == $'\033[0n' ]] || exit 1
+: > "$ORBIT_FLUSH_GATE.queued"
 until IFS= read -r _ < "$ORBIT_FLUSH_GATE"; do :; done
 exit 4

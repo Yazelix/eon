@@ -1,6 +1,6 @@
 use crate::support::*;
 use orbit_protocol::session::{
-    FailureCode, PreviewOutcome, ScrollOutcome, ServerMessage,
+    ClientMessage, FailureCode, FocusEvent, PreviewOutcome, ScrollOutcome, ServerMessage,
     VerticalDirection::{self, Down},
 };
 
@@ -139,8 +139,11 @@ pub fn run() {
     // replaces, fill the room the next outcome needs; from then on each
     // commit fails before the viewport moves.
     let requested = 150;
-    peer.send_bytes(&encode(&scroll(revision, -1)).repeat(requested));
-    sleep(1.5); // The server answers every commit before the client reads.
+    let mut flood = encode(&scroll(revision, -1)).repeat(requested);
+    flood.extend(encode(&ClientMessage::Focus(FocusEvent::Gained)));
+    peer.send_bytes(&flood);
+    let focused = directory.join("scroll-gate.focussed");
+    wait_state("the scroll focus report", || focused.exists());
     let mut moved = 0;
     loop {
         match peer.receive() {
@@ -162,6 +165,7 @@ pub fn run() {
     for _ in 0..requested - moved - 1 {
         peer.failure(FailureCode::Terminal);
     }
+    peer.expect(ServerMessage::Accepted);
     revision += moved as u64;
     peer.send(&preview(revision, Down));
     let (previewed, direction, _) = vertical_preview(&mut peer);

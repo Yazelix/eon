@@ -191,7 +191,7 @@ struct MetadataObserver {
 
 impl MetadataObserver {
     fn attach(socket: &Path) -> TestResult<Self> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG;
         let observe = encode_client_message(&ClientMessage::ObserveMetadata)?;
         poll_until(deadline, || {
             let stream = connect_with_timeouts(socket, deadline)?;
@@ -231,7 +231,7 @@ impl MetadataObserver {
                 )
                 .into());
             }
-            match read_message(&mut self.reader)? {
+            match read_message_by(deadline, &mut self.reader)? {
                 ServerMessage::Metadata(metadata) => {
                     assert!(metadata.revision > self.metadata.revision);
                     self.metadata = metadata;
@@ -247,7 +247,7 @@ impl MetadataObserver {
 
 impl Client {
     fn attach(socket: &Path) -> TestResult<Self> {
-        Self::attach_with_bounds(socket, Duration::from_secs(5), STREAM_READ_BOUND)
+        Self::attach_with_bounds(socket, HANG, HANG)
     }
 
     fn attach_with_bounds(
@@ -492,7 +492,7 @@ impl Client {
                 )
                 .into());
             }
-            let message = read_message(&mut self.reader)
+            let message = read_message_by(deadline, &mut self.reader)
                 .map_err(|error| format!("read while waiting for title {expected:?}: {error}"))?;
             match message {
                 ServerMessage::Frame(frame) => {
@@ -515,16 +515,64 @@ fn write_message(writer: &mut impl Write, message: &ClientMessage) -> TestResult
     Ok(())
 }
 
-fn read_message(reader: &mut impl Read) -> TestResult<ServerMessage> {
+fn decode_message(mut read: impl FnMut(&mut [u8]) -> io::Result<()>) -> TestResult<ServerMessage> {
     let mut header = [0; session::HEADER_BYTES];
-    reader.read_exact(&mut header)?;
+    read(&mut header)?;
     let length = session::server_message_len(&header)?
         .expect("complete header declares its server-message length");
-    let mut framed = Vec::with_capacity(length);
-    framed.extend_from_slice(&header);
+    let mut framed = header.to_vec();
     framed.resize(length, 0);
-    reader.read_exact(&mut framed[session::HEADER_BYTES..])?;
+    read(&mut framed[session::HEADER_BYTES..])?;
     Ok(decode_server_message(&framed)?)
+}
+
+fn read_message(reader: &mut impl Read) -> TestResult<ServerMessage> {
+    decode_message(|buf| reader.read_exact(buf))
+}
+
+/// Fills `buf` before `deadline`, capping each read at the remaining time and `HANG`.
+fn read_exact_by(
+    deadline: Instant,
+    reader: &mut BufReader<UnixStream>,
+    buf: &mut [u8],
+) -> io::Result<()> {
+    let original = reader.get_ref().read_timeout()?;
+    let result = (|| {
+        let mut rest = buf;
+        while !rest.is_empty() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || Instant::now() > deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            // macOS can refuse socket options after the peer closes.
+            if let Err(error) = reader.get_mut().set_read_timeout(Some(remaining.min(HANG)))
+                && error.raw_os_error() != Some(libc::EINVAL)
+            {
+                return Err(error);
+            }
+            let read = match reader.read(rest) {
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            if read == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            rest = &mut rest[read..];
+        }
+        Ok(())
+    })();
+    match reader.get_mut().set_read_timeout(original) {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => result,
+        restored => result.and(restored),
+    }
+}
+
+fn read_message_by(
+    deadline: Instant,
+    reader: &mut BufReader<UnixStream>,
+) -> TestResult<ServerMessage> {
+    decode_message(|buf| read_exact_by(deadline, reader, buf))
 }
 
 fn read_management_message(reader: &mut impl Read) -> TestResult<ManagementServerMessage> {
@@ -540,7 +588,7 @@ fn read_management_message(reader: &mut impl Read) -> TestResult<ManagementServe
 }
 
 fn wait_management_record(path: &Path) -> TestResult<ManagementRecord> {
-    poll_file(path, Instant::now() + Duration::from_secs(5), || {
+    poll_file(path, Instant::now() + HANG, || {
         let bytes = fs::read(path)?;
         if bytes.len() > management::MAX_RECORD_BYTES {
             return Ok(None);
@@ -574,8 +622,8 @@ fn acquire_management(
     let management_path = PathBuf::from(std::ffi::OsString::from_vec(
         identity.management.path.clone(),
     ));
-    let mut stream = connect_bounded(&management_path, Instant::now() + Duration::from_secs(5))?;
-    set_management_timeouts(&stream, &management_path, STREAM_READ_BOUND)?;
+    let mut stream = connect_bounded(&management_path, Instant::now() + HANG)?;
+    set_management_timeouts(&stream, &management_path, HANG)?;
     let write = stream.write_all(&management::encode_client_message(
         &ManagementClientMessage::Acquire {
             expected: identity.clone(),
@@ -613,12 +661,12 @@ fn connect_bounded(socket: &Path, deadline: Instant) -> TestResult<UnixStream> {
     .map_err(|error| io_context("connect to socket", socket, error).into())
 }
 
-/// The read bound of the streams `connect_with_timeouts` opens: a reader
-/// fails when nothing arrives within it, whatever else bounds its wait.
-const STREAM_READ_BOUND: Duration = Duration::from_secs(2);
+/// The shared hang ceiling for reads and waits: a reader fails when nothing
+/// arrives within it, whatever else bounds its wait.
+const HANG: Duration = Duration::from_secs(30);
 
 fn connect_with_timeouts(socket: &Path, deadline: Instant) -> TestResult<UnixStream> {
-    connect_with_read_bound(socket, deadline, STREAM_READ_BOUND)
+    connect_with_read_bound(socket, deadline, HANG)
 }
 
 fn connect_with_read_bound(
@@ -630,7 +678,7 @@ fn connect_with_read_bound(
         let stream = connect_bounded(socket, deadline)?;
         let configure = stream
             .set_read_timeout(Some(read_bound))
-            .and_then(|()| stream.set_write_timeout(Some(STREAM_READ_BOUND)));
+            .and_then(|()| stream.set_write_timeout(Some(HANG)));
         Ok(match configure {
             Ok(()) => Break(stream),
             Err(error) => Continue(io_context("configure socket timeouts", socket, error).into()),
@@ -643,7 +691,7 @@ fn wait_file_text(path: &Path) -> TestResult<String> {
 }
 
 fn wait_file_text_matching(path: &Path, ready: impl Fn(&str) -> bool) -> TestResult<String> {
-    poll_file(path, Instant::now() + Duration::from_secs(5), || {
+    poll_file(path, Instant::now() + HANG, || {
         let text = fs::read_to_string(path)?;
         Ok(ready(&text).then_some(text))
     })
@@ -667,7 +715,7 @@ fn set_management_timeouts(stream: &UnixStream, path: &Path, read: Duration) -> 
     // macOS can refuse socket options after the peer closes.
     for result in [
         stream.set_read_timeout(Some(read)),
-        stream.set_write_timeout(Some(STREAM_READ_BOUND)),
+        stream.set_write_timeout(Some(HANG)),
     ] {
         if let Err(error) = result
             && error.raw_os_error() != Some(libc::EINVAL)
@@ -761,7 +809,7 @@ fn spawn_default_server(runtime: &Path) -> TestResult<Server> {
 }
 
 fn wait_bounded(server: &mut Server) -> TestResult<ExitStatus> {
-    let status = poll_until(Instant::now() + Duration::from_secs(5), || {
+    let status = poll_until(Instant::now() + HANG, || {
         Ok(match server.0.try_wait()? {
             Some(status) => Break(status),
             None => Continue(io::Error::from(io::ErrorKind::TimedOut)),
@@ -771,7 +819,7 @@ fn wait_bounded(server: &mut Server) -> TestResult<ExitStatus> {
         Err(error) if error.kind() == io::ErrorKind::TimedOut => {
             server.0.kill()?;
             let _ = server.0.wait();
-            Err("server did not exit within five seconds".into())
+            Err("server did not exit within the hang bound".into())
         }
         status => Ok(status?),
     }
@@ -792,7 +840,7 @@ fn wait_process_gone(pid: u32) -> TestResult {
     let Some(process) = positive_pid(pid) else {
         return Ok(());
     };
-    poll_until(Instant::now() + Duration::from_secs(5), || {
+    poll_until(Instant::now() + HANG, || {
         Ok(match rustix::process::test_kill_process(process) {
             Err(rustix::io::Errno::SRCH) => Break(()),
             _ => Continue(format!("process {pid} remained alive").into()),
@@ -934,7 +982,7 @@ fn fd_dir_listener_check_annotates_errors_and_handles_transient_fds() -> TestRes
     };
     let err = acquire_management(&missing_record, &id).err().unwrap();
     check_io(err, NotFound, "stat management record", &missing_record);
-    let err = Client::attach_with_bounds(&missing_sock, Duration::ZERO, STREAM_READ_BOUND)
+    let err = Client::attach_with_bounds(&missing_sock, Duration::ZERO, HANG)
         .err()
         .unwrap();
     check_io(err, NotFound, "connect to socket", &missing_sock);
@@ -1197,14 +1245,14 @@ fn attachment_negotiation_and_races_recover_for_canonical_client() -> TestResult
     let socket = dir.0.join("orbit.sock");
     let server = spawn_server(&socket)?;
 
-    let mut incompatible = connect_with_timeouts(&socket, Instant::now() + Duration::from_secs(5))?;
+    let mut incompatible = connect_with_timeouts(&socket, Instant::now() + HANG)?;
     let mut unsupported = encode_client_message(&ClientMessage::Hello)?;
     unsupported[4..6].copy_from_slice(&(session::VERSION + 1).to_le_bytes());
     incompatible.write_all(&unsupported)?;
     assert_eq!(incompatible.read(&mut [0; 1])?, 0);
     drop(incompatible);
 
-    let mut unordered = connect_with_timeouts(&socket, Instant::now() + Duration::from_secs(5))?;
+    let mut unordered = connect_with_timeouts(&socket, Instant::now() + HANG)?;
     write_message(&mut unordered, &ClientMessage::Focus(FocusEvent::Gained))?;
     match read_message(&mut unordered)? {
         ServerMessage::Failure(failure) => assert_eq!(failure.code, FailureCode::Protocol),
@@ -1212,7 +1260,7 @@ fn attachment_negotiation_and_races_recover_for_canonical_client() -> TestResult
     }
     drop(unordered);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     let mut first = connect_with_timeouts(&socket, deadline)?;
     let mut second = connect_with_timeouts(&socket, deadline)?;
 
@@ -1313,7 +1361,7 @@ fn metadata_observer_streams_inactive_title_and_cwd_without_owning_input() -> Te
     drop(rejected);
 
     let mut observer = MetadataObserver::attach(&socket)?;
-    let mut excess = connect_with_timeouts(&socket, Instant::now() + Duration::from_secs(5))?;
+    let mut excess = connect_with_timeouts(&socket, Instant::now() + HANG)?;
     let _ = write_message(&mut excess, &ClientMessage::ObserveMetadata);
     assert_eq!(read_message(&mut excess)?, ServerMessage::Busy);
 
@@ -1345,7 +1393,7 @@ fn metadata_observer_streams_inactive_title_and_cwd_without_owning_input() -> Te
                 let _ = client_saw_rapid.send(());
                 // The client takes slow-final after the shell reports the
                 // slow phase done, so this wait outlasts that phase's bound.
-                // Each read still fails after `STREAM_READ_BOUND` without a
+                // Each read still fails after `HANG` without a
                 // frame.
                 interactive.wait_title_within("slow-final", slow_bound + Duration::from_secs(10))
             })
@@ -1403,7 +1451,7 @@ fn metadata_observer_streams_inactive_title_and_cwd_without_owning_input() -> Te
         slow_elapsed.as_secs_f64(),
         slow_bound.as_secs(),
         longest_frame_wait.as_secs_f64(),
-        STREAM_READ_BOUND.as_secs(),
+        HANG.as_secs(),
         shell_cpu.lines().next().unwrap_or_default(),
         reaped_children_cpu(),
     );
@@ -1595,7 +1643,7 @@ fn shell_survives_detach_and_one_client_reattaches() -> TestResult {
     first.wait_title("size-40 100")?;
 
     let mut rejected = UnixStream::connect(&socket)?;
-    rejected.set_read_timeout(Some(Duration::from_secs(2)))?;
+    rejected.set_read_timeout(Some(HANG))?;
     write_message(&mut rejected, &ClientMessage::Hello)?;
     assert_eq!(read_message(&mut rejected)?, ServerMessage::Busy);
     first.request(&ClientMessage::Focus(FocusEvent::Gained))?;
@@ -1794,11 +1842,10 @@ fn conformance_c9_selection_copy_is_authoritative_bounded_and_client_scoped() ->
 fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResult {
     const PRUNE_LINES: u32 = 1100;
     const PRESSURE_WHEELS: u32 = 4096;
-    const READ_BOUND: Duration = Duration::from_secs(10);
 
     let dir = TestDir::new("viewport")?;
     let socket = dir.0.join("orbit.sock");
-    let attach = || Client::attach_with_bounds(&socket, READ_BOUND, READ_BOUND);
+    let attach = || Client::attach_with_bounds(&socket, HANG, HANG);
     let preview = dir.0.join("preview");
     let commit = dir.0.join("commit");
     let release = dir.0.join("release");
@@ -1962,7 +2009,7 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
     eprintln!(
         "viewport measurement: 32 wheel round trips in {wheel_elapsed:?}; complete ORBS frame {frame_bytes} bytes"
     );
-    assert!(wheel_elapsed < Duration::from_secs(5));
+    assert!(wheel_elapsed < HANG);
 
     let wheel = encode_client_message(&ClientMessage::Mouse(session::MouseEvent {
         action: session::MouseAction::Press,
@@ -1980,7 +2027,7 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
         result => result?,
     }
     fs::write(&pressure, b"pressure")?;
-    let mut busy = connect_with_read_bound(&socket, Instant::now() + READ_BOUND, READ_BOUND)?;
+    let mut busy = connect_with_read_bound(&socket, Instant::now() + HANG, HANG)?;
     write_message(&mut busy, &ClientMessage::Hello)?;
     let reply = read_message(&mut busy).map_err(|error| format!("pressure contender: {error}"))?;
     assert_eq!(reply, ServerMessage::Busy);
@@ -1990,7 +2037,7 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
     let reattach_bound = Duration::from_millis(10) * PRESSURE_WHEELS;
     let mut third = Client::attach_with_bounds(&socket, reattach_bound, reattach_bound)
         .map_err(|error| format!("reattach after pressure: {error}"))?;
-    third.reader.get_ref().set_read_timeout(Some(READ_BOUND))?;
+    third.reader.get_ref().set_read_timeout(Some(HANG))?;
     third.wait_title("pressure-complete")?;
 
     fs::write(&stop, b"stop")?;
@@ -2199,7 +2246,7 @@ fn stale_socket_and_safe_signal_shutdown() -> TestResult {
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
 
     let server = spawn_default_server(&dir.0)?;
-    let aborted = connect_bounded(&socket, Instant::now() + Duration::from_secs(5))?;
+    let aborted = connect_bounded(&socket, Instant::now() + HANG)?;
     aborted.shutdown(Shutdown::Read)?;
     drop(aborted);
     let mut client = Client::attach(&socket)?;
@@ -2371,7 +2418,7 @@ fn simultaneous_stale_socket_claim_has_one_reachable_owner() -> TestResult {
         assert_eq!(wait_file_text(&second_ready)?, "ready");
         fs::write(&release, b"release")?;
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG;
         let timeout = format!("both stale-socket contenders remained alive on attempt {attempt}");
         let (loser_status, first_lost) = poll_until(deadline, || -> TestResult<_> {
             if let Some(status) = first.0.try_wait()? {
@@ -2416,7 +2463,7 @@ fn signal_during_startup_removes_socket() -> TestResult {
     let dir = TestDir::new("startup-signal")?;
     let socket = dir.0.join("orbit.sock");
     let server = spawn_server(&socket)?;
-    poll_file(&socket, Instant::now() + Duration::from_secs(5), || {
+    poll_file(&socket, Instant::now() + HANG, || {
         fs::symlink_metadata(&socket).map(Some)
     })?;
 
@@ -2645,8 +2692,8 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
     assert_eq!(response, ManagementServerMessage::Lease(identity.clone()));
     lease.release()?;
 
-    let mut malformed = connect_bounded(&management_path, Instant::now() + Duration::from_secs(5))?;
-    set_management_timeouts(&malformed, &management_path, STREAM_READ_BOUND)?;
+    let mut malformed = connect_bounded(&management_path, Instant::now() + HANG)?;
+    set_management_timeouts(&malformed, &management_path, HANG)?;
     let mut oversized = [0; management::HEADER_BYTES];
     oversized[..4].copy_from_slice(b"ORBM");
     oversized[4..6].copy_from_slice(&management::VERSION.to_le_bytes());

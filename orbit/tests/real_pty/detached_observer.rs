@@ -39,9 +39,9 @@ pub fn run() {
 
     let mut client = Peer::attach(&server.path, 4.0);
     client.frame_with("DETACHED ONE");
-    drop(client);
-    // Give Bend time to see the close, so the next title arrives detached.
-    sleep(0.3);
+    // Bend sees the close before the next title, which arrives detached.
+    client.shutdown_write();
+    client.expect_closed();
     gate.release();
     metadata_with(&mut observer, "DETACHED TWO");
 

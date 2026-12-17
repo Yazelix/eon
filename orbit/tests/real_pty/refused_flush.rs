@@ -10,6 +10,7 @@ pub fn run() {
 
     let directory = TempDir::new();
     let gate = Gate::new(&directory, "flush-gate");
+    let queued = directory.join("flush-gate.queued");
     let shell = script(&directory, "FLUSH_SHELL", "refused-flush-shell");
     let mut server = Server::start(&directory, &shell, &[("ORBIT_FLUSH_GATE", gate.path())]);
     // A refused client reads every message queued before its Failure, whole,
@@ -17,7 +18,7 @@ pub fn run() {
     let mut client = Peer::attach(&server.path, 20.0);
     client.frame_titled("FLUSH READY");
     gate.release();
-    sleep(0.5); // Frames pile up unread.
+    wait_state("the queued frames", || queued.exists());
     client.send_bytes(&pastes);
     let (data, _) = client.read_until_closed(false);
     let (messages, cut) = split(&data);
@@ -36,7 +37,12 @@ pub fn run() {
         "{}",
         brief(&messages[count - 1])
     );
-    for message in &messages[..count - 2] {
+    let head = &messages[..count - 2];
+    assert!(
+        head.iter().any(|m| matches!(m, ServerMessage::Frame(_))),
+        "no frames were queued before the Failure"
+    );
+    for message in head {
         assert!(
             matches!(message, ServerMessage::Frame(_) | ServerMessage::Accepted),
             "{}",

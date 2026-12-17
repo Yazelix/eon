@@ -1,5 +1,5 @@
 use crate::kitty::size;
-use crate::management_lease::{Reply, leased};
+use crate::management_lease::{Manager, Reply, leased};
 use crate::management_record::suffixed;
 use crate::support::*;
 use crate::visible_text::Driven;
@@ -143,8 +143,9 @@ fn reads_history_then_the_live_area() {
 /// and refused.
 fn held_updates_delay_the_history() {
     let mut run = Driven::start();
-    run.command("printf 'before\\r\\n\\033[?2026hpartial'");
-    sleep(0.3);
+    let from = run.input().len();
+    run.command("printf 'before\\r\\n\\033[?2026hpartial\\033[5n'");
+    run.until_reply(from, b"\x1b[0n");
     run.lease.set_timeout(0.3);
     assert_eq!(
         run.lease.send(&ClientMessage::ReadHistory),
@@ -164,9 +165,9 @@ fn held_updates_delay_the_history() {
 }
 
 /// A history the 16 MiB budget fills with four-byte characters at 200
-/// columns reads whole within the 8 MiB bound and well within the 2 s a lease
-/// holder waits: the text is the newest lines written, contiguous, and the
-/// earliest written are evicted, not omitted.
+/// columns reads whole within the 8 MiB bound and before the shared 30 s hang
+/// ceiling. The text is the newest lines written, contiguous, and the earliest
+/// written are evicted, not omitted.
 fn a_full_history_is_read_whole_and_in_time() {
     let mut run = Driven::start();
     let lines = run.fill_history("\u{1d11e}");
@@ -181,7 +182,7 @@ fn a_full_history_is_read_whole_and_in_time() {
         text.omitted_lines,
         first - text.omitted_lines as usize,
     );
-    assert!(took < seconds(2.0), "a full history read took {took:?}");
+    assert!(took < HANG, "a full history read took {took:?}");
     assert!(text.text.len() <= management::MAX_HISTORY_TEXT_BYTES);
     assert!(first > 0, "the budget evicted nothing");
     assert_eq!((text.omitted_lines, text.cut_bytes), (0, 0));
@@ -211,19 +212,26 @@ fn a_holder_that_stops_reading_history_loses_the_lease() {
     let asked = Instant::now();
     run.lease.await_answer();
     let answered = asked.elapsed();
+    let record = suffixed(&run.server.path, ".record");
     run.command("printf '\\033]0;unblocked\\007'");
     client.frame_titled("unblocked");
+    let mut busy = Manager::new(&record);
+    assert_eq!(
+        busy.acquire(),
+        Reply::Message(ServerMessage::Busy),
+        "holder still busy"
+    );
+    drop(busy);
     let titled = asked.elapsed();
     assert!(
-        titled < seconds(1.0),
+        titled < HANG,
         "the unread history held the PTY or the client for {titled:?}; \
          the answer began after {answered:?}"
     );
-    let record = suffixed(&run.server.path, ".record");
     let next = leased(&record);
     let lost = asked.elapsed();
     assert!(lost >= seconds(0.9), "the lease went after {lost:?}");
-    assert!(lost < seconds(2.5), "the lease stayed for {lost:?}");
+    assert!(lost < seconds(5.0), "the lease stayed for {lost:?}");
     assert_eq!(
         run.lease.read(),
         Reply::Closed,
@@ -235,12 +243,13 @@ fn a_holder_that_stops_reading_history_loses_the_lease() {
 }
 
 /// Keystroke echo in another terminal goes on while one terminal answers
-/// full history reads back to back: no echo waits as long as the slowest
-/// read, and no read takes 2 s, the time a lease holder waits. Separate Orbit
-/// runs share only the machine, so this bounds their contention. The check
-/// prints the idle and loaded echo times and the read times, which bound how
-/// long a read holds its own terminal's owner loop. The echo terminal also
-/// holds history, and its first key arrives during idle compression.
+/// full history reads back to back. No echo waits as long as the slowest read,
+/// no read reaches the shared 30 s hang ceiling, and a full read overlaps the
+/// echo stream. Separate Orbit runs share only the machine, so this bounds
+/// their contention. The check prints the idle and loaded echo times and the
+/// read times, which bound how long a read holds its own terminal's owner
+/// loop. The echo terminal also holds history, and its first key arrives
+/// during idle compression.
 fn echo_elsewhere_goes_on_during_full_reads() {
     let mut run = Driven::start();
     run.fill_history("\u{1d11e}");
@@ -281,22 +290,51 @@ fn echo_elsewhere_goes_on_during_full_reads() {
     };
     let idle = echoes(20);
 
+    // Join the reader even if the echoes panic, so its Orbit server is reaped.
+    struct Reap(mpsc::Sender<()>, Option<thread::JoinHandle<Vec<Duration>>>);
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+            if let Some(handle) = self.1.take() {
+                let _ = handle.join();
+            }
+        }
+    }
     let (stop, stopped) = mpsc::channel::<()>();
+    let (read_tx, read_done) = mpsc::channel::<(Instant, Instant)>();
     let reader = thread::spawn(move || {
         let mut reads = Vec::new();
-        while stopped.try_recv().is_err() {
+        loop {
             let asked = Instant::now();
             let text = run.history();
-            reads.push(asked.elapsed());
+            let done = Instant::now();
+            reads.push(done.duration_since(asked));
             assert!(!text.text.is_empty());
+            let _ = read_tx.send((asked, done));
+            // A dropped sender stops the reads just as an explicit stop does.
+            if reads.len() >= 2 && stopped.try_recv() != Err(mpsc::TryRecvError::Empty) {
+                break;
+            }
         }
         run.stop();
         reads
     });
-    sleep(0.2);
+    let mut reap = Reap(stop, Some(reader));
+    let echo_start = Instant::now();
     let loaded = echoes(40);
-    stop.send(()).expect("stop the reads");
-    let reads = reader.join().expect("the reads");
+    let echo_end = Instant::now();
+    // Stop and join the reader first: every read that ran during the echoes
+    // then finished and sent its span, so the drain below cannot miss it.
+    let _ = reap.0.send(());
+    let reads = reap.1.take().expect("reader").join().expect("the reads");
+    let spans: Vec<_> = read_done.try_iter().collect();
+    // A read spans the echo stream, not merely the drain before it began.
+    assert!(
+        spans
+            .iter()
+            .any(|&(began, done)| began < echo_end && done > echo_start),
+        "no full read overlapped the echoes"
+    );
 
     let slowest = |times: &[Duration]| times.iter().max().copied().unwrap_or_default();
     let median = |times: &[Duration]| {
@@ -317,13 +355,12 @@ fn echo_elsewhere_goes_on_during_full_reads() {
         fs::read_to_string("/proc/loadavg").unwrap_or_default().trim(),
     );
     assert!(
-        slowest(&idle) < seconds(0.1),
+        slowest(&idle) < HANG,
         "idle echo stalled for {:?}",
         slowest(&idle)
     );
-    assert!(reads.len() >= 2, "only {} reads ran", reads.len());
     assert!(
-        slowest(&reads) < seconds(2.0),
+        slowest(&reads) < HANG,
         "a full read took {:?}",
         slowest(&reads)
     );

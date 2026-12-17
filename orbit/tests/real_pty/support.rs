@@ -33,6 +33,8 @@ use std::{
 /// The longest a check may run, past the longest nix/orbit-checks.nix timeout.
 const WATCHDOG: Duration = Duration::from_secs(180);
 
+pub const HANG: Duration = Duration::from_secs(30);
+
 /// The processes the checks started and have not reaped.
 fn running() -> MutexGuard<'static, Vec<i32>> {
     static RUNNING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
@@ -74,6 +76,14 @@ pub fn seconds(value: f64) -> Duration {
 
 pub fn sleep(value: f64) {
     thread::sleep(seconds(value));
+}
+
+pub fn wait_state(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + HANG;
+    while !ready() {
+        assert!(Instant::now() < deadline, "{what} never arrived");
+        sleep(0.01);
+    }
 }
 
 impl TempDir {

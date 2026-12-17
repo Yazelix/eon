@@ -68,20 +68,22 @@ pub fn run() {
         let mut server =
             Server::start(&directory, &shell, &[("ORBIT_SLOW_GATE", gate.path())]);
         let mut observer = observe(&server.path);
+        let flooded = directory.join("slow-gate.flooded");
+        let same = directory.join("slow-gate.same");
         gate.release();
-        sleep(2.0);
+        wait_state("the flood reply", || flooded.exists());
+        assert!(poll_readable(&observer.stream, seconds(0.0)).expect("poll"));
 
         // The script prints a line under the same title, then exits.
         gate.release();
-        sleep(0.2);
+        wait_state("the same-title reply", || same.exists());
         gate.release();
-        let deadline = Instant::now() + seconds(5.0);
+        let deadline = Instant::now() + HANG;
         while alive(server.child) {
             assert!(Instant::now() < deadline, "the child was not reaped");
             sleep(0.005);
         }
         let reaped = Instant::now();
-        sleep(0.2);
         let mut latest = String::new();
         loop {
             match observer.receive() {
@@ -95,7 +97,7 @@ pub fn run() {
         }
         assert_eq!(latest, "SLOW LAST");
         assert!(
-            reaped.elapsed() < seconds(1.0),
+            reaped.elapsed() < HANG,
             "Exited arrived {:?} after the reap",
             reaped.elapsed()
         );

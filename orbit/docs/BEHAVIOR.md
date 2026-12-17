@@ -378,27 +378,30 @@ ten rows into history, sends it nothing, and finds its viewport still there
 and the PTY input empty. On a 400 by 250 terminal whose cells each hold an
 `e` and five combining accents, it gets the last 240 rows and 10 omitted. A
 read during a held update stays unanswered for 0.3 s, a Status and a Stop
-sent then each get `Refused(InvalidRequest)` at once, the read
-then sees the whole update once the child ends it, and the lease answers
-Status after; another sees the update the watchdog released, between 0.5 and
-3 s after asking. A read held when a termination signal stops the run, or
-when the child exits, gets no text, and lease input afterwards finds the
-connection closed. Fifty reads during a PTY flood each answer within a second
-with one line per row and no control character, at revisions that never go
-back, while the flood moves on. With the 1 MiB live area, whose answer
-outgrows a socket's buffer: a paste sent while the answer is partly unread
-gets `Refused(InvalidRequest)` after the whole answer and writes nothing; a
-holder that stops reading loses its connection between 0.9 and 2.5 s after
-asking, while a title the child sets once the answer begins to arrive
-reaches the attached client within a second of asking, and another
-connection takes the lease; and a termination signal while the answer is
-partly unread finishes it before `Stopped`. Sensitivity checks each made the
-check fail: reporting a read during a held update (Bend refused it with
-Busy), not reading the connection while a read waits, not reading it while an
-answer is written (the paste ran), no bound on writing an answer (the lease
-stayed), writing `Stopped` without the rest of the answer (the answer did not
-decode), and holding the owner loop until an unread answer's bound passed
-(the title came after 1.04 s).
+sent then each get `Refused(InvalidRequest)` at once, the read then sees the
+whole update once the child ends it, and the lease answers Status after.
+Another sees the update the watchdog released, its wait no sooner than 0.5 s
+and before the shared 30 s hang ceiling. A read held when a termination signal
+stops the run, or when the child exits, gets no text, and lease input
+afterwards finds the connection closed. Fifty reads during a PTY flood each
+answer before the shared 30 s hang ceiling, with one line per row and no
+control character, at revisions that never go back, while the flood moves on.
+With the 1 MiB live area, whose answer outgrows a socket's buffer, a paste sent
+while the answer is partly unread gets `Refused(InvalidRequest)` after the
+whole answer and writes nothing. A holder that stops reading keeps the lease
+until it is evicted, confirmed by a management-socket `Busy` check taken after
+the title arrives, then loses it no sooner than 0.9 s and in under 5 s after
+asking. A title the child sets once the answer begins to arrive reaches the
+attached client before the same 30 s hang ceiling, where the old 1 s title
+bound no longer applies, and another connection takes the lease. A termination
+signal while the answer is partly unread finishes it before `Stopped`.
+Sensitivity checks each made the check fail: reporting a read during a held
+update (Bend refused it with Busy), not reading the connection while a read
+waits, not reading it while an answer is written (the paste ran), no bound on
+writing an answer (the lease stayed), writing `Stopped` without the rest of the
+answer (the answer did not decode), and holding the owner loop until an unread
+answer's bound passed (the management-socket `Busy` check no longer confirmed
+the holder).
 
 ### History text
 
@@ -427,23 +430,28 @@ three-byte character straddling the cut.
 
 The real-PTY history-text check reads sixty lines, a 100-cell line wrapped on
 an 80-column screen as one line, wide and combining text, the title and the
-directory, at the revision of an attached client's latest frame; it reads the
+directory, at the revision of an attached client's latest frame. It reads the
 same text while that client is scrolled ten rows into history, sends it
-nothing, finds its viewport still there and the PTY input empty; it reads the
+nothing, finds its viewport still there and the PTY input empty. It reads the
 alternate screen's line alone and the primary history whole after it. A
 history read during a held update stays unanswered for 0.3 s, a `ReadVisible`
 sent then gets `Refused(InvalidRequest)`, and the read then sees the whole
 update. On a 200 by 50 terminal filled with 16,000 lines of four-byte
 characters, the history budget keeps 9,476 lines, 7,448,135 bytes of text with
-none omitted, read in 87 to 156 ms (idle, and beside 12 CPU burners at load
-7.95 to 10.17). Filled with two-byte characters, the 3,752,495-byte answer left
-unread lets a title the child sets once the answer begins to arrive reach the
-attached client within a second of asking, and the holder loses its
-connection between 0.9 and 2.5 s after asking. During back-to-back full reads
-of up to 181 ms, keystroke echo in another Orbit took at most 12.9 ms, against
-at most 5.3 ms idle; the check fails when an echo takes as long as the slowest
-read, or a read takes 2 s. The lease-input check refuses a `ReadHistory`
-pipelined before another request.
+none omitted, observed in 87 to 156 ms (idle, and beside 12 CPU burners at load
+7.95 to 10.17), with each full read bounded by the shared 30 s hang ceiling.
+Filled with two-byte characters, the 3,752,495-byte answer left unread lets a
+title the child sets once the answer begins to arrive reach the attached
+client before the same 30 s hang ceiling, where the old 1 s title bound no
+longer applies. A management-socket `Busy` check taken after the title arrives
+first confirms the unread answer still holds the lease, and the holder then
+loses that lease no sooner than 0.9 s and in under 5 s after asking. During
+back-to-back full reads of up to 181 ms, keystroke echo in another Orbit took
+at most 12.9 ms, against at most 5.3 ms idle. The check proves a full read
+overlaps the echo stream, and fails when no read spans it, when an echo takes
+as long as the slowest read, or when a read reaches the shared 30 s hang
+ceiling. The lease-input check refuses a `ReadHistory` pipelined before
+another request.
 
 ### Lease input
 

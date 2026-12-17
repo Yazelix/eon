@@ -27,6 +27,14 @@ fn quiet_pasted(run: &mut Driven, text: &str) -> Reply {
     quiet_input(run, LeaseInput::Paste(text.into()), 1500)
 }
 
+fn wait_window(run: &mut Driven, text: &str, typing: &Reply) {
+    wait_state("the typing window expired", || {
+        let reply = quiet_pasted(run, text);
+        assert!(reply == written(false) || reply == *typing, "{reply:?}");
+        reply == written(false)
+    });
+}
+
 fn written(bracketed: bool) -> Reply {
     Reply::Message(ServerMessage::Input { bracketed })
 }
@@ -316,7 +324,7 @@ fn a_lease_paste_is_never_interleaved() {
         }
         client
     });
-    sleep(0.05);
+    wait_state("the typist started", || !run.input().is_empty());
     assert_eq!(pasted(&mut run, &text), written(false));
     let client = typist.join().expect("typist");
     let typed = run.settled_input(0, text.len() + 300);
@@ -483,8 +491,7 @@ fn input_waits_out_a_clients_typing() {
     assert_eq!(pasted(&mut run, "0"), written(false), "a zero window refused");
     assert_eq!(run.settled_input(3, 1), b"0");
 
-    sleep(1.7);
-    assert_eq!(quiet_pasted(&mut run, "z"), written(false), "after the window");
+    wait_window(&mut run, "z", &typing);
     client.send(&paste(b"p"));
     assert_eq!(run.settled_input(4, 2), b"zp");
     assert_eq!(quiet_pasted(&mut run, "q"), typing, "paste after a client paste");
@@ -495,7 +502,9 @@ fn input_waits_out_a_clients_typing() {
     // With key releases and focus changes reported, both write to the PTY.
     run.command("printf '\\033[>10u\\033[?1004h\\033]0;reports\\007'");
     until_titled(&mut client, "reports");
-    sleep(1.7);
+    let probe_at = run.input().len();
+    wait_window(&mut run, "t", &typing);
+    assert_eq!(run.settled_input(probe_at, 1), b"t");
     let from = run.input().len();
     client.send(&key('a', KeyAction::Release));
     client.send(&session::ClientMessage::Focus(session::FocusEvent::Gained));
