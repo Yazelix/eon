@@ -621,23 +621,24 @@ clears both; on a dark card they keep the dark roles against the terminal's
 nominal colour.
 
 Sidebar and attention inbox rows identify Claude Code with Anthropic's standalone
-Clawd symbol, Codex with a colour vector of Codex's symbol, OpenCode
+Clawd symbol, Codex with OpenAI's official full-colour Codex app icon
+(`codex-app-ga-logo.dfddfb85d7.png`, unaltered), OpenCode
 (`app: "opencode"`) with its official transparent mark, and exact Antigravity
 (`app: "antigravity"`) with Google Antigravity's official full-colour icon
 (`Icon`), unaltered and without an app tile. When a mark falls below 3:1
 against its row (Codex on a light card, for example), a thin silhouette halo
 in black or white sits behind it, preferring the side that contrasts with the
-mark when it meets 3:1 against the row; a dark card judges this against its
+mark when it meets 3:1 against the row. A dark card judges this against its
 nominal colour, as card text does.
-The complete canvases scale proportionally inside the row icon slot; Claude Code,
+The complete canvases scale proportionally inside the row icon slot. Claude Code,
 Codex, and Antigravity retain their supplied colours and transparency and are
 never tinted. OpenCode alone selects the vendor's light or dark variant whose
 outer stroke contrasts best with the row background, including its hover or
 keyboard-focus fill. App marks are not dimmed when the record is stale.
-Codex's terminal prompt is transparent. The state glyph carries stale dimming.
+The state glyph carries stale dimming.
 Eon Bar quota chips retain their provider marks: the Claude Spark, OpenAI
-Blossom, and Google's Gemini spark. Other app identifiers retain their existing
-label behavior.
+Blossom, and Google's Gemini spark (`EON-D3`). Other app identifiers retain
+their existing label behavior.
 
 Wheel and touchpad movement over the card scroll overflowing rows, using the
 attention inbox's three cell heights per wheel step and direct pixel movement.
@@ -715,12 +716,18 @@ Each box centres independently across the complete row, including a needs-input
 message's third line, with its top floored to a whole physical pixel, including
 after scrolling. Row heights and text line positions stay fixed. Half a cell
 separates symbols and text. All four marks have exact 22/33/44px rasters, with no
-draw-time scaling; other sizes use the 256px source at glyph-cache time and
-can be softer. Clawd is proportionally pitch-scaled with whole-pixel column
-starts and art top, plus an approved sub-pixel right-edge trim; the supplied
-SVG's vertical pitch and overlapping cell edges retain fractional coverage.
-Codex's, OpenCode's, and Antigravity's complete vectors are rasterized directly
-at each box size. Every sidebar and attention inbox row reserves this square
+draw-time scaling. For SVG-sourced marks (Clawd, OpenCode, and Antigravity),
+other sizes sample the 256px fallback at glyph-cache time and can be softer.
+Clawd is proportionally pitch-scaled with whole-pixel column starts and art
+top, plus an approved sub-pixel right-edge trim, while the supplied SVG's
+vertical pitch and overlapping cell edges retain fractional coverage.
+OpenCode's and Antigravity's complete vectors are rasterized directly at each
+box size. Codex's official mark ships only as a 104×104 transparent PNG:
+its 22/33/44px rasters are derived once at asset-prep time via ImageMagick
+Lanczos (never box filter) with metadata stripped for deterministic outputs,
+non-default sizes 11 and 45–103px sample the 104px fallback through
+`rasterize_bar_icon`, and sizes above 104px upscale from the 104px RGBA fallback.
+Every sidebar and attention inbox row reserves this square
 icon slot after the state glyph so row text aligns across built-in marks,
 monograms, generic glyphs, and unavailable rows (popup rows keep both this left
 slot and the right-edge popup marker without overlap). Built-in marks match

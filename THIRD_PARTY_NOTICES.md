@@ -130,47 +130,64 @@ with the art unaltered and no implied endorsement or affiliation:
 > from people trying to use the logo for bad practices"
 
 
-## Codex colour symbol
+## Codex app icon
 
-`venus/assets/codex-symbol.svg` is the unaltered “Codex Logo - Colored” SVG from
-[Zonalogo](https://zonalogo.com), downloaded and chosen by Lucca on 2026-11-13.
-It is a third-party vector of OpenAI's Codex symbol, with unverified source;
-the site labels its content AI-generated. It is not an official OpenAI asset.
-Original SHA-256:
-`983fc436a025a9920ec2661d790e956f766f273a2240801e64c3d3d26feb7ad2`.
+`venus/assets/codex-app-icon.png` is the unaltered 104×104 transparent sRGBA PNG
+`extension/webview/assets/codex-app-ga-logo.dfddfb85d7.png` from OpenAI's official
+Visual Studio Marketplace extension
+[`openai.chatgpt`](https://marketplace.visualstudio.com/items?itemName=openai.chatgpt)
+("Codex – OpenAI's coding agent"), version `26.51212.42035` (published
+`2026-12-16T08:38:37.367Z`, retrieved `2026-12-16`).
 
-The complete 250×250 SVG canvas retains its lilac-to-blue gradient and transparent
-terminal-prompt cutout, without cropping, recolouring or redrawing. The 22px, 33px and
-44px PNGs are rasterized directly at the corresponding default 1x/1.25x, 1.5x and 2x row sizes;
-the RGBA files store those pixels with premultiplied alpha. The 256px RGBA
-raster serves other font sizes and scales through the existing sampler.
+- VSIX package URL:
+  `https://openai.gallerycdn.vsassets.io/extensions/openai/chatgpt/26.51212.42035/1797408150331/Microsoft.VisualStudio.Services.VSIXPackage`
+- VSIX SHA-256:
+  `a30259269ae90e096dfb435e45aa221961549e3e68109aaf6d32df6573e97d84`
+- Original PNG SHA-256 (`9,974` bytes):
+  `8e82b26c98a10e45798ce48124515720657f7735fb8d0853b3f087eaa8a6b74e`
 
-Preparation uses `rsvg-convert` 2.62.3 (cairo 1.18.4), with this command for
-SIDE 22, 33, 44 and 256, followed by ImageMagick 7.1.2-34 Q16-HDRI:
+The complete 104×104 canvas stays unaltered without cropping, recolouring, or
+redrawing. The 22px, 33px, and 44px PNGs are downscaled directly from
+`codex-app-icon.png` at the corresponding default 1x/1.25x, 1.5x, and 2x row
+sizes using ImageMagick Lanczos with PNG timestamp and metadata chunks stripped
+for deterministic output. The RGBA files store those pixels with premultiplied
+alpha. The 104px premultiplied RGBA raster serves other font sizes and scales
+through the shared sampler.
+
+Preparation uses ImageMagick 7.1.2-36 Q16-HDRI:
 
 ```sh
-rsvg-convert --width=SIDE --height=SIDE --output=codex-symbol-SIDE.png codex-symbol.svg
-magick codex-symbol-SIDE.png -channel RGB -fx 'u*u.a' +channel -depth 8 rgba:codex-symbol-SIDE.rgba
+for SIDE in 22 33 44
+do
+  magick venus/assets/codex-app-icon.png -filter Lanczos -resize "${SIDE}x${SIDE}!" -strip -define png:exclude-chunk=date,time "venus/assets/codex-app-icon-${SIDE}.png"
+  magick "venus/assets/codex-app-icon-${SIDE}.png" -channel RGB -fx 'u*u.a' +channel -depth 8 "rgba:venus/assets/codex-app-icon-${SIDE}.rgba"
+done
+magick venus/assets/codex-app-icon.png -channel RGB -fx 'u*u.a' +channel -depth 8 rgba:venus/assets/codex-app-icon-104.rgba
 ```
 
 SHA-256 values (paths relative to `venus/assets/`):
 
 | File | SHA-256 |
 | --- | --- |
-| `codex-symbol-22.png` | `2184ee35861e8592e6fb2fb552f9b0ea5f851629d5dbaee02eec19f59d950ec5` |
-| `codex-symbol-22.rgba` | `d16e931ac2f7194bc1dedb3a0b8a8dd46f87a725b20bc2f5d1582188386afa48` |
-| `codex-symbol-33.png` | `6351a75207b254491927dc3ec5d6d5fb9c9a7ba10b3d883edaecca12a8c1c5cf` |
-| `codex-symbol-33.rgba` | `a7d821a4272dd9500a05a098b883e5d62d93d952e589c457acde0d397ed36a1c` |
-| `codex-symbol-44.png` | `9089fbeb8f91931754cd3fbe6d64dd5860ff4adf86e75dd45a9e6b9519008b5d` |
-| `codex-symbol-44.rgba` | `7be74d8cf5b1c39500867ce3e352f52d8707641e941dabd0dabeb3724606f9ea` |
-| `codex-symbol-256.rgba` | `307c8d69585224de9e7d9a168916300d0ca648fece87ce74a416c419716e19e6` |
+| `codex-app-icon.png` | `8e82b26c98a10e45798ce48124515720657f7735fb8d0853b3f087eaa8a6b74e` |
+| `codex-app-icon-22.png` | `b838c30949b77b22b534a5f1c04e183f6f9a7965d0cd7e87d2b19b0591cc18b7` |
+| `codex-app-icon-22.rgba` | `c8c025981e16fdb7b8ac5d9708daadbb110fed4c17b06028946b75c84c23b452` |
+| `codex-app-icon-33.png` | `df7ec0619d8fb4b52a5de86ab311cd7ae91b7518205ca0b96301df298d06738a` |
+| `codex-app-icon-33.rgba` | `0f2534b00cd09bf2d96872345a784cc9b5662ac7355494ad1f923f9cd95497db` |
+| `codex-app-icon-44.png` | `208bab1b83dde2ae107cc4582da859c332c2247388346dfc6efa5c8668b831ba` |
+| `codex-app-icon-44.rgba` | `c2fdb1f3d89b88dba07b921418f72046350355b5856fcf872af48d9da2ce13e2` |
+| `codex-app-icon-104.rgba` | `14fa7db4621859ffcc79c120edb01aa782b739783d8babff6545aa86ba107a0d` |
 
-OpenAI retains its name and marks. No permissive artwork licence is claimed;
-Eon's Apache-2.0 licence grants no rights to the artwork or trademarks.
+OpenAI retains its name and marks. No permissive artwork licence is claimed, and
+Eon's Apache-2.0 licence grants no rights to the artwork or trademarks. The VSIX
+`extension/LICENSE.md` refers to
+[OpenAI's Terms of Use](https://openai.com/policies/row-terms-of-use), and
 [OpenAI's brand guidelines](https://openai.com/brand/) govern its marks.
 
-By Lucca's decision of 2026-11-13, Eon uses this mark for identification only,
-with the art unaltered and no implied endorsement or affiliation:
+Chosen by Lucca (`"b"`) on 2026-12-17 and approved under VEN-C30
+(`eon-desk 2026-12-17 [contract-desk]`, `eon-0acni`, `EON-D3`). By Lucca's
+decision of 2026-11-13, Eon uses this mark for identification only, with the art
+unaltered and no implied endorsement or affiliation:
 
 > "this is nothing for us to worry about, in practice, they add this to protect
 > from people trying to use the logo for bad practices"

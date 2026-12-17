@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- VEN-C30: exact `app=codex` rows in the Agents sidebar and attention inbox use
+  OpenAI's unaltered official full-colour Codex app icon
+  (`codex-app-ga-logo.dfddfb85d7.png`), untinted and not dimmed when stale,
+  keeping OpenAI Blossom on the Eon Bar quota chip only (`eon-0acni`, approved
+  by eon-desk under Lucca's delegation on 2026-12-17 following Lucca's `"b"`
+  pick of 2026-12-17, `EON-D3`).
+
 - VEN-C19: interface text (bars, tabs, headings, hints and dialogs) resolves
   independently of terminal typography via internal startup environment inputs
   (`EON_VENUS_UI_FONT_DEFAULT`, `EON_VENUS_UI_FONT_FAMILY`,

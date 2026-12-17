@@ -9,6 +9,35 @@ Each entry has a unique `EON-D<number>` index, the next unused number. Never
 renumber or reuse an index; a later entry that replaces a decision names the
 index it supersedes.
 
+## EON-D3 — Codex rows never use the OpenAI mark
+
+**Date:** 2026-12-16
+
+**Decision:** Sidebar and attention inbox rows for Codex (`app=codex`) use
+OpenAI's official full-colour Codex app icon (`codex-app-ga-logo.dfddfb85d7.png`),
+never the OpenAI Blossom. The OpenAI Blossom stays on the Eon Bar quota chip
+only.
+
+**Why:** Lucca ruled `"we cant have it be the same as the quota icon"` and
+`"codex and openai are NOT THE SAME THING"`. The Eon Bar quota chip shows the
+account provider (OpenAI), while sidebar and attention inbox rows identify the
+running app (Codex). Using the same mark on both would make a Codex row read as
+'OpenAI', because Codex is one app on that account and ChatGPT draws on the same
+quota.
+
+**Rejected:**
+
+- Putting the OpenAI Blossom on Codex sidebar and inbox rows (the 2026-12-16
+  `eon-0acni` draft plan, withdrawn after Lucca's ruling).
+- Option A (`codex_new.6122a14d57.svg`), the one-colour Codex outline from the
+  same VSIX (Lucca picked the full-colour app icon, `"b"`).
+- Keeping the unofficial Zonalogo Codex vector (`venus/assets/codex-symbol.svg`),
+  a third-party file of unverified source from a site that labels its content
+  AI-generated.
+
+Bead: `eon-0acni`. Contract: VEN-C30 amended (approved 2026-12-17 by eon-desk
+under Lucca's delegation).
+
 ## EON-D2 — Popup geometry is not configurable
 
 **Date:** 2026-10-26

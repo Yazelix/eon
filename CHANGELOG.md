@@ -13,6 +13,10 @@ names the old key and its replacement.
 - The Shortcuts viewer and selection help now say that holding Shift while
   clicking or dragging selects text even while a program captures the mouse
   (`eon-f9jc`).
+- Codex rows in the Agents sidebar and attention inbox use OpenAI's official
+  full-colour Codex app icon in place of the unofficial third-party vector,
+  keeping the OpenAI Blossom on the Eon Bar quota chip only (`eon-0acni`,
+  VEN-C30, `EON-D3`).
 - A startup tab split into columns opens with narrower columns when
   `terminal.columns` would make the window wider than the 8192-pixel surface
   limit and the requested grid fits in one pane, where Venus used to refuse to

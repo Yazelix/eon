@@ -386,13 +386,13 @@ const CLAUDE_CODE_RGBA_44: &[u8; 44 * 44 * 4] =
 const CLAUDE_CODE_RGBA_256: &[u8; 256 * 256 * 4] =
     include_bytes!("../../assets/claude-code-clawd-256.rgba");
 const CODEX_SYMBOL_RGBA_22: &[u8; 22 * 22 * 4] =
-    include_bytes!("../../assets/codex-symbol-22.rgba");
+    include_bytes!("../../assets/codex-app-icon-22.rgba");
 const CODEX_SYMBOL_RGBA_33: &[u8; 33 * 33 * 4] =
-    include_bytes!("../../assets/codex-symbol-33.rgba");
+    include_bytes!("../../assets/codex-app-icon-33.rgba");
 const CODEX_SYMBOL_RGBA_44: &[u8; 44 * 44 * 4] =
-    include_bytes!("../../assets/codex-symbol-44.rgba");
-const CODEX_SYMBOL_RGBA_256: &[u8; 256 * 256 * 4] =
-    include_bytes!("../../assets/codex-symbol-256.rgba");
+    include_bytes!("../../assets/codex-app-icon-44.rgba");
+const CODEX_SYMBOL_RGBA_104: &[u8; 104 * 104 * 4] =
+    include_bytes!("../../assets/codex-app-icon-104.rgba");
 
 const OPENCODE_DARK_RGBA_22: &[u8; 22 * 22 * 4] =
     include_bytes!("../../assets/opencode-mark-dark-22.rgba");
@@ -760,7 +760,7 @@ fn chip_label_top(
     top + (centred.min(rows.bottom - ink_bottom) as f32 - baseline)
 }
 
-/// Direct row-size rasters preserve artwork edges; other sizes use the complete 256px source.
+/// Direct row-size rasters preserve artwork edges, and other sizes use the mark's full fallback source.
 fn product_mark_raster(id: u16, width: u16, height: u16) -> Option<&'static [u8]> {
     let sources: [&[u8]; 4] = match id {
         CLAUDE_CODE_ID => [
@@ -773,7 +773,7 @@ fn product_mark_raster(id: u16, width: u16, height: u16) -> Option<&'static [u8]
             CODEX_SYMBOL_RGBA_22,
             CODEX_SYMBOL_RGBA_33,
             CODEX_SYMBOL_RGBA_44,
-            CODEX_SYMBOL_RGBA_256,
+            CODEX_SYMBOL_RGBA_104,
         ],
         OPENCODE_DARK_ID => [
             OPENCODE_DARK_RGBA_22,
@@ -7892,7 +7892,7 @@ mod tests {
             OPENCODE_LIGHT_ID,
             ANTIGRAVITY_MARK_ID,
         ] {
-            for side in [22, 33, 44, 256] {
+            for side in [22, 33, 44, if id == CODEX_SYMBOL_ID { 104 } else { 256 }] {
                 let source = product_mark_raster(id, side, side).unwrap();
                 assert_eq!(source.len(), usize::from(side).pow(2) * 4);
                 for (index, pixel) in source.as_chunks::<4>().0.iter().enumerate() {
@@ -7915,7 +7915,7 @@ mod tests {
             ANTIGRAVITY_MARK_ID,
         ]
         .into_iter()
-        .flat_map(|id| [11, 22, 33, 44, 253, 256].map(|size| (id, size)))
+        .flat_map(|id| [11, 22, 33, 44, 104, 253, 256].map(|size| (id, size)))
         {
             let image = rasterize_bar_icon(
                 RasterizeCustomGlyphRequest {
@@ -7982,6 +7982,7 @@ mod tests {
                 (CODEX_SYMBOL_ID, 22) => Some(CODEX_SYMBOL_RGBA_22.as_slice()),
                 (CODEX_SYMBOL_ID, 33) => Some(CODEX_SYMBOL_RGBA_33.as_slice()),
                 (CODEX_SYMBOL_ID, 44) => Some(CODEX_SYMBOL_RGBA_44.as_slice()),
+                (CODEX_SYMBOL_ID, 104) => Some(CODEX_SYMBOL_RGBA_104.as_slice()),
                 (OPENCODE_DARK_ID, 22) => Some(OPENCODE_DARK_RGBA_22.as_slice()),
                 (OPENCODE_DARK_ID, 33) => Some(OPENCODE_DARK_RGBA_33.as_slice()),
                 (OPENCODE_DARK_ID, 44) => Some(OPENCODE_DARK_RGBA_44.as_slice()),
@@ -7995,7 +7996,7 @@ mod tests {
             };
             if let Some(source) = source {
                 let side = usize::from(size);
-                // Exact-size sources retain the SVG rasterizer's coverage, not a downsample.
+                // Exact-size sources retain their prepared coverage directly without runtime resampling.
                 assert!(
                     image
                         .data
@@ -8006,12 +8007,30 @@ mod tests {
                         .all(|(drawn, original)| drawn[3] == original[3])
                 );
                 if id == CODEX_SYMBOL_ID {
-                    let alpha = |x, y| image.data[(y * side + x) * 4 + 3];
+                    let has_bright =
+                        |xs: std::ops::RangeInclusive<usize>,
+                         mut ys: std::ops::RangeInclusive<usize>| {
+                            ys.any(|y| {
+                                xs.clone().any(|x| {
+                                    let p = &image.data[(y * side + x) * 4..][..4];
+                                    p[3] > 200 && p[0] > 190 && p[1] > 200 && p[2] > 230
+                                })
+                            })
+                        };
                     assert!(
-                        alpha(side * 2 / 3, side * 13 / 20) < 64,
-                        "prompt stays a cutout, with edge coverage at 22px"
+                        has_bright(
+                            (side * 25 / 100)..=(side * 50 / 100 - 1),
+                            (side * 35 / 100)..=(side * 68 / 100)
+                        ),
+                        "Codex keeps its bright '>' prompt stroke at {size}px"
                     );
-                    assert_eq!(alpha(side / 2, side / 2), 255, "cloud surrounds the prompt");
+                    assert!(
+                        has_bright(
+                            (side * 50 / 100)..=(side * 75 / 100),
+                            (side * 55 / 100)..=(side * 68 / 100)
+                        ),
+                        "Codex keeps its bright '_' prompt stroke at {size}px"
+                    );
                 } else if id == CLAUDE_CODE_ID {
                     let cell = side / 11;
                     let alpha = |x, y| image.data[(y * side + x) * 4 + 3];

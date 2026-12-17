@@ -2725,6 +2725,12 @@ re-proved when that platform or feature is next touched.
   delegation): a sidebar pane row's second line ends with the pane's tag, which
   alone shortens when the line does not fit, and its accessible name adds the
   whole tag; installed proof pending.
+  Amended by `eon-0acni` (approved `eon-desk 2026-12-17 [contract-desk]`
+  following Lucca's `"b"` pick of 2026-12-17, `EON-D3`): exact `app=codex`
+  draws OpenAI's unaltered official full-colour Codex app icon
+  (`codex-app-ga-logo.dfddfb85d7.png`), untinted and not dimmed when stale,
+  keeping OpenAI Blossom on the Eon Bar quota chip only. Installed proof
+  pending.
 - **Consumer:** One person using a Venus window attached to a full Eon
   workspace. The sidebar itself needs `sidebar` other than `Off`. When
   admitted under VEN-C8 and VEN-C20, Alt+G and Alt+Shift+G work under `Off` too.
@@ -2785,18 +2791,21 @@ re-proved when that platform or feature is next touched.
         ([Agents sidebar](PRESENTATION.md#agents-sidebar)) that every row
         reserves so row text lines up (popup rows retain both this left slot
         and the right-edge popup marker without text overlap):
-        - built-in marks (exact, case-sensitive `app` matching; no aliases or
-          process-name guessing): Venus maps `app=claude-code` to Claude Code's
-          official standalone Clawd symbol, `app=codex` to a colour vector of
-          Codex's symbol, `app=opencode` to OpenCode's official transparent mark
-          (selecting the vendor's dark or light variant whose outer stroke
-          contrasts more with the row's resolved background, including hover and
-          keyboard-focus fills), and `app=antigravity` to Google Antigravity's
-          official full-colour icon (`Icon`), unaltered. Claude Code, Codex, and
-          Antigravity keep their supplied colours and transparency and are never
-          tinted; OpenCode alone selects its vendor dark or light variant by
-          contrast. Built-in marks are not dimmed when stale and scale
-          proportionally inside the icon slot;
+        - built-in marks (exact, case-sensitive `app` matching, with no aliases
+          or process-name guessing): Venus maps `app=claude-code` to Claude
+          Code's official standalone Clawd symbol, `app=codex` to OpenAI's
+          unaltered official full-colour Codex app icon
+          (`codex-app-ga-logo.dfddfb85d7.png`), `app=opencode` to OpenCode's
+          official transparent mark (selecting the vendor's dark or light
+          variant whose outer stroke contrasts more with the row's resolved
+          background, including hover and keyboard-focus fills), and
+          `app=antigravity` to Google Antigravity's official full-colour icon
+          (`Icon`), unaltered. Claude Code, Codex, and Antigravity keep their
+          supplied colours and transparency and are never tinted, while OpenCode
+          alone selects its vendor dark or light variant by contrast. OpenAI
+          Blossom stays on the Eon Bar quota chip only (`EON-D3`). Built-in
+          marks are not dimmed when stale and scale proportionally inside the
+          icon slot;
         - unknown apps and missing `app`: any other nonempty `app` shows a
           monogram—its first ASCII letter or digit, uppercased, drawn in the UI
           font centred on a neutral rounded tile filling the icon slot. An `app`

@@ -130,7 +130,7 @@ let
     "system-linker-runtime" "rust-standard-library" "venus-shaders" "openai-logomark" "claude-logomark" "accesskit-chromium"
     "rune-chromium-cursors"
     "claude-code-mark"
-    "codex-symbol"
+    "codex-app-icon"
     "opencode-mark"
     "antigravity-mark"
     "gemini-mark"
@@ -535,43 +535,43 @@ import ./default.nix {
       ];
     }
     {
-      id = "codex-symbol";
-      version = "2026-11-13";
-      source = "https://zonalogo.com, Codex Logo - Colored; third-party vector, source unverified, chosen by Lucca 2026-11-13";
-      licenses = [ "LicenseRef-Codex-Identification-Use" ];
+      id = "codex-app-icon";
+      version = "26.51212.42035";
+      source = "https://marketplace.visualstudio.com/items?itemName=openai.chatgpt, extension/webview/assets/codex-app-ga-logo.dfddfb85d7.png, retrieved 2026-12-16";
+      licenses = [ "LicenseRef-OpenAI-Brand-Terms" ];
       notice_files = [ "${../../venus/THIRD_PARTY_NOTICES.md}" ];
       notice_hashes = noticeHashes [
         {
-          file = ../../venus/assets/codex-symbol.svg;
-          hash = "983fc436a025a9920ec2661d790e956f766f273a2240801e64c3d3d26feb7ad2";
+          file = ../../venus/assets/codex-app-icon.png;
+          hash = "8e82b26c98a10e45798ce48124515720657f7735fb8d0853b3f087eaa8a6b74e";
         }
         {
-          file = ../../venus/assets/codex-symbol-22.png;
-          hash = "2184ee35861e8592e6fb2fb552f9b0ea5f851629d5dbaee02eec19f59d950ec5";
+          file = ../../venus/assets/codex-app-icon-22.png;
+          hash = "b838c30949b77b22b534a5f1c04e183f6f9a7965d0cd7e87d2b19b0591cc18b7";
         }
         {
-          file = ../../venus/assets/codex-symbol-22.rgba;
-          hash = "d16e931ac2f7194bc1dedb3a0b8a8dd46f87a725b20bc2f5d1582188386afa48";
+          file = ../../venus/assets/codex-app-icon-22.rgba;
+          hash = "c8c025981e16fdb7b8ac5d9708daadbb110fed4c17b06028946b75c84c23b452";
         }
         {
-          file = ../../venus/assets/codex-symbol-33.png;
-          hash = "6351a75207b254491927dc3ec5d6d5fb9c9a7ba10b3d883edaecca12a8c1c5cf";
+          file = ../../venus/assets/codex-app-icon-33.png;
+          hash = "df7ec0619d8fb4b52a5de86ab311cd7ae91b7518205ca0b96301df298d06738a";
         }
         {
-          file = ../../venus/assets/codex-symbol-33.rgba;
-          hash = "a7d821a4272dd9500a05a098b883e5d62d93d952e589c457acde0d397ed36a1c";
+          file = ../../venus/assets/codex-app-icon-33.rgba;
+          hash = "0f2534b00cd09bf2d96872345a784cc9b5662ac7355494ad1f923f9cd95497db";
         }
         {
-          file = ../../venus/assets/codex-symbol-44.png;
-          hash = "9089fbeb8f91931754cd3fbe6d64dd5860ff4adf86e75dd45a9e6b9519008b5d";
+          file = ../../venus/assets/codex-app-icon-44.png;
+          hash = "208bab1b83dde2ae107cc4582da859c332c2247388346dfc6efa5c8668b831ba";
         }
         {
-          file = ../../venus/assets/codex-symbol-44.rgba;
-          hash = "7be74d8cf5b1c39500867ce3e352f52d8707641e941dabd0dabeb3724606f9ea";
+          file = ../../venus/assets/codex-app-icon-44.rgba;
+          hash = "c2fdb1f3d89b88dba07b921418f72046350355b5856fcf872af48d9da2ce13e2";
         }
         {
-          file = ../../venus/assets/codex-symbol-256.rgba;
-          hash = "307c8d69585224de9e7d9a168916300d0ca648fece87ce74a416c419716e19e6";
+          file = ../../venus/assets/codex-app-icon-104.rgba;
+          hash = "14fa7db4621859ffcc79c120edb01aa782b739783d8babff6545aa86ba107a0d";
         }
       ];
     }
