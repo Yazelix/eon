@@ -3964,6 +3964,16 @@ fn managed_orbit_helper() {
                                         .unwrap();
                                 }
                                 if matches!(input, LeaseInput::Key { .. })
+                                    && reply.trim() == "hold-key"
+                                    && let Some(path) = &reply_path
+                                {
+                                    while fs::read_to_string(path)
+                                        .is_ok_and(|v| v.trim() == "hold-key")
+                                    {
+                                        thread::sleep(Duration::from_millis(5));
+                                    }
+                                }
+                                if matches!(input, LeaseInput::Key { .. })
                                     && reply.trim() != "keep-quick"
                                 {
                                     let _ = fs::remove_file(presentation.with_extension("quick"));
@@ -5076,8 +5086,10 @@ fn a_pick_commits_a_pending_tab_with_one_pane_and_keeps_its_pair() {
     );
     assert!(log_lines(&child_log).is_empty());
 
+    let quick = QuickSearch::up(&window, "terminal-2", Some("initial"));
     let picked = window.eon(&["tab", "directory", "t1", "--", selected.to_str().unwrap()]);
     assert!(picked.status.success(), "{picked:?}");
+    assert!(quick.finish_leave(&window) >= 1);
     wait_for_lines(&child_log, 1);
     let snapshot = window.inspect("picked");
     let tab = &snapshot.tabs[0];
@@ -5496,7 +5508,7 @@ impl QuickSearch {
         let input_log = window.root.join("input.log");
         let before = leave_keys(&input_log, terminal);
         let done_before = window.logs().matches(&leave_done(terminal)).count();
-        fs::write(&marker, token.unwrap_or_default()).unwrap();
+        fs::write(&marker, format!("{}\narmed\n", token.unwrap_or("1-1-1"))).unwrap();
         Self {
             before,
             done_before,
@@ -5540,7 +5552,58 @@ fn prepare_hotkey_pair(window: &PairWindow) -> u64 {
     let directory = window.launch.to_str().unwrap();
     let retargeted = window.eon(&["tab", "directory", "t1", "--", directory]);
     assert!(retargeted.status.success(), "{retargeted:?}");
+    let _ = fs::remove_file(artifact_path(
+        &window.generation().join("terminal-2.quick"),
+        ".initial.pending",
+    ));
+    settle_supervisor_turns(window);
     client
+}
+
+#[test]
+fn hiding_a_listening_pair_leaves_its_quick_search_and_reopens_fresh() {
+    for held in [None, Some(false), Some(true)] {
+        let window = PairWindow::new();
+        let mut supervisor = window.spawn(&[]);
+        let id = prepare_hotkey_pair(&window);
+        let invoke = |id, entry| first_pair_shown(&window.invoke_popup(id, entry, Some("u1")));
+        assert!(invoke("z-show", "project"));
+        let token = window.expect_quick_dispatch("terminal-2", id, 1);
+        let quick = QuickSearch::up(&window, "terminal-2", Some(&token));
+        let input = window.root.join("input.log");
+        let reply = window.root.join("orbit-reply");
+        let before = leave_keys(&input, "terminal-2");
+        if held.is_some() {
+            fs::write(&reply, "hold-key").unwrap();
+        }
+        assert!(!invoke("z-hide", "project"));
+        if let Some(marker_gone) = held {
+            let ready = || leave_keys(&input, "terminal-2") > before;
+            poll_until("held leave key", WAIT, |_| {
+                ready().then_some(()).ok_or("no leave key")
+            })
+            .unwrap();
+            if marker_gone {
+                fs::remove_file(&quick.marker).unwrap();
+            }
+            assert!(invoke("z-reopen", "project"));
+            settle_supervisor_turns(&window);
+            assert_eq!(window.quick_dispatches().len(), 1, "dispatch while held");
+            fs::remove_file(&reply).unwrap();
+        }
+        assert!(quick.finish_leave(&window) >= 1);
+        if held.is_none() {
+            assert!(invoke("z-reopen", "project"));
+        }
+        let fresh = window.expect_quick_dispatch("terminal-2", id, 2);
+        assert_ne!(fresh, token);
+        let reopened = QuickSearch::up(&window, "terminal-2", Some(&fresh));
+        settle_supervisor_turns(&window);
+        assert!(reopened.marker.exists(), "fresh search stays up");
+        assert_eq!(reopened.leaves(), 0, "fresh search was left");
+        drop(reopened);
+        window.stop_generation(&mut supervisor);
+    }
 }
 
 fn first_pair_shown(response: &Response) -> bool {
@@ -5587,9 +5650,11 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
     // On quick search, Alt+Shift+Y switches to Files and keeps the pair shown.
     let quick = QuickSearch::up(&window, "terminal-2", None);
     assert!(invoke("y-switch", "files"));
-    // The pair's first copy goes in the same turn, before the reply.
-    assert!(quick.leaves() >= 1, "no key with the reply");
-    quick.finish_leave(&window);
+    // The pair's leave key reaches the lease and ends the search.
+    assert!(
+        quick.finish_leave(&window) >= 1,
+        "no key for the quick search"
+    );
     assert_eq!(dispatches(), 1);
     assert_eq!(moves().len(), 1, "a screen switch moved Files");
     // Quick search runs no listener.
@@ -5673,7 +5738,7 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
             if !snapshot.tabs[1].pending && snapshot.tabs[1].panes().count() == 1
                 && snapshot.tabs[1].popups.iter().any(|popup| popup.session == "terminal-3")
     ));
-    up.end(&window);
+    assert!(up.finish_leave(&window) >= 1);
     assert!(window.pending_quick("terminal-3").is_none());
     assert_eq!(dispatches(), 3);
     assert_eq!(moves().len(), moved, "Alt+Z or a pending pair moved Files");
@@ -5745,7 +5810,7 @@ fn a_leave_retries_a_full_queue_stops_on_a_refusal_and_gives_up_after_its_bound(
     fs::write(&reply, "input-full").unwrap();
     let quick = QuickSearch::up(&window, "terminal-2", None);
     switch("full");
-    assert!(!reply.exists(), "one-shot input-full did not fire");
+    wait_for_removal(&reply);
     assert_eq!(quick.finish_leave(&window), 1);
     assert_eq!(log_lines(&attempts).len(), attempts_before + 2);
     window.eon(&["popup", "hide", "u1"]);

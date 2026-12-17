@@ -513,6 +513,7 @@ impl ManagedCandidate {
             lease: stream,
             request: None,
             answered_status: None,
+            answered_leave: None,
             naming: None,
             stop_sent: false,
             reap: Reap::Idle,
@@ -691,7 +692,9 @@ pub(super) fn recover_sessions(
         )?;
     }
     // Keep the ready marker of a live fzf. Startup requests belong to the
-    // previous supervisor and expire even when their terminal is adopted.
+    // previous supervisor and expire even when their terminal is adopted; a
+    // tokenless Files Tab search's `.quick.<token>.pending` ticket is removed
+    // too, so a search still starting on adoption exits back to Files.
     let live = sessions
         .iter()
         .map(|session| session.endpoint.clone())
@@ -948,6 +951,7 @@ pub(super) struct RunningSession {
     /// A whole `ProgramStatus` reply and its original deadline, kept for the
     /// attention poller when a read or send waited behind it.
     answered_status: Option<(Vec<u8>, Instant)>,
+    answered_leave: Option<(u64, Result<bool, String>)>,
     /// The last `AttachAllow` outcome for the presenting Venus (EON-C11).
     naming: Option<Naming>,
     stop_sent: bool,
@@ -1024,7 +1028,10 @@ enum RequestKind {
     /// A read or send for `eon pane read` or `eon pane send`; one in flight
     /// outside `terminal_request` was given up, and its reply is discarded.
     Terminal,
+    LeaveKey(u64),
 }
+
+pub(super) type LeaveKeyPoll = (bool, Option<(u64, Result<bool, String>)>);
 
 /// A process named to a terminal's Orbit as the one peer it admits to attach
 /// (ORB-C3, ORB-C13 `AttachAllow`): its process ID and its start identity, in
@@ -1069,6 +1076,7 @@ const ATTACH_ALLOW_RETRY: Duration = Duration::from_millis(500);
 /// How long a read or send waits for the lease and Orbit's answer before the
 /// terminal counts as unavailable (EON-C35, EON-C36).
 const TERMINAL_DEADLINE: Duration = Duration::from_secs(2);
+const LEAVE_TIMEOUT: &str = "Orbit did not answer within 2 s; the input may still arrive";
 const _: () = assert!(MAX_PASTE_BYTES == management::MAX_INPUT_PASTE_BYTES);
 const _: () = assert!(MAX_TERMINAL_TEXT_BYTES == management::MAX_VISIBLE_TEXT_BYTES);
 const _: () = assert!(MAX_HISTORY_TEXT_BYTES == management::MAX_HISTORY_TEXT_BYTES);
@@ -1173,6 +1181,62 @@ fn send_request(
     });
     advance_request(&mut session.lease, request);
     Ok(())
+}
+
+/// Clears a completed `LeaveKey` request's slot and stashes its classified
+/// outcome for the pair driver or orphan discard.
+fn finish_request(session: &mut RunningSession) {
+    if let Some(request) = session.request.take()
+        && let RequestKind::LeaveKey(attempt) = request.kind
+    {
+        use ManagementServerMessage::{Input, Refused};
+        let result = match management::decode_server_message(&request.reply) {
+            Ok(Input { .. }) => Ok(true),
+            Ok(Refused(Refusal::InputFull | Refusal::Typing)) => Ok(false),
+            Ok(Refused(refusal)) => Err(format!("Orbit returned Refused({refusal:?})")),
+            Ok(_) => Err("unexpected reply to quick search leave key".into()),
+            Err(error) => Err(format!("invalid result: {error}")),
+        };
+        let result = result.map_err(|detail| unavailable(session, &detail).detail);
+        session.answered_leave = Some((attempt, result));
+    }
+}
+
+/// Polls the one `LeaveKey` request in the lease slot and returns whether a
+/// `LeaveKey` still occupies it, plus any completed outcome for its attempt.
+/// A timed-out owning attempt returns `LEAVE_TIMEOUT` and keeps its slot; an
+/// orphan request only reports occupancy until it completes or drains.
+pub(super) fn poll_leave_key(session: &mut RunningSession, now: Instant) -> LeaveKeyPoll {
+    if let Some(outcome) = session.answered_leave.take() {
+        return (false, Some(outcome));
+    }
+    let (attempt, deadline, progress) = {
+        let RunningSession { lease, request, .. } = &mut *session;
+        let Some(request) = request.as_mut() else {
+            return (false, None);
+        };
+        let RequestKind::LeaveKey(attempt) = request.kind else {
+            return (false, None);
+        };
+        (attempt, request.deadline, advance_request(lease, request))
+    };
+    let owned = owns_leave(session, attempt);
+    match progress {
+        ReplyProgress::Complete => {
+            finish_request(session);
+            (false, session.answered_leave.take())
+        }
+        ReplyProgress::WouldBlock => (
+            true,
+            (owned && now >= deadline)
+                .then(|| (attempt, Err(unavailable(session, LEAVE_TIMEOUT).detail))),
+        ),
+        ReplyProgress::Closed | ReplyProgress::DrainerFailed => {
+            let detail = unavailable(session, "the local lease reader failed").detail;
+            session.request = None;
+            (false, Some((attempt, Err(detail))))
+        }
+    }
 }
 
 /// Puts `message` in the lease's request slot and starts a drainer on it.
@@ -1388,7 +1452,7 @@ fn drain_request(session: &mut RunningSession) -> Result<bool, (String, bool)> {
             Err(("terminal sent an invalid reply".into(), false))
         }
         ReplyProgress::Complete => {
-            session.request = None;
+            finish_request(session);
             Ok(true)
         }
         ReplyProgress::WouldBlock => Ok(false),
@@ -1505,11 +1569,7 @@ fn name_lease(
                     ReplyProgress::Closed | ReplyProgress::DrainerFailed => return false,
                 }
             }
-            Some(LeaseRequest {
-                kind:
-                    RequestKind::ProgramStatus | RequestKind::AttentionVisible | RequestKind::Terminal,
-                ..
-            }) => {
+            Some(_) => {
                 if !wait || !venus.is_some_and(|venus| needs(session.naming, venus)) {
                     return false;
                 }
@@ -1573,34 +1633,31 @@ pub(super) fn send_input(
     input: LeaseInput,
     quiet_ms: u16,
     log: &DiagnosticLog,
-) -> Result<bool, InputFailure> {
+) -> Result<bool, Failure> {
     let request = ManagementClientMessage::Input { input, quiet_ms };
-    let other = |failure| InputFailure {
-        failure,
-        input_full: false,
-    };
     match terminal_request(session, &request, log) {
         Ok(ManagementServerMessage::Input { bracketed }) => Ok(bracketed),
-        Ok(ManagementServerMessage::Refused(Refusal::InputFull)) => Err(InputFailure {
-            failure: unavailable(session, INPUT_FULL),
-            input_full: true,
-        }),
-        Ok(_) => Err(other(unavailable(
+        Ok(ManagementServerMessage::Refused(Refusal::InputFull)) => {
+            Err(unavailable(session, INPUT_FULL))
+        }
+        Ok(_) => Err(unavailable(
             session,
             &format!("Orbit returned the wrong result; {MAY_BE_DELIVERED}"),
-        ))),
-        Err(failure) => Err(other(failure)),
+        )),
+        Err(failure) => Err(failure),
     }
 }
 
 /// Sends `message` once the lease's request in flight is answered, and reads
 /// its whole answer before returning, so that no reply waits unread across
 /// another supervisor step (ORB-C13's slow-peer rule). An in-flight
-/// `ProgramStatus` reply is kept for the attention poller, and an
-/// `AttachAllow` reply is taken as naming takes it. Blocks the supervisor up
-/// to `TERMINAL_DEADLINE`; a request still unanswered then stays with its
-/// drainer and holds the slot until `drain_given_up_requests` discards its
-/// answer, and a read or send behind it fails at once. No failure carries terminal content.
+/// `ProgramStatus` reply is kept for the attention poller, an `AttachAllow`
+/// reply is taken as naming takes it, and a completed `LeaveKey` reply is
+/// stashed by attempt for the pair driver. Blocks the supervisor up to
+/// `TERMINAL_DEADLINE`; a previous read or send given up earlier fails a read
+/// or send behind it at once, while an active `LeaveKey` request is waited
+/// for until its own deadline, after which it is left in the slot for
+/// `drain_given_up_requests`. No failure carries terminal content.
 fn terminal_request(
     session: &mut RunningSession,
     message: &ManagementClientMessage,
@@ -1636,7 +1693,7 @@ fn terminal_request(
                 ReplyProgress::DrainerFailed => return Err(unavailable(session, DRAIN_FAILED)),
             },
             Some(request) => match advance_request(&mut session.lease, request) {
-                ReplyProgress::Complete => session.request = None,
+                ReplyProgress::Complete => finish_request(session),
                 ReplyProgress::WouldBlock => {}
                 ReplyProgress::Closed => return Err(lease_closed(session, PREVIOUS_CLOSED)),
                 ReplyProgress::DrainerFailed => return Err(unavailable(session, DRAIN_FAILED)),
@@ -1645,20 +1702,21 @@ fn terminal_request(
         if session.request.is_none() {
             break;
         }
-        // A read or send given up earlier has already waited its deadline.
-        let given_up = matches!(
-            session.request,
-            Some(LeaseRequest {
-                kind: RequestKind::Terminal,
-                ..
-            })
-        );
+        // A read or send given up earlier has already waited its deadline;
+        // a leave key still answers within its own deadline.
+        let given_up = match session.request.as_ref().map(|r| (r.kind, r.deadline)) {
+            Some((RequestKind::Terminal, _)) => true,
+            Some((RequestKind::LeaveKey(_), deadline)) => Instant::now() >= deadline,
+            _ => false,
+        };
         if given_up || Instant::now() >= deadline {
             return Err(unavailable(
                 session,
                 "its previous request was not answered in time",
             ));
         }
+        #[cfg(test)]
+        tests::waiting_for_request();
         thread::sleep(Duration::from_millis(1));
     }
     send_drained_request(session, RequestKind::Terminal, message, deadline)
@@ -1798,19 +1856,6 @@ const MAY_ARRIVE: &str = "; the input may still arrive";
 /// How a failure ends when it proves that the send wrote nothing.
 const NOTHING_SENT: &str = "; nothing was sent";
 
-/// A failed request and whether Orbit refused it only for now (`InputFull`).
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct InputFailure {
-    pub(super) failure: Failure,
-    input_full: bool,
-}
-
-/// Whether `send_input` failed only for now: a person is typing in the
-/// terminal, or its input queue is full. Nothing was written.
-pub(super) fn input_refused_for_now(failure: &InputFailure) -> bool {
-    failure.failure.code == "person-typing" || failure.input_full
-}
-
 /// Whether a failed send may still have delivered its input (EON-C36). Only
 /// proof that nothing was sent says no: an ended terminal that says so (a
 /// stop tombstone in the reply's place and an older supervisor's reply do
@@ -1854,18 +1899,26 @@ fn unavailable(session: &RunningSession, detail: &str) -> Failure {
     )
 }
 
+/// Whether the pair at `session`'s endpoint is still sending `attempt`.
+fn owns_leave(session: &RunningSession, attempt: u64) -> bool {
+    crate::pair::sending(&crate::pair::marker(&session.endpoint)).is_some_and(|(_, a)| a == attempt)
+}
+
 /// Advances each read or send that `terminal_request` gave up on and
-/// discards its reply once its drainer has read it, freeing the slot.
+/// discards its reply once its drainer has read it, freeing the slot. A
+/// `LeaveKey` request whose attempt no pair owns is drained and discarded the
+/// same way; an owned one stays for the pair driver.
 pub(super) fn drain_given_up_requests(sessions: &mut [RunningSession]) {
     for session in sessions {
-        if matches!(
-            session.request,
-            Some(LeaseRequest {
-                kind: RequestKind::Terminal,
-                ..
-            })
-        ) {
-            let _ = drain_request(session);
+        if matches!(&session.answered_leave, Some((attempt, _)) if !owns_leave(session, *attempt)) {
+            session.answered_leave = None;
+        }
+        match session.request.as_ref().map(|request| request.kind) {
+            Some(RequestKind::Terminal) => _ = drain_request(session),
+            Some(RequestKind::LeaveKey(attempt)) if !owns_leave(session, attempt) => {
+                _ = poll_leave_key(session, Instant::now())
+            }
+            _ => {}
         }
     }
 }
@@ -1873,11 +1926,13 @@ pub(super) fn drain_given_up_requests(sessions: &mut [RunningSession]) {
 /// Advances the request in flight on `session` for an Update Commit, without
 /// blocking and without sending (EON-C11 Commit quiescence): a
 /// `ProgramStatus` reply is kept for the attention poller with its original
-/// deadline, an `AttachAllow` reply is taken as naming takes it, and a read
-/// or send given up on is discarded once whole. Returns whether the lease is
-/// idle: nothing in flight and nothing unread on it. A closed lease, a reply
-/// of another class or bytes no request owns refuse, leaving the request and
-/// the lease to the supervisor's next turn.
+/// deadline, an `AttachAllow` reply is taken as naming takes it, a completed
+/// `LeaveKey` reply is stashed by attempt for its pair and an orphan's is left
+/// to `drain_given_up_requests`, and a read or send given up on is discarded
+/// once whole. Returns whether the lease is idle: nothing in flight and
+/// nothing unread on it. A closed lease, a reply of another class or bytes no
+/// request owns refuse, leaving the request and the lease to the supervisor's
+/// next turn.
 pub(super) fn drain_for_update(
     session: &mut RunningSession,
     log: &DiagnosticLog,
@@ -1912,11 +1967,13 @@ pub(super) fn drain_for_update(
                 matches!(reply, Visible(_) | Busy | Refused(_))
                     && !matches!(reply, Refused(Refusal::Closed))
             }
-            // A read's or send's answers; a closed refusal means the terminal ended.
-            (RequestKind::Terminal, Ok(reply)) => {
+            // A read's or send's answers; a leave key only accepts input or a
+            // refusal, and a closed refusal means the terminal ended.
+            (kind @ (RequestKind::Terminal | RequestKind::LeaveKey(_)), Ok(reply)) => {
                 matches!(
-                    reply,
-                    Visible(_) | History(_) | Input { .. } | Busy | Refused(_)
+                    (kind, &reply),
+                    (_, Input { .. } | Refused(_))
+                        | (RequestKind::Terminal, Visible(_) | History(_) | Busy)
                 ) && !matches!(reply, Refused(Refusal::Closed))
             }
         };
@@ -1932,6 +1989,7 @@ pub(super) fn drain_for_update(
             RequestKind::AttachAllow(_) => {
                 name_lease(session, None, false, Instant::now(), log);
             }
+            RequestKind::LeaveKey(_) => finish_request(session),
             RequestKind::Terminal | RequestKind::AttentionVisible => session.request = None,
         }
     }
@@ -1982,6 +2040,32 @@ fn naming_failed(
 }
 
 impl RunningSession {
+    pub(super) fn start_leave_key(
+        &mut self,
+        input: LeaseInput,
+        attempt: u64,
+    ) -> Result<bool, String> {
+        if self.is_finished() || self.stop_sent {
+            return Err(ended(&self.id, true).detail);
+        }
+        if self.request.is_some() || self.answered_leave.is_some() {
+            return Ok(false);
+        }
+        send_request(
+            self,
+            RequestKind::LeaveKey(attempt),
+            &ManagementClientMessage::Input { input, quiet_ms: 0 },
+            Instant::now() + TERMINAL_DEADLINE,
+        )?;
+        Ok(true)
+    }
+
+    pub(super) fn leave_key_in_flight(&self) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|r| matches!(r.kind, RequestKind::LeaveKey(_)))
+    }
+
     pub(super) fn carry_lease(&self) -> (&UnixStream, ObjectIdentity, &LiveIdentity) {
         (&self.lease, self.record_object, &self.identity)
     }
@@ -3158,7 +3242,11 @@ pub(crate) mod tests {
         orbit_command, read_management_response, session_number, stop_managed_sessions,
     };
     use crate::test_support::{ChildGuard, HANG, TempDir, wait_until};
-    use crate::{diagnostics::DiagnosticLog, supervisor::temporary_directory};
+    use crate::{
+        diagnostics::DiagnosticLog,
+        pair::{self, LeaveStep},
+        supervisor::temporary_directory,
+    };
     use orbit_protocol::{
         management::{
             ClientMessage as ManagementClientMessage, LeaseInput, Refusal, Screen,
@@ -3182,6 +3270,14 @@ pub(crate) mod tests {
         thread,
         time::{Duration, Instant},
     };
+
+    thread_local! {
+        static WAIT_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
+    }
+
+    pub(super) fn waiting_for_request() {
+        WAIT_HOOK.with(|h| h.borrow_mut().take().map(|hook| hook()));
+    }
 
     #[test]
     fn discovery_lists_without_leasing() {
@@ -3667,6 +3763,7 @@ pub(crate) mod tests {
             lease,
             request: None,
             answered_status: None,
+            answered_leave: None,
             naming: None,
             stop_sent: false,
             reap: super::Reap::Idle,
@@ -4415,6 +4512,7 @@ pub(crate) mod tests {
             lease,
             request: None,
             answered_status: None,
+            answered_leave: None,
             naming: None,
             stop_sent: false,
             reap: super::Reap::Idle,
@@ -4657,6 +4755,19 @@ pub(crate) mod tests {
         );
         assert!(session.request.is_some());
         assert!(super::drain_request(&mut session).unwrap());
+        // A leave key's reply of another class refuses and keeps its request.
+        assert_eq!(session.start_leave_key(pair::leave_input(), 1), Ok(true));
+        read_request(&mut peer);
+        let visible =
+            management::encode_server_message(&ManagementServerMessage::Visible(visible("ok")))
+                .unwrap();
+        peer.write_all(&visible).unwrap();
+        assert_eq!(
+            drain_until(&mut session, &log),
+            Err("a terminal answered its request with another result")
+        );
+        assert!(session.request.is_some());
+        assert!(super::drain_request(&mut session).unwrap());
         // Bytes with no request stay unread for the EOF probe.
         peer.write_all(&stopped).unwrap();
         assert_eq!(
@@ -4885,6 +4996,7 @@ pub(crate) mod tests {
                 RequestKind::AttentionVisible => "AttentionVisible",
                 RequestKind::AttachAllow(_) => "AttachAllow",
                 RequestKind::Terminal => "Terminal",
+                RequestKind::LeaveKey(_) => "LeaveKey",
             };
             format!(
                 "{kind}, unsent={}, reply={}, overdue={:?}",
@@ -5812,59 +5924,42 @@ pub(crate) mod tests {
             ]
         );
 
-        for (reply, expected, for_now) in [
+        for (reply, expected) in [
             (
                 ManagementServerMessage::Refused(Refusal::Typing),
                 "person-typing",
-                true,
             ),
             (
                 ManagementServerMessage::Refused(Refusal::UnbracketedNewline),
                 "unbracketed-newline",
-                false,
             ),
             (
                 ManagementServerMessage::Refused(Refusal::InvalidInput),
                 "invalid-text",
-                false,
             ),
             (
                 ManagementServerMessage::Refused(Refusal::Closed),
                 "terminal-ended",
-                false,
             ),
             (
                 ManagementServerMessage::Refused(Refusal::InputFull),
                 "terminal-unavailable",
-                true,
             ),
             (
                 ManagementServerMessage::Refused(Refusal::InvalidRequest),
                 "terminal-unavailable",
-                false,
             ),
-            (ManagementServerMessage::Busy, "terminal-unavailable", false),
+            (ManagementServerMessage::Busy, "terminal-unavailable"),
             (
                 ManagementServerMessage::Stopped(tombstone.clone()),
                 "terminal-ended",
-                false,
             ),
-            (
-                ManagementServerMessage::Allowed,
-                "terminal-unavailable",
-                false,
-            ),
+            (ManagementServerMessage::Allowed, "terminal-unavailable"),
         ] {
             let orbit = answer(&peer, vec![reply]);
-            let mut failure = super::send_input(&mut session, paste(), 2000, &log).unwrap_err();
-            assert_eq!(failure.failure.code, expected);
-            assert!(!failure.failure.detail.contains("zq7"), "{failure:?}");
-            failure.failure.detail = "reworded refusal".into();
-            assert_eq!(
-                super::input_refused_for_now(&failure),
-                for_now,
-                "{failure:?}"
-            );
+            let failure = super::send_input(&mut session, paste(), 2000, &log).unwrap_err();
+            assert_eq!(failure.code, expected);
+            assert!(!failure.detail.contains("zq7"), "{failure:?}");
             orbit.join().unwrap();
             assert!(session.request.is_none());
         }
@@ -5875,12 +5970,11 @@ pub(crate) mod tests {
         );
         let failure =
             super::send_input(&mut session, crate::pair::leave_input(), 0, &log).unwrap_err();
-        assert_eq!(failure.failure.code, "invalid-key");
+        assert_eq!(failure.code, "invalid-key");
         assert!(
-            failure.failure.detail.starts_with("Orbit refused the key"),
+            failure.detail.starts_with("Orbit refused the key"),
             "{failure:?}"
         );
-        assert!(!super::input_refused_for_now(&failure));
         orbit.join().unwrap();
         let orbit = answer(&peer, vec![ManagementServerMessage::Allowed]);
         assert_eq!(
@@ -5956,12 +6050,9 @@ pub(crate) mod tests {
         // flight and holds the slot; a read behind it fails at once.
         let started = Instant::now();
         let failure = super::send_input(&mut session, paste(), 2000, &log).unwrap_err();
-        assert_eq!(failure.failure.code, "terminal-unavailable");
-        assert!(
-            failure.failure.detail.contains("may still arrive"),
-            "{failure:?}"
-        );
-        assert!(super::delivery_uncertain(&failure.failure), "{failure:?}");
+        assert_eq!(failure.code, "terminal-unavailable");
+        assert!(failure.detail.contains("may still arrive"), "{failure:?}");
+        assert!(super::delivery_uncertain(&failure), "{failure:?}");
         assert!(started.elapsed() >= Duration::from_secs(2));
         let mut late = peer.try_clone().unwrap();
         late.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -6011,6 +6102,120 @@ pub(crate) mod tests {
         );
     }
 
+    fn send_message(stream: &mut UnixStream, message: ManagementServerMessage) {
+        stream
+            .write_all(&management::encode_server_message(&message).unwrap())
+            .unwrap();
+    }
+
+    fn allow_read(stream: &mut UnixStream) {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+    }
+
+    #[test]
+    fn leave_keys_wait_drain_stash_timeout_and_keep_attempts_apart() {
+        let root = TempDir::new();
+        let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
+        let (mut session, mut peer, _) =
+            tombstoned_session(&root, 1, TerminationReason::NaturalExit);
+        let start = |session: &mut RunningSession, attempt| {
+            session.start_leave_key(pair::leave_input(), attempt)
+        };
+        assert_eq!(start(&mut session, 10), Ok(true));
+        let mut orbit = peer.try_clone().unwrap();
+        let (waited_tx, waited) = std::sync::mpsc::channel();
+        WAIT_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(move || waited_tx.send(()).unwrap())));
+        let answerer = thread::spawn(move || {
+            allow_read(&mut orbit);
+            let _ = read_request(&mut orbit);
+            waited.recv_timeout(Duration::from_secs(5)).unwrap();
+            send_message(
+                &mut orbit,
+                ManagementServerMessage::Refused(Refusal::InvalidInput),
+            );
+            assert_eq!(
+                read_request(&mut orbit),
+                ManagementClientMessage::ReadVisible
+            );
+            send_message(&mut orbit, ManagementServerMessage::Visible(visible("ok")));
+        });
+        assert_eq!(super::read_visible(&mut session, &log), Ok(visible("ok")));
+        answerer.join().unwrap();
+        assert!(matches!(session.answered_leave, Some((10, Err(_)))));
+        session.answered_leave = None;
+        assert_eq!(start(&mut session, 11), Ok(true));
+        allow_read(&mut peer);
+        let _ = read_request(&mut peer);
+        send_message(
+            &mut peer,
+            ManagementServerMessage::Refused(Refusal::InvalidInput),
+        );
+        drain_until(&mut session, &log).unwrap();
+        assert!(matches!(session.answered_leave, Some((11, Err(_)))));
+        super::drain_given_up_requests(std::slice::from_mut(&mut session));
+        assert!(session.answered_leave.is_none());
+        let (mut pair_session, mut pair_peer, _) =
+            tombstoned_session(&root, 2, TerminationReason::NaturalExit);
+        let marker = pair::marker(&pair_session.endpoint);
+        fs::write(&marker, "1-1-5\narmed\n").unwrap();
+        let now = Instant::now();
+        pair::quick_search_hidden(&marker, now, &log);
+        assert_eq!(
+            pair::drive_leave(&mut pair_session, now, &log),
+            Some(LeaveStep::Send)
+        );
+        let (_, attempt) = pair::sending(&marker).unwrap();
+        assert!(super::owns_leave(&pair_session, attempt));
+        assert!(!super::owns_leave(&pair_session, attempt + 1));
+        let timeout = super::poll_leave_key(&mut pair_session, now + Duration::from_secs(30));
+        assert!(
+            matches!(timeout, (true, Some((seen, Err(d)))) if seen == attempt && d.contains(super::LEAVE_TIMEOUT))
+        );
+        assert!(pair_session.leave_key_in_flight());
+        pair_session.answered_leave = Some((attempt + 1, Err("stale".into())));
+        super::drain_given_up_requests(std::slice::from_mut(&mut pair_session));
+        assert!(pair_session.answered_leave.is_none());
+        pair_session.answered_leave = Some((attempt, Ok(true)));
+        super::drain_given_up_requests(std::slice::from_mut(&mut pair_session));
+        assert!(pair_session.answered_leave.is_some());
+        pair::forget_leave(&marker);
+        allow_read(&mut pair_peer);
+        let _ = read_request(&mut pair_peer);
+        send_message(
+            &mut pair_peer,
+            ManagementServerMessage::Input { bracketed: false },
+        );
+        super::drain_given_up_requests(std::slice::from_mut(&mut pair_session));
+        assert!(!pair_session.leave_key_in_flight() && pair_session.answered_leave.is_none());
+    }
+
+    #[test]
+    fn leave_key_wrong_reply_classes_never_publish_terminal_text() {
+        let root = TempDir::new();
+        let secret = "leave-secret-terminal-text";
+        let mut history = crate::scrollback::tests::history(Screen::Alternate, 0, 0);
+        history.text = secret.into();
+        for (number, reply) in [
+            (1, ManagementServerMessage::Visible(visible(secret))),
+            (2, ManagementServerMessage::History(history)),
+        ] {
+            let (mut session, mut peer, _) =
+                tombstoned_session(&root, number, TerminationReason::NaturalExit);
+            assert_eq!(session.start_leave_key(pair::leave_input(), 7), Ok(true));
+            allow_read(&mut peer);
+            let _ = read_request(&mut peer);
+            send_message(&mut peer, reply);
+            let (_, outcome) = super::poll_leave_key(&mut session, Instant::now());
+            let (_, Err(detail)) = outcome.expect("a leave outcome") else {
+                panic!("a wrong reply class was accepted")
+            };
+            assert!(detail.contains("unexpected reply"), "{detail}");
+            assert!(!detail.contains(secret), "{detail}");
+        }
+    }
+
     /// EON-C36: a failed send says whether Orbit may have taken the input. A
     /// refusal, a closed PTY, an unsent request or a reader that failed on an
     /// earlier request sent nothing; a wrong reply or a lease that closes
@@ -6056,7 +6261,7 @@ pub(crate) mod tests {
         ] {
             let orbit = answer(&peer, vec![reply]);
             let failure = super::send_input(&mut session, key(), 0, &log).unwrap_err();
-            expect(failure.failure, code, detail, uncertain);
+            expect(failure, code, detail, uncertain);
             orbit.join().unwrap();
         }
         // A stop tombstone in the reply's place says nothing of the input; a
@@ -6068,8 +6273,8 @@ pub(crate) mod tests {
         let stopping = super::send_input(&mut session, key(), 0, &log).unwrap_err();
         session.stop_sent = false;
         for (failure, uncertain) in [(stopped, true), (stopping, false)] {
-            assert_eq!(failure.failure.code, "terminal-ended", "{failure:?}");
-            let said = super::delivery_uncertain(&failure.failure);
+            assert_eq!(failure.code, "terminal-ended", "{failure:?}");
+            let said = super::delivery_uncertain(&failure);
             assert_eq!(said, uncertain, "{failure:?}");
         }
         // A code that Eon does not know proves nothing about the input.
@@ -6082,7 +6287,7 @@ pub(crate) mod tests {
         };
         let failure = super::send_input(&mut session, key(), 0, &log).unwrap_err();
         let detail = format!("{lease_closed}before replying; the input may have been delivered");
-        expect(failure.failure, "terminal-ended", &detail, true);
+        expect(failure, "terminal-ended", &detail, true);
         assert_eq!(
             orbit.join().unwrap(),
             ManagementClientMessage::Input {
@@ -6099,7 +6304,7 @@ pub(crate) mod tests {
         .map(|detail| format!("{lease_closed}{detail}"));
         for detail in &unsent {
             let failure = super::send_input(&mut session, key(), 0, &log).unwrap_err();
-            expect(failure.failure, "terminal-ended", detail, false);
+            expect(failure, "terminal-ended", detail, false);
             session.request = None;
         }
         // A request whose local reader failed.
@@ -6134,7 +6339,7 @@ pub(crate) mod tests {
             let failure = super::send_input(&mut live, key(), 0, &log).unwrap_err();
             let detail = "the local lease reader failed while draining a previous request; \
                           nothing was sent";
-            expect(failure.failure, "terminal-unavailable", detail, false);
+            expect(failure, "terminal-unavailable", detail, false);
         }
         // Only the lease's EOF ends the run, and an open lease is seen at once.
         let started = Instant::now();
@@ -6172,7 +6377,6 @@ pub(crate) mod tests {
         assert_eq!(
             super::send_input(&mut session, LeaseInput::Paste("a\nb".into()), 2000, &log)
                 .unwrap_err()
-                .failure
                 .code,
             "unbracketed-newline"
         );

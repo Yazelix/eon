@@ -1,11 +1,13 @@
 -- Checks the Files pair's quick-search plugin against stand-ins for Yazi, Zoxide
 -- and a slow fzf (EON-C18): a second invocation while one is up returns at once
--- instead of queueing a second fzf, every exit frees the plugin for the next
--- one, the runtime's fzf arguments reach fzf as given and only with a marker,
--- the marker is removed before fzf starts and after it ends, fzf keeps its last
--- frame, and a pick or Esc is reported while Yazi is still hidden, so Yazi does
--- not redraw Files before the pane. Whether Venus shows a frame is for the
--- installed proof; real fzf, Yazi and Orbit are in the runtime's real-PTY tests.
+-- instead of queueing a second fzf, ticketed searches (including initial) need
+-- their pending ticket while tokenless Files Tab searches publish and consume
+-- their own, every exit frees the plugin for the next one, the runtime's fzf
+-- arguments reach fzf as given and only with a marker, the marker is removed
+-- before fzf starts and after it ends, fzf keeps its last frame, and a pick or
+-- Esc is reported while Yazi is still hidden, so Yazi does not redraw Files
+-- before the pane. Whether Venus shows a frame is for the installed proof; real
+-- fzf, Yazi and Orbit are in the runtime's real-PTY tests.
 local plugin, marker = arg[1], arg[2]
 -- Stand-ins for the runtime's arguments and leave status, which its own tests check.
 local leave_status = "42"
@@ -23,6 +25,7 @@ local state, spawned, notes, reports = {}, 0, {}, {}
 local hidden = false
 local fzf_options -- FZF_DEFAULT_OPTS of the last fzf
 local fzf_arguments -- the arguments of the last fzf
+local fzf_token -- EON_QUICK_TOKEN of the last fzf
 local marker_at_spawn -- whether a marker existed as the last fzf started
 local report_fails = false
 local fzf_wait -- how the next fzf ends
@@ -30,6 +33,8 @@ local zoxide_fails = false
 local during_close
 local before_sync
 local before_report
+local after_zoxide
+local before_fzf
 
 ya = {
   sync = function(f) return function(...)
@@ -77,12 +82,16 @@ function builder:arg(arguments)
 end
 function builder:env(name, value)
   if self.name == "fzf" and name == "FZF_DEFAULT_OPTS" then fzf_options = value end
-  if self.name == "fzf" and name == "EON_QUICK_TOKEN" then self.token = value end
+  if self.name == "fzf" and name == "EON_QUICK_TOKEN" then
+    self.token = value
+    fzf_token = value
+  end
   return self
 end
 function builder:spawn()
   if self.name == "zoxide" then
     if zoxide_fails then return nil, "no zoxide" end
+    if after_zoxide then after_zoxide() end
     return {
       take_stdout = function() return {} end,
       try_wait = function() return nil end,
@@ -90,17 +99,21 @@ function builder:spawn()
       wait = function() end,
     }
   end
+  if before_fzf then before_fzf() end
   spawned = spawned + 1
   marker_at_spawn = exists(marker)
   local wait = fzf_wait
+  local token = self.token
+  local marker_on = marker_set
   return {
-    -- A slow fzf: its start action creates the marker, and it ends only when
-    -- resumed.
+    -- A slow fzf: its start action renames the pending ticket, which carries the
+    -- token and its conditional-leave capability line, onto the marker; when that
+    -- ticket is gone it ends at once with the leave status and writes no marker.
+    -- Otherwise it ends only when resumed.
     wait_with_output = function()
-      if marker_set then
-        local ready = assert(io.open(marker, "w"))
-        ready:write(self.token or "")
-        ready:close()
+      local ticket_path = token and token ~= "" and (marker .. "." .. token .. ".pending")
+      if marker_on and not (ticket_path and os.rename(ticket_path, marker)) then
+        return { status = { code = tonumber(leave_status), success = false }, stdout = "", stderr = "" }
       end
       coroutine.yield("fzf up")
       return wait()
@@ -156,7 +169,7 @@ check(not exists(marker), "the marker is removed when fzf ends")
 
 local function request(token)
   local path = marker .. "." .. token .. ".pending"
-  io.open(path, "w"):close()
+  assert(io.open(path, "w")):write(token .. "\narmed\n"):close()
   return path
 end
 
@@ -167,6 +180,22 @@ check(select(2, coroutine.resume(claiming)) == "before sync", "the claim awaits 
 check(os.remove(cancelled), "hide retires the token before Yazi claims")
 check(coroutine.resume(claiming) and coroutine.status(claiming) == "dead" and not exists(marker),
   "a cancelled claim cannot start fzf")
+local cancelled_initial = request("initial")
+local claiming_initial = invocation("initial")
+before_sync = true
+check(select(2, coroutine.resume(claiming_initial)) == "before sync",
+  "the initial claim awaits Yazi")
+check(os.remove(cancelled_initial), "hide retires the initial token before Yazi claims")
+check(coroutine.resume(claiming_initial) and coroutine.status(claiming_initial) == "dead"
+  and not exists(marker), "a cancelled initial claim cannot start fzf")
+
+local before_zoxide = spawned
+local during_zoxide = request("12-345-8")
+after_zoxide = function() os.remove(during_zoxide) end
+check(coroutine.resume(invocation("12-345-8")) and not exists(marker),
+  "a request cancelled while zoxide runs starts no fzf")
+after_zoxide = nil
+check(spawned == before_zoxide, "the zoxide cancellation starts no fzf")
 
 -- Each exit frees the plugin: a failed Zoxide query, which also removes a
 -- marker an earlier fzf left...
@@ -246,6 +275,133 @@ for _, argument in ipairs(fzf_arguments) do
 end
 marker_set = true
 fzf_wait = function() return { status = { code = tonumber(leave_status), success = false }, stdout = "", stderr = "" } end
+-- A tokenless Files Tab invocation records its own unique pending ticket,
+-- receives the runtime's arguments, has fzf rename that ticket onto the marker
+-- and stays open until fzf ends.
+fzf_token = nil
+local tokenless = invocation()
+check(select(2, coroutine.resume(tokenless)) == "fzf up", "tokenless Files Tab search opens fzf")
+local tokenless_token = fzf_token
+check(type(tokenless_token) == "string" and tokenless_token:match("^%d+%-%d+%-%d+$"),
+  "the tokenless search generates a unique request token")
+local tokenless_ticket = marker .. "." .. tokenless_token .. ".pending"
+check(not exists(tokenless_ticket), "tokenless start renames its pending ticket")
+check(exists(marker), "the tokenless search writes a ready marker")
+local sentinel = assert(io.open(marker))
+check(sentinel:read("a") == tokenless_token .. "\narmed\n",
+  "the tokenless marker holds its request token and capability line")
+sentinel:close()
+for _, argument in ipairs(fzf_args) do
+  local found = false
+  for _, got in ipairs(fzf_arguments) do found = found or got == argument end
+  check(found, "tokenless search receives runtime argument " .. argument)
+end
+check(coroutine.resume(tokenless) and coroutine.status(tokenless) == "dead", "tokenless search ends")
+
+local function shell(path)
+  return "'" .. path:gsub("'", "'\\''") .. "'"
+end
+local function with_fixed_token(run)
+  state = {}
+  local real_time, real_random = os.time, math.random
+  os.time = function() return 1700000000 end
+  math.random = function() return 424242 end
+  local ok, err = pcall(run)
+  os.time, math.random = real_time, real_random
+  check(ok, tostring(err))
+end
+local fixed_token = "1700000000-1-424242"
+local fixed_ticket = marker .. "." .. fixed_token .. ".pending"
+local victim = marker .. ".victim"
+local victim_file = assert(io.open(victim, "w"))
+victim_file:write("untouched")
+victim_file:close()
+with_fixed_token(function()
+  assert(os.execute("ln -s " .. shell(victim) .. " " .. shell(fixed_ticket)))
+  local linked = invocation()
+  check(select(2, coroutine.resume(linked)) == "fzf up", "a tokenless search replaces a symlink ticket")
+  local linked_marker = assert(io.open(marker))
+  check(linked_marker:read("a") == fixed_token .. "\narmed\n",
+    "a second tokenless search publishes its own token")
+  linked_marker:close()
+  check(fixed_token ~= tokenless_token, "a second tokenless search publishes a different token")
+  local untouched = assert(io.open(victim))
+  check(untouched:read("a") == "untouched", "publishing the ticket never wrote through the symlink")
+  untouched:close()
+  check(coroutine.resume(linked) and coroutine.status(linked) == "dead", "the symlink tokenless search ends")
+end)
+os.remove(victim)
+with_fixed_token(function()
+  assert(os.execute("mkfifo " .. shell(fixed_ticket)))
+  local fifo = invocation()
+  check(select(2, coroutine.resume(fifo)) == "fzf up", "a tokenless search replaces a FIFO ticket")
+  check(coroutine.resume(fifo) and coroutine.status(fifo) == "dead", "the FIFO tokenless search ends")
+end)
+
+-- A write or close failure while publishing removes the temporary ticket and
+-- starts no fzf, rather than renaming an empty or truncated ticket into place.
+local real_open = io.open
+for _, failure in ipairs({ "write", "close" }) do
+  state = {}
+  os.remove(marker)
+  local tmp_path
+  io.open = function(path, mode)
+    if mode == "w" and path:match("%.tmp$") then
+      tmp_path = path
+      local file = assert(real_open(path, mode))
+      if failure == "write" then
+        return {
+          write = function() return nil, "disk full" end,
+          close = function() file:close() return true end,
+        }
+      end
+      return {
+        write = function(_, content) return file:write(content) end,
+        close = function() file:close() return nil, "flush failed" end,
+      }
+    end
+    return real_open(path, mode)
+  end
+  local before_spawned, before_notes = spawned, #notes
+  local failed_publish = invocation()
+  local resumed, failure_detail = coroutine.resume(failed_publish)
+  io.open = real_open
+  check(resumed and coroutine.status(failed_publish) == "dead", "a failed publish returns")
+  check(spawned == before_spawned, "a failed publish starts no fzf")
+  check(tmp_path and not exists(tmp_path), "a failed publish removes its temporary ticket")
+  check(not exists(marker), "a failed publish renames no marker")
+  check(#notes == before_notes + 1 and notes[#notes]:find("cannot record quick search request", 1, true),
+    "a failed publish reports its error: " .. tostring(failure_detail))
+end
+
+-- A tokenless ticket removed before fzf starts cancels its startup with the
+-- leave status and no marker.
+local tokenless_before = spawned
+local cancelled_ticket
+before_fzf = function()
+  cancelled_ticket = marker .. "." .. fzf_token .. ".pending"
+  os.remove(cancelled_ticket)
+end
+local cancelled_tokenless = invocation()
+check(coroutine.resume(cancelled_tokenless)
+  and coroutine.status(cancelled_tokenless) == "dead"
+  and spawned == tokenless_before + 1
+  and not exists(marker)
+  and cancelled_ticket and not exists(cancelled_ticket),
+  "a cancelled tokenless startup leaves no marker")
+before_fzf = nil
+
+-- A ticket removed between the plugin's last check and fzf's start makes fzf
+-- exit with the leave status before it creates a marker.
+local raced = request("12-345-6")
+local raced_before = spawned
+before_fzf = function() os.remove(raced) end
+local raced_run = invocation("12-345-6")
+check(coroutine.resume(raced_run) and coroutine.status(raced_run) == "dead",
+  "the start-cancelled search exits at once")
+before_fzf = nil
+check(spawned == raced_before + 1 and not exists(marker) and not exists(raced),
+  "the start cancellation leaves no marker")
 local active = invocation()
 check(select(2, coroutine.resume(active)) == "fzf up", "the older search opens")
 local duplicate = request("12-345-1")
@@ -267,12 +423,20 @@ check(reopen_args[1] == "quick-search" and reopen_args[2] == "12-345-2", "the qu
 local reopened = invocation(reopen_args[2])
 check(select(2, coroutine.resume(reopened)) == "fzf up", "the queued search opens")
 local ready = assert(io.open(marker))
-check(ready:read("a") == reopen_args[2], "fzf publishes the admitted token")
+check(ready:read("a") == reopen_args[2] .. "\narmed\n", "fzf publishes the admitted token")
 ready:close()
 check(coroutine.resume(reopened) and not exists(reopen), "reopen settles its own token")
 
+-- A late initial invocation without its pending ticket is cancelled; one with
+-- its ticket still opens normally.
+local before_initial = spawned
+local late_initial = invocation("initial")
+check(coroutine.resume(late_initial) and coroutine.status(late_initial) == "dead"
+  and spawned == before_initial and not exists(marker),
+  "a late initial invocation opens no fzf")
+request("initial")
 local old = invocation("initial")
-check(select(2, coroutine.resume(old)) == "fzf up", "initial search opens with no token after recovery")
+check(select(2, coroutine.resume(old)) == "fzf up", "initial search opens with its pending ticket")
 local expired = request("12-345-3")
 count = #reports
 local before = spawned
@@ -298,15 +462,18 @@ local function check_header(token, header, action)
 end
 
 state, startup_notice = {}, nil
+request("initial")
 check_header("initial")
 state, startup_notice = {}, ""
-check_header("initial")
+request("initial")
+check_header("initial", nil, true)
 state = {}
 request("initial")
 check_header("initial", nil, true)
 state, startup_notice = {}, "Peer window"
 request("initial")
 check_header("initial", startup_notice, true)
+request("initial")
 check_header("initial")
 state = {}
 request("12-345-9")

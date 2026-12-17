@@ -178,16 +178,49 @@ endpoint, and Runtime left Quick search with an unauthenticated HTTP POST of
 `become(exit 11)`. fzf accepts execution actions from a Unix listener and runs
 `become` through a shell, so any client that reached the socket could run host
 commands outside its sandbox: finding 18, a route to finding 5's host
-execution outside the terminal-content switch. Now fzf binds the reserved key
-Ctrl+Alt+Shift+PageDown to `become(exit <pair::LEAVE_STATUS>)`, Runtime supplies
+execution outside the terminal-content switch. Now Runtime supplies
 `EON_QUICK_LEAVE_STATUS` alongside `EON_QUICK_FZF_ARGS` to `flake.nix`'s
-quick-search plugin, and Runtime writes that key through Orbit's management lease
-(ORB-C5's non-text key input), which only the supervisor holds. fzf's start action
-creates a marker file beside the terminal endpoint so Runtime knows Quick search
-is up; the marker grants nothing. The key produces no text, and no packaged Files
-binding uses it, so a copy that reaches Yazi after fzf has ended changes nothing
-there beyond dismissing a pending chord's hint (`runtime/crates/eon-runtime/src/pair.rs`,
-`flake.nix` quick-search plugin).
+quick-search plugin, and leaves Quick search through Orbit's management lease
+(ORB-C5's non-text key input), which only the supervisor holds. Runtime sends
+that key nonblockingly on the existing attempt-tagged lease request slot
+(`start_leave_key`, `poll_leave_key` and the `answered_leave` stash in
+`runtime/crates/eon-runtime/src/sessions.rs`), so a slow reply cannot block the
+control loop. fzf binds Ctrl+Alt+Shift+PageDown to a conditional `transform`
+that exits with `EON_QUICK_LEAVE_STATUS` only while Runtime's
+`$EON_QUICK_MARKER.leave` arm exists: Runtime checks the ready marker afresh
+before arming and again before enqueueing the key, and disarms when the marker
+exits, a send does not write, or the leave ends. The start action clears a stale
+arm, then makes one `mv -f` of the request's `.quick.<token>.pending` ticket
+onto `$EON_QUICK_MARKER`. Runtime writes that ticket as `<token>\narmed\n`
+before it dispatches the request, and cancels a request by unlinking the
+ticket, so the rename is at once fzf's claim and its readiness: exactly one of
+the unlink and the rename wins, and Runtime never sees a live search's ticket
+gone without its marker. A missing ticket, a ticket that is a symlink or not a
+regular file, and a marker path that is a directory or a symlink to one exit at
+once with `EON_QUICK_LEAVE_STATUS` and no marker; the rename replaces a symlink
+or FIFO at the marker without opening either. The `armed` line records that the
+running fzf has the conditional leave binding, since only this start action
+renames a ticket onto the marker. A tokenless Files Tab launch generates its
+own unique request token, checks a sibling temporary ticket's write and close
+before renaming it, `armed` line included, to `.quick.<token>.pending`, and fzf
+renames that ticket onto the marker the same way, so Runtime only removes that
+invocation's ticket. Hiding or reopening during its startup therefore still
+sees that exact search. Ready markers from retained pre-Update Yazis, both
+empty ones and token-carrying ones without the `armed` line, come from a fzf
+that writes its own token and has the unconditional `become(exit 11)` binding;
+Runtime classifies them as Quick but no automatic leave sends them a key: a
+hide or reopen keys only the armed search it admitted, and a reopen that finds
+no search up keys none that appears later. So Alt+Z re-shows a live retained
+search without a colliding claim, while an explicit Files switch or `reveal`
+replaces any waiting automatic leave and still leaves it for Files. A queued
+reopen waits while any `LeaveKey` request occupies the lease slot and expires
+at its own `LEAVE_BOUND`. A cancelled request exits at start without a marker
+or key, and a hidden or committed pair's leave ends the old marker before
+Alt+Z's fresh search queues through the plugin's `state.reopen` teardown path
+(`runtime/crates/eon-runtime/src/pair.rs`, `flake.nix` quick-search plugin).
+The marker and arm grant nothing. The key produces no text, and no packaged
+Files binding uses it, so a copy that reaches Yazi after fzf has ended changes
+nothing there beyond dismissing a pending chord's hint.
 
 ## Agent launch, credentials and context
 

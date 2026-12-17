@@ -378,7 +378,7 @@ impl Pair {
 
     /// One supervisor turn for this shown pair.
     fn turn(&mut self) -> Option<LeaveStep> {
-        drive_leave(&mut self.session, true, Instant::now(), &self.log)
+        drive_leave(&mut self.session, Instant::now(), &self.log)
     }
 
     /// Alt+Z on Files: `ya emit-to` asks the pair's Yazi for quick search.
@@ -421,7 +421,7 @@ impl Pair {
                     Err("leave key sent")
                 }
                 Some(LeaveStep::Wait) => Err("waiting for fzf"),
-                Some(LeaveStep::Done) => Ok(Ok(copies)),
+                Some(LeaveStep::Done | LeaveStep::Reopen) => Ok(Ok(copies)),
                 Some(LeaveStep::Expired(detail)) => Ok(Err(detail)),
                 None => Ok(Err("leave disappeared before completion".into())),
             }
@@ -758,26 +758,47 @@ fn a_stray_leave_key_dismisses_only_a_pending_chords_hint() {
     pair.until("alpha hovered", |text| text.contains("a-inside"));
 }
 
+/// A delayed leave key reaching a fresh unarmed real fzf started by Files'
+/// Tab binding is ignored; only an armed leave ends it.
+#[test]
+fn a_delayed_leave_key_is_ignored_by_a_fresh_unarmed_fzf_and_an_armed_fzf_leaves() {
+    let mut pair = Pair::start("delayed", Start::default());
+    pair.files_shown();
+    let arm = pair.marker.with_extension("quick.leave");
+    arm_leave(&pair.marker).unwrap();
+    pair.key(PhysicalKey::TAB, Modifiers::empty());
+    pair.quick_search_shown(&["alpha", "beta"]);
+    assert!(!arm.exists(), "the fresh fzf start cleared the stale arm");
+    assert!(pair.marker.is_file());
+    pair.stray_key();
+    assert!(pair.marker.is_file());
+    pair.input(LeaseInput::Paste("bet".into()));
+    pair.queried("bet", &["beta"]);
+    assert!(pair.leave("the fresh search stayed up", None) >= 1);
+    assert!(!pair.marker.exists());
+    pair.files_shown();
+}
+
 /// A marker no fzf made draws the leave's copies into Yazi for the bound,
 /// all inert, then the leave stops and says it gave up.
 #[test]
 fn a_forged_marker_draws_inert_copies_for_the_bound() {
     let mut pair = Pair::start("forged", Start::default());
     let files = pair.files_shown();
-    fs::write(&pair.marker, b"").unwrap();
+    fs::write(&pair.marker, b"0-0-0").unwrap();
     pair.request_leave();
-    let start = Instant::now();
-    for tick in 0..3 {
-        assert_eq!(
-            drive_leave(&mut pair.session, true, start + RESEND * tick, &pair.log),
-            Some(LeaveStep::Send)
-        );
-    }
-    assert!(matches!(
-        drive_leave(&mut pair.session, true, start + LEAVE_BOUND, &pair.log),
-        Some(LeaveStep::Expired(detail))
-            if detail.contains("Orbit wrote its key 3 of 3 times")
-    ));
+    let detail = poll_until(
+        "the forged marker bound",
+        WAIT_BOUND,
+        |_| match drive_leave(&mut pair.session, Instant::now(), &pair.log) {
+            Some(LeaveStep::Send) => Err("leave key sent"),
+            Some(LeaveStep::Wait) => Err("waiting for the leave reply"),
+            Some(LeaveStep::Expired(detail)) => Ok(detail),
+            other => panic!("unexpected forged leave step {other:?}"),
+        },
+    )
+    .unwrap();
+    assert!(detail.contains("Orbit wrote its key "), "{detail}");
     assert!(pair.diagnostics().contains("did not leave within 2 s"));
     pair.files_unchanged_after_keys(&files);
 }

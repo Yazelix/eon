@@ -26,6 +26,9 @@ names the old key and its replacement.
   full-colour Codex app icon in place of the unofficial third-party vector,
   keeping the OpenAI Blossom on the Eon Bar quota chip only (`eon-0acni`,
   VEN-C30, `EON-D3`).
+- Hiding a pair, picking a folder for a pending tab, or dismissing a pending tab
+  ends its open quick search, so the next Alt+Z lists folder history added
+  since it opened (eon-quick-search-parity-23y9.7).
 - A startup tab split into columns opens with narrower columns when
   `terminal.columns` would make the window wider than the 8192-pixel surface
   limit and the requested grid fits in one pane, where Venus used to refuse to

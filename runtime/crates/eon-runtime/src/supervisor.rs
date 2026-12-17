@@ -35,14 +35,15 @@ use eon_workspace_protocol::launch::{
 };
 use eon_workspace_protocol::v52::{
     Action, Availability, BusyTerminals, CloseConsent, CloseEnd, CloseScope, CloseTerminal,
-    Editing, Ended, FILES_ENTRY, Failure, Focus, InvokeIntent, LifecycleResponse, PROJECT_ENTRY,
-    Request, Response, Runtime, Screen, SendTarget, Sent, Snapshot, TargetId, TerminalHistory,
+    Editing, Ended, Failure, Focus, InvokeIntent, LifecycleResponse, PROJECT_ENTRY, Request,
+    Response, Runtime, Screen, SendTarget, Sent, Snapshot, TargetId, TerminalHistory,
     TerminalInput, TerminalKey, TerminalText, UntrackedRun, VERSION, WindowEntry, WindowState,
     WorkspaceAction, WorkspaceTarget,
 };
 use orbit_protocol::management::{LeaseInput, ProcessOutcome, Screen as OrbitScreen};
 use std::{
     borrow::Cow,
+    collections::HashSet,
     env,
     ffi::{OsStr, OsString},
     fs,
@@ -2146,6 +2147,8 @@ struct SupervisorState {
     editor_sockets: Sockets,
     edit_queues: Vec<EditorQueue>,
     pair_dispatches: pair::Dispatches,
+    pair_shown: HashSet<String>,
+    pair_ya: Option<PathBuf>,
     visits: Vec<thread::JoinHandle<()>>,
     log: Arc<DiagnosticLog>,
 }
@@ -2212,6 +2215,7 @@ impl SupervisorState {
             editor_sockets,
             log,
         } = carried;
+        let pair_shown = shown_pairs(workspaces.as_ref());
         Self {
             registry_worker,
             registry_pending,
@@ -2249,6 +2253,8 @@ impl SupervisorState {
             editor_sockets,
             edit_queues: Vec::new(),
             pair_dispatches: pair::Dispatches::default(),
+            pair_shown,
+            pair_ya: inputs.managed.shell_bin.as_ref().map(|bin| bin.join("ya")),
             visits: Vec::new(),
             log,
         }
@@ -2320,12 +2326,29 @@ fn fail_edits(streams: impl IntoIterator<Item = Option<UnixStream>>, detail: &st
     }
 }
 
-fn hide_unshown_pairs(workspace: &WorkspaceSet, sessions: &[RunningSession]) {
-    if pair::any_pending() {
-        for (session, shown) in workspace.pairs() {
-            if !shown && let Some(running) = sessions.iter().find(|item| item.id == session) {
-                pair::forget_leave(&pair::marker(&running.endpoint));
-            }
+fn shown_pairs(workspaces: Option<&WorkspaceSet>) -> HashSet<String> {
+    workspaces
+        .into_iter()
+        .flat_map(WorkspaceSet::pairs)
+        .filter(|(_, visible)| *visible)
+        .map(|(session, _)| session.to_owned())
+        .collect()
+}
+
+fn sync_pairs(
+    workspaces: &WorkspaceSet,
+    sessions: &[RunningSession],
+    shown: &mut HashSet<String>,
+    log: &DiagnosticLog,
+) {
+    shown.retain(|session| sessions.iter().any(|running| running.id == *session));
+    for (session, visible) in workspaces.pairs() {
+        if visible {
+            shown.insert(session.to_owned());
+        } else if shown.remove(session)
+            && let Some(running) = sessions.iter().find(|running| running.id == session)
+        {
+            pair::quick_search_hidden(&pair::marker(&running.endpoint), Instant::now(), log);
         }
     }
 }
@@ -2459,7 +2482,6 @@ impl SupervisorState {
                         }
                         other => unreachable!("finish_edit_reuse only stops popups: {other:?}"),
                     })?;
-                    hide_unshown_pairs(ws, &self.sessions);
                     self.workspace_snapshot_in(Some(&reuse.workspace))
                 })
                 .map_or_else(Response::Failure, Response::Snapshot);
@@ -2713,6 +2735,7 @@ impl SupervisorState {
             }
             if let Some(workspaces) = &self.workspaces {
                 self.pane_labels.reconcile(&workspaces.pane_sessions());
+                sync_pairs(workspaces, &self.sessions, &mut self.pair_shown, &self.log);
                 // Follow startup and pending leaves through the pair's fzf
                 // readiness and exit (EON-C18).
                 if pair::any_pending() {
@@ -2721,7 +2744,11 @@ impl SupervisorState {
                         if let Some(running) =
                             self.sessions.iter_mut().find(|item| item.id == session)
                         {
-                            pair::drive_leave(running, shown, now, &self.log);
+                            let step = pair::drive_leave(running, now, &self.log);
+                            if shown && step == Some(pair::LeaveStep::Reopen) {
+                                let (ya, log) = (self.pair_ya.as_deref(), &self.log);
+                                self.pair_dispatches.show(ya, &running.endpoint, log);
+                            }
                             live.push(pair::marker(&running.endpoint));
                         }
                     }
@@ -4901,16 +4928,8 @@ fn dispatch_registered_request(
             )
             .then(|| action.clone());
             let visit = match &action {
-                Action::Workspace(WorkspaceAction::SetTabDirectory { tab, directory }) => {
-                    // A pick ends a starting quick search's grace: it came from
-                    // quick search, which has then ended, or from Files or the CLI.
-                    let pair = workspace
-                        .pair(caller.as_deref(), tab, FILES_ENTRY)
-                        .and_then(|(session, _)| {
-                            state.sessions.iter().find(|running| running.id == session)
-                        })
-                        .map(|running| pair::marker(&running.endpoint));
-                    Some((directory.clone(), pair))
+                Action::Workspace(WorkspaceAction::SetTabDirectory { directory, .. }) => {
+                    Some(directory.clone())
                 }
                 _ => None,
             };
@@ -5058,7 +5077,6 @@ fn dispatch_registered_request(
                     &mut operate,
                 ),
             };
-            hide_unshown_pairs(workspace, &state.sessions);
             if let Some(snapshot) = snapshot {
                 settle_snapshot(
                     &mut state.scrollback,
@@ -5070,20 +5088,24 @@ fn dispatch_registered_request(
                 );
             }
             if result.is_ok()
-                && let Some((directory, pair)) = visit
+                && let Some(directory) = visit
             {
-                if let Some(marker) = pair
-                    && let Err(error) = pair::quick_search_settled(&marker)
-                {
-                    state.log.record(&error);
-                }
                 record_visit(inputs, config, &state.log, &directory, &mut state.visits);
             }
             if result.is_ok()
-                && let Some((switch, id, session, marker, cancel_leave)) = pair_switch
+                && let Some((mut switch, id, session, marker, cancel_leave)) = pair_switch
             {
                 if cancel_leave {
                     pair::forget_leave(&marker);
+                }
+                let sessions = &state.sessions;
+                let blocked = pair::leave_pending(&marker)
+                    || sessions
+                        .iter()
+                        .any(|r| r.id == session && r.leave_key_in_flight());
+                if switch == pair::Switch::ShowQuickSearch && blocked {
+                    pair::quick_search_reopen(&marker, Instant::now());
+                    switch = pair::Switch::None;
                 }
                 let ya = inputs.managed.shell_bin.as_ref().map(|bin| bin.join("ya"));
                 state
@@ -5098,7 +5120,7 @@ fn dispatch_registered_request(
                         .iter_mut()
                         .find(|running| running.id == session)
                 {
-                    pair::drive_leave(running, true, Instant::now(), &state.log);
+                    pair::drive_leave(running, Instant::now(), &state.log);
                 }
             }
             if result.is_ok()
@@ -5111,7 +5133,7 @@ fn dispatch_registered_request(
             {
                 state.log.record(&format!(
                     "session picker {picker} did not take its key: {}",
-                    error.failure.detail
+                    error.detail
                 ));
             }
             if previous_terminal.is_some_and(|before| before != workspace.shown_terminal())
@@ -5503,8 +5525,7 @@ fn terminal_access(request: Request, state: &mut SupervisorState) -> Result<Resp
                         state.agents.send_typing_quiet_ms
                     },
                     &state.log,
-                )
-                .map_err(|failure| failure.failure)?,
+                )?,
                 enter_delay_ms: state.agents.send_enter_delay_ms,
             })
         }
@@ -9781,6 +9802,7 @@ mod tests {
         workspaces: Option<WorkspaceSet>,
         sessions: Vec<sessions::RunningSession>,
     ) -> SupervisorState {
+        let pair_shown = super::shown_pairs(workspaces.as_ref());
         SupervisorState {
             created_build: ADMISSION_GENERATION.into(),
             active_build: ADMISSION_GENERATION.into(),
@@ -9811,6 +9833,8 @@ mod tests {
             editor_sockets: Sockets::default(),
             edit_queues: Vec::new(),
             pair_dispatches: crate::pair::Dispatches::default(),
+            pair_shown,
+            pair_ya: None,
             visits: Vec::new(),
             log: DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon"),
         }
@@ -11131,7 +11155,7 @@ mod tests {
     }
 
     #[test]
-    fn hiding_files_keeps_startup_and_cancels_leave_in_the_action_reply() {
+    fn hiding_files_keeps_startup_and_sends_the_leave_once_ready() {
         use eon_workspace_protocol::v52::Response;
 
         let (root, pair_root) = (TempDir::private(), TempDir::new());
@@ -11161,7 +11185,20 @@ mod tests {
         let starting_at_reply =
             crate::pair::quick_search_state(&marker, Instant::now(), &state.log);
         let leave_at_reply =
-            crate::pair::drive_leave(&mut state.sessions[0], false, Instant::now(), &state.log);
+            crate::pair::drive_leave(&mut state.sessions[0], Instant::now(), &state.log);
+        assert!(
+            pending_at_reply && pending.exists(),
+            "the hide reply cleared the startup ticket"
+        );
+        assert_eq!(starting_at_reply, (true, true));
+        assert_eq!(leave_at_reply, Some(crate::pair::LeaveStep::Wait));
+        assert!(crate::pair::leave_pending(&marker));
+        fs::write(&marker, crate::pair::INITIAL_REQUEST).unwrap();
+        assert_eq!(
+            crate::pair::drive_leave(&mut state.sessions[0], Instant::now(), &state.log),
+            Some(crate::pair::LeaveStep::Send)
+        );
+        assert!(!pending.exists());
         stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap();
         let super::ControlResponse::Workspace(reply) = reply else {
             panic!("hide returned a lifecycle reply");
@@ -11170,12 +11207,6 @@ mod tests {
             matches!(&reply, Response::Snapshot(snapshot) if snapshot.tabs[0].selected_popup.is_none()),
             "{reply:?}"
         );
-        assert!(
-            pending_at_reply,
-            "the hide reply cleared the startup ticket"
-        );
-        assert_eq!(starting_at_reply, (true, true));
-        assert_eq!(leave_at_reply, None);
     }
 
     /// A pending first pane, as an Update restores a picker window with no

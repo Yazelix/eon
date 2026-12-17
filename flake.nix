@@ -961,11 +961,40 @@
               return true
             end
 
+            -- Publishes a ticket through a fresh sibling temp file and rename, so a
+            -- leftover symlink or FIFO at `path` is replaced without ever being opened.
+            local published = 0
+            local function publish(path, content)
+              published = published + 1
+              local tmp = string.format("%s.%d.%d.%d.tmp", path, os.time(), published, math.random(0, 999999))
+              os.remove(tmp)
+              local file, err = io.open(tmp, "w")
+              if not file then error("cannot record quick search request: " .. tostring(err)) end
+              local wrote, write_err = file:write(content)
+              local closed, close_err = file:close()
+              if not wrote then
+                os.remove(tmp)
+                error("cannot record quick search request: " .. tostring(write_err))
+              end
+              if not closed then
+                os.remove(tmp)
+                error("cannot record quick search request: " .. tostring(close_err))
+              end
+              local renamed, rename_err = os.rename(tmp, path)
+              if not renamed then
+                os.remove(tmp)
+                error("cannot record quick search request: " .. tostring(rename_err))
+              end
+            end
+
             -- One quick search at a time: Yazi would queue a second behind the shown one and
-            -- show it when the first ends.
-            local claim = ya.sync(function(state, token, request)
+            -- show it when the first ends. A tokenless Files Tab search records its own
+            -- unique pending ticket, holding its token and the `armed` line that fzf's start
+            -- action renames onto the marker, so Runtime can observe its startup and
+            -- disable reopening without colliding with another invocation.
+            local claim = ya.sync(function(state, marker, token, request)
               -- The supervisor may have cancelled while this call waited for Yazi.
-              if token and token ~= "initial" and not pending(request) then return "cancelled" end
+              if token and not pending(request) then return "cancelled" end
               if state.searching then
                 if token and state.closing then
                   state.reopen = token
@@ -973,8 +1002,16 @@
                 end
                 return "rejected"
               end
+              local files_token
+              if not token and marker then
+                state.files_sequence = (state.files_sequence or 0) + 1
+                files_token = string.format("%d-%d-%06d",
+                  os.time(), state.files_sequence, math.random(0, 999999))
+                request = ticket(marker, files_token)
+                publish(request, files_token .. "\narmed\n")
+              end
               state.searching = true
-              return "claimed"
+              return "claimed", request, files_token
             end)
             local closing = ya.sync(function(state, marker, request)
               state.closing = true
@@ -995,7 +1032,7 @@
               if n and n >= 3 and n <= 125 then return n end
             end
 
-            local function search(marker, token, request)
+            local function search(marker, token, fzf_token, request)
               -- A marker an earlier fzf left says nothing: it goes before anything here can
               -- fail, so a failed search never leaves the runtime taking Files for quick
               -- search.
@@ -1006,10 +1043,15 @@
                 :stderr(Command.NULL)
                 :spawn()
               if not history then return fail(err) end
+              if request and not pending(request) then
+                history:start_kill()
+                history:wait()
+                return
+              end
 
-              -- The runtime's fzf arguments, one per line: fzf's start action creates the
-              -- marker that tells the runtime quick search is up, and its reserved key ends
-              -- fzf with $EON_QUICK_LEAVE_STATUS to switch to Files.
+              -- The runtime's fzf arguments, one per line: fzf's start action publishes the
+              -- armed ready marker that tells the runtime quick search is up, and its
+              -- reserved key ends fzf with $EON_QUICK_LEAVE_STATUS to switch to Files.
               local arguments = {}
               local leave_status = marker and parse_leave_status(os.getenv("EON_QUICK_LEAVE_STATUS")) or nil
               if marker then
@@ -1033,7 +1075,7 @@
                   .. "--footer='Enter Use · Tab Browse from here · Esc Close' "
                   .. "--footer-border=none --color=footer:-1")
                 :env("FZF_DEFAULT_OPTS_FILE", "")
-                :env("EON_QUICK_TOKEN", token or "")
+                :env("EON_QUICK_TOKEN", fzf_token or "")
                 :stdin(history:take_stdout())
                 :stdout(Command.PIPED)
                 :stderr(Command.PIPED)
@@ -1081,16 +1123,24 @@
               local marker = os.getenv("EON_QUICK_MARKER")
               if marker == "" then marker = nil end
               local token = job and job.args[1]
+              if token == "" then token = nil end
               local request = ticket(marker, token)
-              local claimed, disposition = pcall(claim, token, request)
-              if claimed and (disposition == "queued" or disposition == "cancelled") then return end
-              if not claimed or disposition == "rejected" then
-                if request then os.remove(request) end
-                if not claimed then fail(disposition) end
+              local claimed, disposition, claimed_request, files_token =
+                pcall(claim, marker, token, request)
+              if not claimed then
+                if token and request then os.remove(request) end
+                fail(disposition)
                 return
               end
+              if disposition == "queued" or disposition == "cancelled" then return end
+              if disposition ~= "claimed" then
+                -- Only a ticketed request is Runtime's own pending file to remove.
+                if token and request then os.remove(request) end
+                return
+              end
+              request = claimed_request
 
-              local ok, err = pcall(search, marker, token, request)
+              local ok, err = pcall(search, marker, token, files_token or token, request)
               if not ok and marker then os.remove(marker) end
               if request then os.remove(request) end
               local reopen = release()
