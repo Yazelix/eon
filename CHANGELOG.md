@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- IME commits reach the terminal as completed text even while Alt or other
+  modifiers are held (`eon-0gw3n`).
 - Tabs and `eon session --json` report the authoritative launch-directory bytes
   in the launching shell's logical `$PWD` spelling when that absolute path has
   no `.` or `..` segments, stays within the path length bound, and names the

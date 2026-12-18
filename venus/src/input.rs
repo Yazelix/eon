@@ -303,7 +303,8 @@ impl InputState {
                 Ok(Some(ClientMessage::Key(KeyEvent {
                     action: KeyAction::Press,
                     key: PhysicalKey::UNIDENTIFIED,
-                    modifiers: self.modifiers,
+                    // The input method has already resolved the commit's text.
+                    modifiers: Modifiers::empty(),
                     consumed_modifiers: Modifiers::empty(),
                     composing: false,
                     text: Some(text),
@@ -1436,17 +1437,32 @@ mod tests {
 
     #[test]
     fn ime_distinguishes_committed_rejected_and_state_only_text() {
+        use orbit_protocol::session::{decode_client_message, encode_client_message};
+
         let mut input = InputState::default();
         assert_eq!(input.ime(Ime::Enabled), Ok(None));
+        input.set_modifiers(ModifiersState::ALT);
         assert_eq!(input.ime(Ime::Preedit("a".into(), Some((1, 1)))), Ok(None));
         assert_eq!(input.preedit(), "a");
-        let Ok(Some(ClientMessage::Key(event))) = input.ime(Ime::Commit("啊".into())) else {
+        let message = input.ime(Ime::Commit("é".into())).unwrap().unwrap();
+        let wire = encode_client_message(&message).unwrap();
+        // The standalone Venus package has no Orbit executable in its check closure.
+        if std::env::var("EON_TEST_SANDBOX").as_deref() == Ok("1") {
+            assert_ime_pty_bytes(&wire);
+        }
+        let ClientMessage::Key(event) = decode_client_message(&wire).unwrap() else {
             panic!("expected a semantic key commit");
         };
         assert_eq!(event.key, PhysicalKey::UNIDENTIFIED);
-        assert_eq!(event.text.as_deref(), Some("啊"));
+        assert_eq!(event.action, KeyAction::Press);
+        assert_eq!(event.text.as_deref(), Some("é"));
+        assert_eq!(event.modifiers, Modifiers::empty());
+        assert_eq!(event.consumed_modifiers, Modifiers::empty());
+        assert_eq!(event.unshifted_codepoint, None);
         assert!(!event.composing);
+        assert_eq!(input.modifiers(), Modifiers::ALT);
         assert!(input.preedit().is_empty());
+        input.set_modifiers(ModifiersState::empty());
         assert_eq!(input.ime(Ime::Preedit("stale".into(), None)), Ok(None));
         assert_eq!(input.ime(Ime::Disabled), Ok(None));
         assert!(input.preedit().is_empty());
@@ -1468,6 +1484,96 @@ mod tests {
             assert_eq!(input.ime(Ime::Commit(rejected)), Err(IME_REJECTED));
             assert!(input.preedit().is_empty());
         }
+    }
+
+    fn assert_ime_pty_bytes(wire: &[u8]) {
+        use orbit_protocol::session::encode_client_message;
+        use std::{
+            env, fs,
+            io::{
+                ErrorKind::{ConnectionRefused, Interrupted, NotFound, TimedOut, WouldBlock},
+                Write,
+            },
+            os::unix::fs::DirBuilderExt,
+            path::PathBuf,
+            process::{Command, Stdio},
+            thread,
+            time::{Duration, Instant},
+        };
+
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let name = format!("ime-{}", std::process::id());
+        let root = env::var_os("XDG_RUNTIME_DIR")
+            .map(|parent| PathBuf::from(parent).join(&name))
+            .filter(|root| {
+                root.is_absolute() && eon_process::socket::socket_path_fits(&root.join("o"))
+            })
+            .unwrap_or_else(|| PathBuf::from("/tmp").join(name));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let fixture = Fixture(root);
+        let root = &fixture.0;
+        let (endpoint, ready, capture) = (root.join("o"), root.join("ready"), root.join("bytes"));
+        let mut command = Command::new(env::var_os("ORBIT_BIN").expect("eon-test provides Orbit"));
+        command
+            .arg("serve")
+            .arg(&endpoint)
+            .args([
+                "--",
+                "sh",
+                "-c",
+                r#"stty raw -echo min 0 time 200 &&
+printf ready > "$1.tmp" && mv "$1.tmp" "$1" &&
+exec dd bs=1 count=3 > "$2" 2>/dev/null"#,
+                "ime",
+            ])
+            .args([&ready, &capture])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        thread::scope(|scope| {
+            let host = scope.spawn(|| {
+                eon_process::run(
+                    &mut command,
+                    &eon_process::Limits::new(Duration::from_secs(45), 65536),
+                )
+            });
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut peer = loop {
+                assert!(
+                    Instant::now() < deadline && !host.is_finished(),
+                    "IME fixture did not become ready"
+                );
+                if ready.exists() {
+                    match eon_process::socket::connect_unix_stream(&endpoint) {
+                        Ok(peer) => break peer,
+                        Err(error) => match error.kind() {
+                            NotFound | ConnectionRefused | Interrupted | WouldBlock | TimedOut => {}
+                            _ => panic!("IME fixture connection failed: {error}"),
+                        },
+                    }
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                thread::sleep(remaining.min(Duration::from_millis(10)));
+            };
+            peer.set_write_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let requests = [
+                encode_client_message(&ClientMessage::Hello).unwrap(),
+                wire.to_vec(),
+                encode_client_message(&ClientMessage::Paste(vec![b'!'])).unwrap(),
+            ];
+            peer.write_all(&requests.concat()).unwrap();
+            let output = host.join().unwrap().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        });
+        let bytes = fs::read(capture).unwrap();
+        assert_eq!(bytes, "é!".as_bytes());
     }
 
     #[test]

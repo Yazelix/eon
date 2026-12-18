@@ -2086,6 +2086,14 @@ worker's SIGKILL with the HUP-ignoring shell. With the decision pipe left out
 of the wait the peers stay connected, and with the observer told Exited, as
 after a termination signal, the case fails (sensitivity checks).
 
+`encoder_error_contains_the_pty_child` injects EIO at the key encoder after
+a valid attached-client key request and runs the real host through failure
+cleanup. It checks that the HUP-ignoring direct PTY child is reaped and the
+socket disappears before the child's natural-completion marker is written.
+A host that waits for natural exit fails the marker check. Skipping
+containment leaves the child unreaped, and disarming the injection returns
+ordinary child exit (sensitivity checks).
+
 The host's own SIGKILL runs none of its cleanup. The
 containment check SIGKILLs the host with both peers attached and a shell child
 that exits on SIGHUP: each peer's connection ends with nothing to read, the

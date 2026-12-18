@@ -17,6 +17,11 @@ use libghostty_vt::{
 use orbit_protocol::session::{self, ClientMessage, VerticalDirection};
 use std::io;
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_KEY_ENCODING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn encode_input(
     terminal: &Terminal<'static, '_>,
     surface: session::SurfaceSize,
@@ -49,6 +54,10 @@ pub(crate) fn encode_input(
             let mut encoder = KeyEncoder::new().map_err(|_| errno(libc::EIO))?;
             encoder.set_options_from_terminal(terminal);
             let mut output = Vec::new();
+            #[cfg(test)]
+            if FAIL_KEY_ENCODING.replace(false) {
+                return Err(errno(libc::EIO));
+            }
             encoder
                 .encode_to_vec(&event, &mut output)
                 .map_err(|_| errno(libc::EIO))?;
@@ -169,6 +178,22 @@ pub(crate) fn wheel_direction(button: Option<session::MouseButton>) -> Option<Ve
 mod tests {
     use super::*;
 
+    fn key(
+        key: session::PhysicalKey,
+        text: Option<String>,
+        unshifted_codepoint: Option<char>,
+    ) -> ClientMessage {
+        ClientMessage::Key(session::KeyEvent {
+            action: session::KeyAction::Press,
+            key,
+            modifiers: session::Modifiers::empty(),
+            consumed_modifiers: session::Modifiers::empty(),
+            composing: false,
+            text,
+            unshifted_codepoint,
+        })
+    }
+
     #[test]
     fn canonical_input_uses_libghostty_encoding() {
         let mut terminal = Terminal::new(8, 2).unwrap();
@@ -183,17 +208,6 @@ mod tests {
             padding_bottom: 0,
             padding_left: 0,
             padding_right: 0,
-        };
-        let key = |key, text, unshifted_codepoint| {
-            ClientMessage::Key(session::KeyEvent {
-                action: session::KeyAction::Press,
-                key,
-                modifiers: session::Modifiers::empty(),
-                consumed_modifiers: session::Modifiers::empty(),
-                composing: false,
-                text,
-                unshifted_codepoint,
-            })
         };
         let mouse = |action, button| {
             ClientMessage::Mouse(session::MouseEvent {
@@ -220,6 +234,21 @@ mod tests {
         );
         assert!(encode(&terminal, ClientMessage::Paste(Vec::new())).is_empty());
 
+        for mode in [
+            "\x1b[?1036h",
+            "\x1b[?1036l",
+            "\x1b[>4;2m",
+            "\x1b[>1u",
+            "\x1b[>31u",
+        ] {
+            let mut terminal = Terminal::new(8, 2).unwrap();
+            terminal.vt_write(mode.as_bytes());
+            for text in ["é", "日本"] {
+                let commit = key(session::PhysicalKey::UNIDENTIFIED, Some(text.into()), None);
+                assert_eq!(encode(&terminal, commit), text.as_bytes(), "mode {mode:?}");
+            }
+        }
+
         // Without mouse tracking the child hears nothing; with SGR tracking a
         // press, release and wheel name the cell under the pointer.
         let left = Some(session::MouseButton::Left);
@@ -243,6 +272,83 @@ mod tests {
             ),
             b"\x1b[<64;3;2M"
         );
+    }
+
+    #[test]
+    fn encoder_error_contains_the_pty_child() {
+        use crate::test_support::{FORK_AND_SOCKET_TEST, TestDir, code};
+        use eon_test_support::{poll_until, wait_unix_connect};
+        use rustix::process::{
+            Pid, Signal, WaitId, WaitIdOptions, WaitOptions, kill_process, waitid, waitpid,
+        };
+        use std::{fs, io::Write, path::Path, thread, time::Duration};
+
+        struct Disarm;
+        impl Drop for Disarm {
+            fn drop(&mut self) {
+                FAIL_KEY_ENCODING.set(false);
+            }
+        }
+
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        eon_test_support::require_test_sandbox();
+        let dir = TestDir::new();
+        let (endpoint, ready) = (dir.join("o"), dir.join("ready"));
+        let completed = dir.join("completed");
+        let args = [
+            "serve".into(),
+            endpoint.clone().into_os_string(),
+            "--".into(),
+            "bash".into(),
+            "-c".into(),
+            r#"trap '' HUP
+printf '%s\n' "$$" > "$1.tmp" && mv "$1.tmp" "$1" || exit 1
+IFS= read -r -t 30 _ || :
+printf done > "$2""#
+                .into(),
+            "fixture".into(),
+            ready.clone().into_os_string(),
+            completed.clone().into_os_string(),
+        ];
+        let _disarm = Disarm;
+        FAIL_KEY_ENCODING.set(true);
+        let timeout = Duration::from_secs(15);
+        let (result, (pid, _peer)) = thread::scope(|scope| {
+            let client = scope.spawn(|| {
+                let pid =
+                    poll_until("PTY child ready", timeout, |_| fs::read_to_string(&ready)).unwrap();
+                let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+                let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+                assert!(waitid(WaitId::Pid(pid), flags).unwrap().is_none());
+                let mut peer = wait_unix_connect(&endpoint, timeout).unwrap();
+                peer.set_write_timeout(Some(timeout)).unwrap();
+                let requests = [
+                    ClientMessage::Hello,
+                    key(session::PhysicalKey::A, Some("a".into()), Some('a')),
+                ];
+                let wire = requests
+                    .map(|message| session::encode_client_message(&message).unwrap())
+                    .concat();
+                peer.write_all(&wire).unwrap();
+                (pid, peer)
+            });
+            let result = crate::host::run(Path::new(env!("ORBIT_BUILT_WORKER")), &args);
+            (result, client.join().unwrap())
+        });
+        let waited = waitpid(Some(pid), WaitOptions::NOHANG);
+        if matches!(waited, Ok(None)) {
+            let signal = kill_process(pid, Signal::KILL);
+            waitpid(Some(pid), WaitOptions::empty()).unwrap();
+            assert!(matches!(signal, Ok(()) | Err(rustix::io::Errno::SRCH)));
+        }
+        assert!(
+            matches!(waited, Err(rustix::io::Errno::CHILD)),
+            "PTY child still owned: {waited:?}"
+        );
+        assert!(!completed.exists(), "PTY child completed naturally");
+        assert!(!FAIL_KEY_ENCODING.get(), "key encoder was not reached");
+        assert_eq!(code(result), Some(libc::EIO));
+        assert!(!endpoint.exists());
     }
 
     #[test]
