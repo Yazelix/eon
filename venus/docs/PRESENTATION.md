@@ -684,9 +684,11 @@ hollow. The stroke follows popup cards' neutral `border_width`, reduced only
 when it would fill the smaller squares. The mark takes the title color and
 the stale-row palette (`eon-5bft1`, Lucca's "1 ok, do it" approval).
 Row text retains at least 4.5:1 contrast against the terminal or highlight
-background, including stale text. Resting light rows use the light palette.
-When the painted backdrop range cannot support 4.5:1 with one ink colour,
-resting light row text adapts to the nominal terminal colour. The mark's size
+background, including stale text. Resting rows use the palette matching their
+card, light or dark, and their text reads at 4.5:1 on the card composited at
+the configured background opacity over both a black and a white desktop. When
+the painted backdrop range cannot support 4.5:1 with one ink colour, resting
+row text adapts to the nominal terminal colour. The mark's size
 scales with the sidebar font. The current row has a one-physical-pixel outline
 in the configured focus colour, adapted only as needed for 3:1 against the
 sidebar background, with no selection fill. Hover or keyboard focus adds the

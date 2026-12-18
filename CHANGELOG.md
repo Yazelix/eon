@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Stale Agents sidebar row details on a dark translucent card stay readable at
+  4.5:1 contrast over a light window or white desktop (`eon-stdso`, VEN-C30).
 - Eon Bar CPU, RAM, disk and GPU percentage chips reserve room for `100%`, so
   full utilization no longer widens a chip or shifts the bar (`eon-oi3qk`,
   VEN-C21).

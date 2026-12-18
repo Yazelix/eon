@@ -254,12 +254,20 @@ pub(crate) fn scroll_thumb(
 
 type PaletteRole = fn(&palette::Palette) -> SceneColor;
 
+/// Resolve a palette text role on `backing` across both desktop extremes, falling back to nominal.
+fn resolved_text_ink(backing: Backing, role: PaletteRole) -> SceneColor {
+    let seed = role(backing.palette());
+    adapt_outside(seed, backing, 4.5)
+        .unwrap_or_else(|| blend_to_contrast(seed, backing.nominal(), 4.5))
+}
+
 /// Resolve a palette text role on `backing` (light roles across both desktop extremes on light cards).
 fn card_text_ink(backing: Backing, role: PaletteRole) -> SceneColor {
-    let light = contrast_extreme(backing.nominal()) == grey(0);
-    let seed = role(backing.palette());
-    let adapted = light.then(|| adapt_outside(seed, backing, 4.5)).flatten();
-    adapted.unwrap_or_else(|| blend_to_contrast(seed, backing.nominal(), 4.5))
+    if contrast_extreme(backing.nominal()) == grey(0) {
+        resolved_text_ink(backing, role)
+    } else {
+        blend_to_contrast(role(backing.palette()), backing.nominal(), 4.5)
+    }
 }
 
 /// Card heading ink (`Agents`, popup) and whether it needs an opaque bar backing.
@@ -1139,7 +1147,7 @@ fn push_attention_row_surface(
     } else {
         (|p| p.primary_text, |p| p.secondary_text)
     };
-    let ink = |r| card_text_ink(backing, r);
+    let ink = |r| resolved_text_ink(backing, r);
     (ink(title), ink(detail), backing)
 }
 
@@ -6800,6 +6808,12 @@ mod tests {
         assert_eq!(scene.sidebar_rows().len(), 2);
         let mut row = scene.sidebar_rows()[0].clone();
         assert!(row.popup_marker.is_some());
+        let [mid, white] = [128, 255].map(grey);
+        let dark = palette::DARK.terminal_fallback;
+        for srgb in [true, false] {
+            let over_white = Backing::card(dark, 0.8, srgb).surfaces()[1];
+            assert!(contrast_ratio(palette::DARK.tertiary_text, over_white) < 4.5);
+        }
         for focus in focus_colors() {
             for (focused, current, hovered, dimmed) in
                 (0..16).map(|bits| (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0))
@@ -6807,10 +6821,9 @@ mod tests {
                 row.focused = focused;
                 row.current = current;
                 row.glyph.dimmed = dimmed;
-                let [mid, white] = [128, 255].map(grey);
-                let dark = palette::DARK.terminal_fallback;
                 for surface in [
                     Backing::card(dark, 0.8, true),
+                    Backing::card(dark, 0.8, false),
                     Backing::card(white, 0.8, true),
                     Backing::card(white, 0.8, false),
                     Backing::card(mid, 0.8, true),
@@ -6849,8 +6862,8 @@ mod tests {
                     } else {
                         surface
                     };
-                    let light = !focused && !hovered && background != dark;
-                    let roles = if light {
+                    let resting = !focused && !hovered;
+                    let roles = if resting {
                         surface.palette()
                     } else {
                         &palette::DARK
@@ -6863,16 +6876,27 @@ mod tests {
                         [roles.primary_text, roles.secondary_text]
                     };
                     for (text, seed) in [popup.0.0, popup.0.1].into_iter().zip(seeds) {
-                        if light && background != mid {
+                        if resting && background != mid {
                             for painted in surface.surfaces() {
-                                assert!(contrast_ratio(text, painted) >= 4.5, "{painted:?}");
+                                let ratio = contrast_ratio(text, painted);
+                                assert!(ratio >= 4.5, "{text:?} on {painted:?}: {ratio:.2}:1");
                             }
-                            assert!(background != white || text == seed, "{text:?}");
+                            // Only the stale detail on a translucent dark card may leave its seed.
+                            let lifted = seed == palette::DARK.tertiary_text
+                                && matches!(surface, Backing::Translucent(..));
+                            let pinned = [white, dark].contains(&background) && !lifted;
+                            assert!(!pinned || text == seed, "{text:?}");
                         } else {
                             assert_eq!(text, blend_to_contrast(seed, backing.nominal(), 4.5));
                         }
                     }
                     assert_eq!(popup.0.2, backing);
+                    if resting && dimmed && !current && background == dark {
+                        for painted in surface.surfaces() {
+                            let ratio = |ink| contrast_ratio(ink, painted);
+                            assert!(ratio(popup.0.1) < ratio(popup.0.0), "{painted:?}");
+                        }
+                    }
                 }
             }
         }
