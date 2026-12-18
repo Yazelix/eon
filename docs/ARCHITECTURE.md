@@ -569,24 +569,26 @@ through dogfooding. Direct distribution has its own activation gate.
 
 ## Remote access
 
-**Status: planned and unproved; no contract.** On 2026-10-15 the user chose
-SSH as Eon's remote path: a user keeps Eon's window on a local Wayland desktop
-while terminals, editor, Git and agents run on a headless Linux server. Eon
+**Status: EON-C38 persistent workspace identity and host registry implemented.
+SSH attach and the remote supervisor planned and unproved (reserved EON-C34).**
+On 2026-10-15 the user chose SSH as Eon's remote path. A local Eon window
+keeps Venus on a local desktop while the supervisor, terminals, editor, Git
+and agents run on a headless Linux server over SSH-forwarded sockets. Eon
 opens no network listener and owns no login, authentication or encryption.
-`eon-remote-ssh-x7dr` owns the candidate shapes (a Waypipe-forwarded window
-first and, only if that falls short, a local Venus with a remote supervisor
-over SSH-forwarded sockets), their measurements, and keeping remote work alive
-after the SSH session ends. EON-C15 currently excludes both logout survival and
-remote authority.
+`eon-remote-workspaces-52i4` owns the plan. Slice 2a
+(`eon-remote-workspaces-52i4.5`) implements the identity and host registry.
+Its slice 2b local session recovery draft
+([`LOCAL-SESSION-RECOVERY.md`](LOCAL-SESSION-RECOVERY.md)) is under review.
+Remote launch, SSH attach and the remote supervisor remain planned and
+unproved. EON-C15 excludes logout survival and remote authority.
 
 | Owner | Responsibility |
 |---|---|
 | OpenSSH | Reachability, authentication, encryption, host configuration, keys and jump hosts |
-| Waypipe | Candidate external tool for the first shape: Wayland forwarding, buffer transfer and compression |
 | Eon | Remote launch policy and disconnect-versus-Stop policy |
-| Eon Runtime | Supervisor start on the server (headless start open in `eon-remote-ssh-x7dr.3`) and any Eon-owned survival mechanism (open in `eon-remote-ssh-x7dr.2`) |
-| Orbit | Terminal authority over local Unix sockets; any row-patch protocol for slow links is a separate decision |
-| Venus | Presentation of the session, including the attached machine if Venus stays local |
+| Eon Runtime | Remote supervisor start on the server, persistent workspace identity and host registry (EON-C38), and any Eon-owned survival mechanism |
+| Orbit | Terminal authority over local Unix sockets. Any row-patch protocol for slow links is a separate decision |
+| Venus | Local window presentation of sessions attached to a remote host |
 
 ## Path to Rune-only rendering
 
