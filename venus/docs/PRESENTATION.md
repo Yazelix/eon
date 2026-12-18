@@ -202,13 +202,11 @@ those integrations.
   whatever the terminal font and its fallbacks; hover and accessibility name
   each reading in words. Percentages use the interface font, like quota chips
   and tab labels. Each reading reserves the widest percentage from 0% through
-  99% for that font and scale. Each reading or quota icon is centred in a
-  font-size square at the chip's left inset. The label starts one shared gap
-  after the square (6 logical pixels).
-  Chip widths and neighbouring items stay put below 100%. At exactly 100%,
-  that chip widens to fit the extra digit and the right-anchored bar reflows:
-  it and the chips to its left move by that digit's width. Each icon keeps
-  the same inset inside its chip; the bar shrinks back when use falls below 100%.
+  100% for that font and scale, so its slot keeps that width at every reading,
+  including 100%. Chip widths and neighbouring items never move as readings
+  change. Each reading or quota icon is centred in a font-size square at the
+  chip's left inset. The label starts one shared gap after the square (6
+  logical pixels). Each icon keeps the same inset inside its chip.
   Accessibility says, for example, `CPU use 12% across 16 logical CPUs, over
   the last 2 seconds` and `RAM use 43%, 13.5 GiB of 31.3 GiB`; hover lists
   `CPU` then `16 logical CPUs`, and `RAM` then `13.5 GiB used of 31.3 GiB`, the

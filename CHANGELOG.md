@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Eon Bar CPU, RAM, disk and GPU percentage chips reserve room for `100%`, so
+  full utilization no longer widens a chip or shifts the bar (`eon-oi3qk`,
+  VEN-C21).
 - IME commits reach the terminal as completed text even while Alt or other
   modifiers are held (`eon-0gw3n`).
 - Google quota chips in the Eon Bar show Google's official unaltered Gemini

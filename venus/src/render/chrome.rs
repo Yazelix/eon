@@ -1768,7 +1768,7 @@ fn push_bar_control_surface(
 }
 
 pub(super) fn measure_reading_width(fonts: &mut FontSystem, metrics: CellMetrics) -> f32 {
-    (0..100)
+    (0..=100)
         .map(|percent| fit_header_text(fonts, metrics, &format!("{percent}%"), f32::INFINITY).1)
         .fold(0.0, f32::max)
 }
@@ -2031,7 +2031,7 @@ impl Renderer {
         );
     }
 
-    /// The widest bar percentage for this renderer's current fonts, metrics and scale.
+    /// The widest bar percentage through 100% for this renderer's current fonts, metrics and scale.
     pub fn reading_width(&self) -> f32 {
         self.reading_width
     }
@@ -9125,7 +9125,7 @@ mod tests {
                 let cell_font = fitted_cell_font(&mut fonts, metrics, None, false);
                 let widest = measure_reading_width(&mut fonts, metrics);
                 let mut measured_max: f32 = 0.0;
-                for percent in 0..100 {
+                for percent in 0..=100 {
                     let value = format!("{percent}%");
                     let buffer = shape_styled_text(
                         &mut fonts,
@@ -9147,8 +9147,7 @@ mod tests {
                 }
                 assert_eq!(measured_max, widest);
                 let full = fit_header_text(&mut fonts, metrics, "100%", f32::INFINITY).1;
-                let digit = fit_header_text(&mut fonts, metrics, "0", f32::INFINITY).1;
-                assert!((full - widest - digit).abs() < 0.01);
+                assert!((full - widest).abs() < 0.01);
             }
         }
     }
@@ -9481,9 +9480,7 @@ mod tests {
                             .map(|chip| chip.as_ref().unwrap().rect),
                     )
                     .collect();
-                if readings[3] < 100
-                    && let Some(previous) = previous.replace(rects.clone())
-                {
+                if let Some(previous) = previous.replace(rects.clone()) {
                     assert_eq!(previous, rects);
                 }
                 let gaps: Vec<_> = KINDS
@@ -9504,6 +9501,87 @@ mod tests {
                     expected - 1.0
                 );
             }
+        }
+    }
+
+    #[test]
+    fn reading_chips_fit_at_1280x800_and_stay_put_at_100_percent() {
+        use crate::{BarItem, EonBar, HeaderText, WorkspaceScene};
+        let snapshot = crate::scene::tests::bar::one_pane_snapshot();
+        let items = [BarItem::Cpu, BarItem::Ram, BarItem::Disk];
+        let mut fonts = FontSetup::new(&FontSettings::default()).unwrap();
+        fonts
+            .set_header_font_file(std::path::Path::new(
+                &std::env::var_os("EON_VENUS_TEST_SANS_FONT")
+                    .expect("run in nix develop with the exact packaged sans fixture"),
+            ))
+            .unwrap();
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let size = PhysicalSize::new(1280, 800);
+        let mut renderer = Renderer::hosted(
+            device,
+            queue,
+            wgpu::TextureFormat::Rgba8Unorm,
+            (size.width, size.height),
+            1.0,
+            fonts,
+        )
+        .unwrap();
+        let metrics = renderer.metrics();
+        let mut previous = None;
+        for [cpu_percent, ram_percent, disk_percent] in [[99, 99, 99], [100, 100, 100]] {
+            let cpu = crate::CpuUse {
+                percent: cpu_percent,
+                label: format!("{} {cpu_percent}%", crate::system::CPU_ICON),
+                tooltip: String::new(),
+                description: String::new(),
+                load: Load::Normal,
+            };
+            let ram = crate::RamUse::parse(&format!(
+                "MemTotal: 100 kB\nMemAvailable: {} kB\n",
+                100 - ram_percent
+            ))
+            .unwrap();
+            let disk =
+                crate::DiskUse::of(100, 100 - disk_percent, 100 - disk_percent, 4096, "/").unwrap();
+            let workspace = WorkspaceScene::from_snapshot_with_bar(
+                &snapshot,
+                EonBar {
+                    items: &items,
+                    cpu: Some(&cpu),
+                    ram: Some(&ram),
+                    disk: Some(&disk),
+                    ..EonBar::default()
+                },
+                size,
+                metrics,
+                0.0,
+                0.0,
+                |kind, text| match kind {
+                    HeaderText::Reading => (text.to_owned(), renderer.reading_width()),
+                    HeaderText::Fact => renderer.measure_header_text(text),
+                    _ => renderer.fit_tab_text(text),
+                },
+                None,
+            );
+            let chips = [
+                workspace.cpu.as_ref().expect("CPU chip fits at 1280x800"),
+                workspace.ram.as_ref().expect("RAM chip fits at 1280x800"),
+                workspace.disk.as_ref().expect("disk chip fits at 1280x800"),
+            ]
+            .map(|chip| chip.rect);
+            assert!(workspace.drag_region.width >= 0.0);
+            assert!(chips[0].left >= workspace.drag_region.right() - 0.01);
+            for pair in chips.windows(2) {
+                assert!(pair[0].right() <= pair[1].left + 0.01);
+            }
+            assert!(chips[2].right() <= workspace.controls[1].rect.left + 0.01);
+            assert!(chips.iter().all(|rect| rect.left >= workspace.header.left
+                && rect.right() <= workspace.header.right() + 0.01));
+            if let Some(previous) = previous {
+                assert_eq!(chips, previous, "readings must not move chips");
+            }
+            previous = Some(chips);
         }
     }
 
@@ -9733,15 +9811,10 @@ mod tests {
                         assert_eq!(value.bound_left, (value_left - 0.5).ceil() as i32);
                         (chip.rect, icon.left, padded_right)
                     });
-                    if readings.iter().all(|percent| *percent < 100) {
-                        if let Some(previous) = previous {
-                            assert_eq!(
-                                positions, previous,
-                                "readings below 100% must not move chips"
-                            );
-                        }
-                        previous = Some(positions);
+                    if let Some(previous) = previous {
+                        assert_eq!(positions, previous, "readings must not move chips");
                     }
+                    previous = Some(positions);
                 }
             }
             let snapshot = crate::scene::tests::bar::google_snapshot();

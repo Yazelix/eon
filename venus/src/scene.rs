@@ -634,7 +634,7 @@ pub enum HeaderText<'a> {
     Tab(&'a str),
     /// An exact Eon Bar fact.
     Fact,
-    /// The widest percentage below 100%, cached for the renderer typography and scale.
+    /// The widest percentage through 100%, cached for the renderer typography and scale.
     Reading,
     /// Text fitted to at most this many pixels.
     Fit(f32),
@@ -4489,9 +4489,7 @@ impl WorkspaceScene {
         // readings also need every quota chip shown.
         let shown = |item| bar.items.contains(&item);
         let reading = |item| quotas.len() == quota_count && shown(item);
-        let value_width = header_text(HeaderText::Reading, "99%").1;
-        // Cache 100% too, so measurement replay can handle reaching it without a cache miss.
-        let full_value_width = header_text(HeaderText::Fact, "100%").1.max(value_width);
+        let value_width = header_text(HeaderText::Reading, "100%").1;
         let mut labels = [
             bar.cpu.filter(|_| reading(BarItem::Cpu)).map(|cpu| {
                 (
@@ -4499,7 +4497,6 @@ impl WorkspaceScene {
                     cpu.tooltip.clone(),
                     cpu.description.clone(),
                     cpu.load,
-                    cpu.percent,
                 )
             }),
             bar.ram.filter(|_| reading(BarItem::Ram)).map(|ram| {
@@ -4508,7 +4505,6 @@ impl WorkspaceScene {
                     ram.tooltip.clone(),
                     ram.description.clone(),
                     ram.load,
-                    ram.percent,
                 )
             }),
             bar.disk.filter(|_| reading(BarItem::Disk)).map(|disk| {
@@ -4517,7 +4513,6 @@ impl WorkspaceScene {
                     disk.tooltip.clone(),
                     disk.description.clone(),
                     disk.load,
-                    disk.percent,
                 )
             }),
             bar.gpu.filter(|_| reading(BarItem::Gpu)).map(|gpu| {
@@ -4526,32 +4521,25 @@ impl WorkspaceScene {
                     gpu.tooltip.clone(),
                     gpu.description.clone(),
                     Load::Normal,
-                    gpu.percent,
                 )
             }),
         ]
         .map(|label| {
-            label.map(
-                |(label, tooltip, description, load, percent)| WorkspaceLabel {
-                    rect: SceneRect {
-                        width: metrics.font_size
-                            + icon_gap(metrics)
-                            + if percent == 100 {
-                                full_value_width
-                            } else {
-                                value_width
-                            }
-                            + metrics.padding * 2.0
-                            + tokens::chip_dot_reserve(metrics),
-                        height: tab_height,
-                        ..SceneRect::default()
-                    },
-                    label,
-                    tooltip,
-                    description,
-                    load,
+            label.map(|(label, tooltip, description, load)| WorkspaceLabel {
+                rect: SceneRect {
+                    width: metrics.font_size
+                        + icon_gap(metrics)
+                        + value_width
+                        + metrics.padding * 2.0
+                        + tokens::chip_dot_reserve(metrics),
+                    height: tab_height,
+                    ..SceneRect::default()
                 },
-            )
+                label,
+                tooltip,
+                description,
+                load,
+            })
         });
         // The first reading to show before Shortcuts also takes the space before its button,
         // unless a quota chip already took it.

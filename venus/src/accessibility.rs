@@ -2024,12 +2024,12 @@ pub(crate) mod tests {
                 for (_, label) in &labels {
                     assert_eq!(label.rect.left, left);
                     left = label.rect.right();
-                    // Through 99%, readings reserve three characters plus the status dot.
+                    // Readings reserve `100%` plus the status dot.
                     assert_eq!(
                         label.rect.width,
                         metrics.font_size
                             + crate::scene::tokens::icon_gap(metrics)
-                            + 30.0 * metrics.scale
+                            + 40.0 * metrics.scale
                             + metrics.padding * 2.0
                             + crate::scene::tokens::chip_dot_reserve(metrics)
                     );

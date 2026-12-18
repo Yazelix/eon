@@ -1656,7 +1656,7 @@ pub struct Renderer {
     border_width: u8,
     focus_border_width: u8,
     metrics: CellMetrics,
-    /// Widest Status percentage for these fonts and metrics, shared by the bar readings.
+    /// Widest bar percentage through 100% for these fonts and metrics, shared by the bar readings.
     reading_width: f32,
     cell_font: CellFont,
 }
