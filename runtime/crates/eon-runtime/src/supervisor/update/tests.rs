@@ -529,13 +529,25 @@ fn attention_update(export: &Export) -> Option<u64> {
 /// with its original deadline; it is never dropped.
 #[test]
 fn a_kept_status_answer_settles_through_the_turns_poll_never_dropped() {
-    // An expired original deadline: the turn applies it at once, although
-    // on Linux the status needs a helper inspection. A refreshed deadline
-    // would start a sample instead, and export would refuse A1.
     let mut window = recovered(&[1]);
     keep_status(
         window.row("terminal-1"),
-        &inspectable(5, ProgramState::Done),
+        &status(5, ProgramState::Working),
+        Instant::now() + Duration::from_secs(2),
+    );
+    assert_eq!(
+        window.export(Instant::now()),
+        Err(Error::Unsettled("a terminal status answer is not consumed"))
+    );
+    window.state.follow_attention();
+    let export = window.state.export(&window.root, Instant::now(), BOOT);
+    assert_eq!(attention_update(&export.unwrap()), Some(5));
+
+    // An expired kept answer refuses export too and is drained under its
+    // original deadline without applying update 6 or starting a helper.
+    keep_status(
+        window.row("terminal-1"),
+        &inspectable(6, ProgramState::Done),
         Instant::now() - Duration::from_millis(1),
     );
     assert_eq!(
@@ -595,7 +607,7 @@ fn a_terminal_ended_in_a_turn_is_pruned_by_the_next_tend_before_export() {
         keep_status(
             window.row(terminal),
             &status(3, ProgramState::Working),
-            Instant::now() - Duration::from_millis(1),
+            Instant::now() + Duration::from_secs(2),
         );
     }
     window.state.follow_attention();

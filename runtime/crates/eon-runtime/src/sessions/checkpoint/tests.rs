@@ -64,6 +64,8 @@ fn an_unsettled_row_refuses_capture() {
                 unsent: Vec::new(),
                 reply: Vec::new(),
                 deadline: Instant::now(),
+                observed: None,
+                clock: super::super::Clock(None),
                 reader: super::super::Reader::Lease,
             });
         }),

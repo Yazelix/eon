@@ -512,7 +512,9 @@ impl ManagedCandidate {
             presentation_protocols: None,
             lease: stream,
             request: None,
+            clock: Clock(None),
             answered_status: None,
+            answered_status_observed: None,
             answered_leave: None,
             naming: None,
             stop_sent: false,
@@ -948,9 +950,13 @@ pub(super) struct RunningSession {
     /// in flight on it (EON-C31 Polling).
     lease: UnixStream,
     request: Option<LeaseRequest>,
+    /// When a complete reply frame is first observed.
+    clock: Clock,
     /// A whole `ProgramStatus` reply and its original deadline, kept for the
     /// attention poller when a read or send waited behind it.
     answered_status: Option<(Vec<u8>, Instant)>,
+    /// When the kept `ProgramStatus` frame was first observed.
+    answered_status_observed: Option<Instant>,
     answered_leave: Option<(u64, Result<bool, String>)>,
     /// The last `AttachAllow` outcome for the presenting Venus (EON-C11).
     naming: Option<Naming>,
@@ -962,6 +968,17 @@ pub(super) struct RunningSession {
     pub(super) default_shell: bool,
     child: Option<Child>,
     finished: Option<SessionEnd>,
+}
+
+/// The monotonic time a complete reply frame is first observed; `None` reads
+/// `Instant::now()` and `Some` is a test-pinned instant.
+#[derive(Clone, Copy)]
+struct Clock(Option<Instant>);
+
+impl Clock {
+    fn now(self) -> Instant {
+        self.0.unwrap_or_else(Instant::now)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -994,6 +1011,9 @@ struct LeaseRequest {
     unsent: Vec<u8>,
     reply: Vec<u8>,
     deadline: Instant,
+    /// When the complete reply frame was first observed.
+    observed: Option<Instant>,
+    clock: Clock,
     reader: Reader,
 }
 
@@ -1009,13 +1029,16 @@ enum Reader {
     Ended(ReplyProgress),
 }
 
+type DrainerReply = (Vec<u8>, Vec<u8>, bool, Option<Instant>);
+
 /// A thread that writes a read or send and reads its reply on a clone of the
 /// lease, so a reply given up on never waits unread while the supervisor
 /// blocks on other work (ORB-C13's slow-peer rule). It returns the request's
-/// unsent and reply bytes and whether the lease closed under it, and stops
-/// early once the request is dropped.
+/// unsent and reply bytes, whether the lease closed under it, and when its
+/// whole reply was first observed, and stops early once the request is
+/// dropped.
 struct Drainer {
-    thread: thread::JoinHandle<(Vec<u8>, Vec<u8>, bool)>,
+    thread: thread::JoinHandle<DrainerReply>,
     _request: Arc<()>,
 }
 
@@ -1113,12 +1136,13 @@ fn advance_request(lease: &mut UnixStream, request: &mut LeaseRequest) -> ReplyP
             return ReplyProgress::WouldBlock;
         }
         Reader::Drainer(drainer) => {
-            let Ok((unsent, reply, closed)) = drainer.thread.join() else {
+            let Ok((unsent, reply, closed, observed)) = drainer.thread.join() else {
                 request.reader = Reader::Ended(ReplyProgress::DrainerFailed);
                 return ReplyProgress::DrainerFailed;
             };
             request.unsent = unsent;
             request.reply = reply;
+            request.observed = request.observed.or(observed);
             if closed {
                 request.reader = Reader::Ended(ReplyProgress::Closed);
                 return ReplyProgress::Closed;
@@ -1138,11 +1162,13 @@ fn advance_request(lease: &mut UnixStream, request: &mut LeaseRequest) -> ReplyP
     }
     loop {
         let Ok(length) = management::server_message_len(&request.reply) else {
+            request.observed.get_or_insert_with(|| request.clock.now());
             return ReplyProgress::Complete;
         };
         let length = length.unwrap_or(management::HEADER_BYTES);
         let start = request.reply.len();
         if start == length {
+            request.observed.get_or_insert_with(|| request.clock.now());
             return ReplyProgress::Complete;
         }
         // Appends into spare capacity, so each byte is initialized once: a
@@ -1177,6 +1203,8 @@ fn send_request(
         unsent,
         reply: Vec::new(),
         deadline,
+        observed: None,
+        clock: session.clock,
         reader: Reader::Lease,
     });
     advance_request(&mut session.lease, request);
@@ -1247,12 +1275,15 @@ fn send_drained_request(
     message: &ManagementClientMessage,
     deadline: Instant,
 ) -> Result<(), String> {
+    let clock = session.clock;
     let mut detached = LeaseRequest {
         kind,
         unsent: management::encode_client_message(message)
             .map_err(|error| format!("cannot encode terminal management request: {error}"))?,
         reply: Vec::new(),
         deadline,
+        observed: None,
+        clock,
         reader: Reader::Lease,
     };
     let mut lease = session
@@ -1287,7 +1318,7 @@ fn send_drained_request(
                 };
                 let _ = rustix::event::poll(&mut ready, Some(&timeout));
             };
-            (detached.unsent, detached.reply, closed)
+            (detached.unsent, detached.reply, closed, detached.observed)
         })
         .map_err(|error| format!("cannot start a lease reader: {error}"))?;
     session.request = Some(LeaseRequest {
@@ -1295,6 +1326,8 @@ fn send_drained_request(
         unsent: Vec::new(),
         reply: Vec::new(),
         deadline,
+        observed: None,
+        clock,
         reader: Reader::Drainer(Drainer {
             thread,
             _request: alive,
@@ -1304,16 +1337,18 @@ fn send_drained_request(
 }
 
 /// What one non-blocking read of an attention request found. Busy ends the
-/// request; a passed deadline or an ended lease leaves it in flight, so later
-/// reads keep draining it and return its reply if it comes, while no other
-/// request is sent until then. The EOF probe owns an ended lease.
+/// request. A passed deadline or an ended lease leaves it in flight until its
+/// reply drains, and a reply completed after its deadline is drained without
+/// being returned, while no other request is sent until then. The EOF probe
+/// owns an ended lease.
 pub(super) enum PollRead<T> {
     /// No reply yet, before the deadline.
     Pending,
     /// No reply by the deadline, a Busy/Refused answer, an ended lease, or no
     /// matching request in flight.
     Missed,
-    Reply(T),
+    /// A reply and the instant its complete frame was first observed.
+    Reply(T, Instant),
 }
 
 pub(super) type ProgramStatusRead = PollRead<ProgramStatus>;
@@ -1361,28 +1396,47 @@ pub(super) fn program_status_deadline(session: &RunningSession) -> Option<Instan
 fn poll_nonblocking<T>(
     session: &mut RunningSession,
     matches_kind: impl FnOnce(RequestKind) -> bool,
-    decode: impl FnOnce(&[u8]) -> Result<PollRead<T>, String>,
+    decode: impl FnOnce(&[u8]) -> Result<Option<T>, String>,
 ) -> Option<Result<PollRead<T>, String>> {
+    let clock = session.clock;
     let request = session.request.as_mut().filter(|r| matches_kind(r.kind))?;
     Some(match advance_request(&mut session.lease, request) {
         ReplyProgress::Complete => {
+            let observed = request.observed.unwrap_or_else(|| clock.now());
+            let deadline = request.deadline;
             let reply = std::mem::take(&mut request.reply);
             session.request = None;
-            decode(&reply)
+            if observed >= deadline {
+                Ok(PollRead::Missed)
+            } else {
+                decode(&reply).map(|reply| match reply {
+                    Some(value) => PollRead::Reply(value, observed),
+                    None => PollRead::Missed,
+                })
+            }
         }
-        ReplyProgress::WouldBlock if Instant::now() < request.deadline => Ok(PollRead::Pending),
+        ReplyProgress::WouldBlock if clock.now() < request.deadline => Ok(PollRead::Pending),
         ReplyProgress::WouldBlock | ReplyProgress::Closed | ReplyProgress::DrainerFailed => {
             Ok(PollRead::Missed)
         }
     })
 }
 
-/// Reads the kept or in-flight `ProgramStatus` reply without blocking.
+/// Reads the kept or in-flight `ProgramStatus` reply without blocking. A
+/// reply whose observed completion missed its deadline is drained as missed.
 pub(super) fn read_program_status(
     session: &mut RunningSession,
 ) -> Result<ProgramStatusRead, String> {
-    if let Some((reply, _)) = session.answered_status.take() {
-        return decode_program_status(&reply);
+    if let Some((reply, deadline)) = session.answered_status.take() {
+        let observed = session.answered_status_observed.take().unwrap_or(deadline);
+        return if observed < deadline {
+            decode_program_status(&reply).map(|reply| match reply {
+                Some(status) => ProgramStatusRead::Reply(status, observed),
+                None => ProgramStatusRead::Missed,
+            })
+        } else {
+            Ok(ProgramStatusRead::Missed)
+        };
     }
     poll_nonblocking(
         session,
@@ -1392,10 +1446,10 @@ pub(super) fn read_program_status(
     .unwrap_or(Ok(ProgramStatusRead::Missed))
 }
 
-fn decode_program_status(reply: &[u8]) -> Result<ProgramStatusRead, String> {
+fn decode_program_status(reply: &[u8]) -> Result<Option<ProgramStatus>, String> {
     match management::decode_server_message(reply) {
-        Ok(ManagementServerMessage::ProgramStatus(status)) => Ok(ProgramStatusRead::Reply(status)),
-        Ok(ManagementServerMessage::Busy) => Ok(ProgramStatusRead::Missed),
+        Ok(ManagementServerMessage::ProgramStatus(status)) => Ok(Some(status)),
+        Ok(ManagementServerMessage::Busy) => Ok(None),
         Ok(_) => Err("terminal returned the wrong program status result".into()),
         Err(error) => Err(format!("invalid terminal program status result: {error}")),
     }
@@ -1428,10 +1482,8 @@ pub(super) fn read_attention_visible(
         session,
         |k| matches!(k, RequestKind::AttentionVisible),
         |reply| match management::decode_server_message(reply) {
-            Ok(ManagementServerMessage::Visible(visible)) => Ok(VisibleRead::Reply(visible)),
-            Ok(ManagementServerMessage::Busy | ManagementServerMessage::Refused(_)) => {
-                Ok(VisibleRead::Missed)
-            }
+            Ok(ManagementServerMessage::Visible(visible)) => Ok(Some(visible)),
+            Ok(ManagementServerMessage::Busy | ManagementServerMessage::Refused(_)) => Ok(None),
             Ok(_) => Err("terminal returned the wrong visible text result".into()),
             Err(error) => Err(format!("invalid terminal visible text result: {error}")),
         },
@@ -1664,6 +1716,7 @@ fn terminal_request(
     log: &DiagnosticLog,
 ) -> Result<ManagementServerMessage, Failure> {
     let deadline = Instant::now() + TERMINAL_DEADLINE;
+    let clock = session.clock;
     loop {
         if session.is_finished() || session.stop_sent {
             let unsent = matches!(message, ManagementClientMessage::Input { .. });
@@ -1684,8 +1737,10 @@ fn terminal_request(
                 },
             ) => match advance_request(&mut session.lease, request) {
                 ReplyProgress::Complete => {
+                    let observed = request.observed.unwrap_or_else(|| clock.now());
                     session.answered_status =
                         Some((std::mem::take(&mut request.reply), request.deadline));
+                    session.answered_status_observed = Some(observed);
                     session.request = None;
                 }
                 ReplyProgress::WouldBlock => {}
@@ -1943,14 +1998,15 @@ pub(super) fn drain_for_update(
     if session.stop_sent {
         return Err("a terminal is stopping");
     }
+    let clock = session.clock;
     if let Some(request) = &mut session.request {
-        match advance_request(&mut session.lease, request) {
-            ReplyProgress::Complete => {}
+        let observed = match advance_request(&mut session.lease, request) {
+            ReplyProgress::Complete => request.observed.unwrap_or_else(|| clock.now()),
             ReplyProgress::WouldBlock => return Ok(false),
             ReplyProgress::Closed | ReplyProgress::DrainerFailed => {
                 return Err("a terminal ended before answering its request");
             }
-        }
+        };
         use ManagementServerMessage::{Allowed, Busy, History, Input, Refused, Visible};
         let answers = match (
             request.kind,
@@ -1984,6 +2040,7 @@ pub(super) fn drain_for_update(
             RequestKind::ProgramStatus => {
                 session.answered_status =
                     Some((std::mem::take(&mut request.reply), request.deadline));
+                session.answered_status_observed = Some(observed);
                 session.request = None;
             }
             RequestKind::AttachAllow(_) => {
@@ -3762,7 +3819,9 @@ pub(crate) mod tests {
             orbit_log: None,
             lease,
             request: None,
+            clock: super::Clock(None),
             answered_status: None,
+            answered_status_observed: None,
             answered_leave: None,
             naming: None,
             stop_sent: false,
@@ -4511,7 +4570,9 @@ pub(crate) mod tests {
             orbit_log: None,
             lease,
             request: None,
+            clock: super::Clock(None),
             answered_status: None,
+            answered_status_observed: None,
             answered_leave: None,
             naming: None,
             stop_sent: false,
@@ -4647,7 +4708,7 @@ pub(crate) mod tests {
                 .unwrap();
         let mut malformed = stopped.clone();
         malformed[..4].copy_from_slice(b"XXXX");
-        let deadline = Instant::now() + Duration::from_millis(250);
+        let deadline = Instant::now() + Duration::from_secs(2);
         for reply in [&stopped, &malformed] {
             super::send_request(
                 &mut session,
@@ -5665,7 +5726,7 @@ pub(crate) mod tests {
     }
 
     /// Keeps `status` as the answer a terminal access drained for the
-    /// poller, with its original `deadline`.
+    /// poller, with its original `deadline`, observed at `session`'s clock.
     pub(crate) fn keep_status(
         session: &mut RunningSession,
         status: &orbit_protocol::management::ProgramStatus,
@@ -5676,6 +5737,31 @@ pub(crate) mod tests {
         ))
         .unwrap();
         session.answered_status = Some((reply, deadline));
+        session.answered_status_observed = Some(session.clock.now());
+    }
+
+    /// Pins `session`'s complete-frame clock to `at`.
+    pub(crate) fn set_clock(session: &mut RunningSession, at: Instant) {
+        let clock = super::Clock(Some(at));
+        session.clock = clock;
+        if let Some(request) = &mut session.request {
+            request.clock = clock;
+        }
+    }
+
+    pub(crate) fn await_drainer(session: &RunningSession) {
+        let guard = Instant::now() + Duration::from_secs(5);
+        while !matches!(
+            session.request.as_ref().map(|r| &r.reader),
+            Some(super::Reader::Drainer(drainer)) if drainer.thread.is_finished()
+        ) {
+            assert!(Instant::now() < guard, "a lease drainer never finished");
+            thread::yield_now();
+        }
+    }
+
+    pub(crate) fn request_pending(session: &RunningSession) -> bool {
+        session.request.is_some()
     }
 
     /// Marks a run ended before the supervisor reaps it.
@@ -5705,7 +5791,7 @@ pub(crate) mod tests {
         loop {
             match super::read_program_status(session).unwrap() {
                 ProgramStatusRead::Pending => thread::sleep(Duration::from_millis(1)),
-                ProgramStatusRead::Reply(status) => return status,
+                ProgramStatusRead::Reply(status, _) => return status,
                 ProgramStatusRead::Missed => panic!("program status missed its deadline"),
             }
         }
@@ -5738,6 +5824,8 @@ pub(crate) mod tests {
             unsent: Vec::new(),
             reply: Vec::new(),
             deadline: Instant::now() + Duration::from_secs(2),
+            observed: None,
+            clock: super::Clock(None),
             reader: super::Reader::Lease,
         });
         let mut readable = [rustix::event::PollFd::new(
@@ -5753,7 +5841,7 @@ pub(crate) mod tests {
             1
         );
         assert_eq!(super::session_finished(&mut session).unwrap(), None);
-        let ProgramStatusRead::Reply(status) = super::read_program_status(&mut session).unwrap()
+        let ProgramStatusRead::Reply(status, _) = super::read_program_status(&mut session).unwrap()
         else {
             panic!("the EOF probe lost the in-flight reply");
         };
@@ -5828,7 +5916,7 @@ pub(crate) mod tests {
         ok
     }
 
-    fn visible(text: &str) -> VisibleText {
+    pub(crate) fn visible(text: &str) -> VisibleText {
         VisibleText {
             revision: 3,
             screen: Screen::Alternate,
@@ -5985,7 +6073,7 @@ pub(crate) mod tests {
 
         // A ProgramStatus in flight is answered first and kept for the
         // attention poller, which sends nothing new until it reads it.
-        let status_deadline = Instant::now() + Duration::from_millis(250);
+        let status_deadline = Instant::now() + Duration::from_secs(2);
         assert!(super::send_program_status(&mut session, status_deadline).unwrap());
         let status = management::ProgramStatus {
             count: 0,
@@ -6019,7 +6107,7 @@ pub(crate) mod tests {
         );
         assert!(matches!(
             super::read_program_status(&mut session),
-            Ok(ProgramStatusRead::Reply(kept)) if kept == status
+            Ok(ProgramStatusRead::Reply(kept, _)) if kept == status
         ));
         assert!(matches!(
             super::read_program_status(&mut session),
@@ -6309,7 +6397,9 @@ pub(crate) mod tests {
         }
         // A request whose local reader failed.
         let failed = || {
-            let thread = thread::spawn(|| -> (Vec<u8>, Vec<u8>, bool) { panic!("reader failed") });
+            let thread = thread::spawn(|| -> (Vec<u8>, Vec<u8>, bool, Option<Instant>) {
+                panic!("reader failed")
+            });
             while !thread.is_finished() {
                 thread::sleep(Duration::from_millis(1));
             }
@@ -6318,6 +6408,8 @@ pub(crate) mod tests {
                 unsent: Vec::new(),
                 reply: Vec::new(),
                 deadline: Instant::now(),
+                observed: None,
+                clock: super::Clock(None),
                 reader: super::Reader::Drainer(super::Drainer {
                     thread,
                     _request: std::sync::Arc::new(()),
@@ -6546,7 +6638,7 @@ pub(crate) mod tests {
         assert_eq!(super::session_finished(&mut session).unwrap(), None);
         assert!(!matches!(
             super::read_program_status(&mut session),
-            Ok(ProgramStatusRead::Reply(_))
+            Ok(ProgramStatusRead::Reply(_, _))
         ));
 
         // The next poll sends a fresh request and reads its reply.
@@ -6571,7 +6663,7 @@ pub(crate) mod tests {
         .unwrap();
         assert!(matches!(
             super::read_program_status(&mut session).unwrap(),
-            ProgramStatusRead::Reply(_)
+            ProgramStatusRead::Reply(_, _)
         ));
 
         // Stop on that lease still succeeds.

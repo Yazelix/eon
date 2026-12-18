@@ -608,7 +608,7 @@ impl Attention {
                 continue;
             }
             if !drain
-                && let Some(Ok(VisibleRead::Reply(visible))) =
+                && let Some(Ok(VisibleRead::Reply(visible, observed))) =
                     sessions::read_attention_visible(session)
             {
                 self.apply_visible(
@@ -617,14 +617,16 @@ impl Attention {
                     session.run_id(),
                     session.default_shell,
                     &visible.text,
-                    now,
+                    observed,
                 );
             }
             if due {
                 let _ = sessions::send_program_status(session, now + POLL_DEADLINE);
             }
             let deadline = sessions::program_status_deadline(session).unwrap_or(now);
-            if let Ok(ProgramStatusRead::Reply(status)) = sessions::read_program_status(session) {
+            if let Ok(ProgramStatusRead::Reply(status, observed)) =
+                sessions::read_program_status(session)
+            {
                 if helpers::needs_inspection(&status) && Instant::now() < deadline {
                     if self.helper_worker.is_none() {
                         self.helper_worker = helpers::Worker::start();
@@ -647,13 +649,13 @@ impl Attention {
                             session: session.id.clone(),
                             run: session.run_id().to_owned(),
                             status,
-                            replied: now,
+                            replied: observed,
                             deadline,
                         });
                         continue;
                     }
                 }
-                self.apply(targets, &session.id, session.run_id(), status, now);
+                self.apply(targets, &session.id, session.run_id(), status, observed);
                 self.maybe_probe_trust(targets, session, now, drain);
             }
         }
@@ -1416,7 +1418,11 @@ mod tests {
     use crate::test_support::TempDir;
     use ProgramState::{Blocked, Done, Error, Idle, Working};
     use eon_workspace_protocol::v52::{Column, Pane, Popup, PopupGeometry, Tab};
+    use orbit_protocol::management::{
+        ClientMessage, ServerMessage, TerminationReason, encode_server_message,
+    };
     use rustix::process::{Pid, Signal, kill_process};
+    use std::io::Write;
     use std::{slice, thread};
 
     /// A record created at its change `changed`.
@@ -4223,7 +4229,7 @@ done
                 loop {
                     let now = Instant::now();
                     sessions::send_program_status(&mut sessions[0], now + POLL_DEADLINE).unwrap();
-                    if let ProgramStatusRead::Reply(reply) =
+                    if let ProgramStatusRead::Reply(reply, _) =
                         sessions::read_program_status(&mut sessions[0]).unwrap()
                         && reply.background >= minimum
                     {
@@ -4402,6 +4408,7 @@ done
 
         fn step(&mut self, reply: &ProgramStatus, vis: Option<&str>, now: Instant) -> bool {
             let deadline = now.max(Instant::now()) + Duration::from_secs(5);
+            sessions::tests::set_clock(&mut self.session, now);
             sessions::tests::keep_status(&mut self.session, reply, deadline);
             self.att.next_poll = now + POLL_INTERVAL;
             self.att
@@ -4593,6 +4600,133 @@ done
         assert!(!fresh.stale && fresh.changed_at == first_at);
     }
 
+    /// EON-C31's poll deadline: a complete but overdue reply is drained
+    /// without refreshing the cache, while an on-time receipt still counts
+    /// when consumed late and lease ordering survives the next exchange.
+    #[test]
+    fn overdue_status_replies_are_drained_without_refreshing_attention() {
+        let root = TempDir::new();
+        let (targets, _) = targets(&[snapshot("t", vec![tab("t", &["terminal-1"], &[], None)])]);
+        let mut att = Attention::new(true);
+        let (mut session, mut peer, _) =
+            sessions::tests::tombstoned_session(&root, 1, TerminationReason::NaturalExit);
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let base = Instant::now();
+        let st = |att: &Attention, at| state(att, &targets, "terminal-1", at);
+        let working = |update, changed| status(update, vec![record("a", Working, None, changed)]);
+
+        // (a) A kept answer observed on time still refreshes attention with
+        // its receipt time when consumed after its deadline.
+        let late = base + STALE_AFTER + POLL_INTERVAL;
+        sessions::tests::set_clock(&mut session, base);
+        sessions::tests::keep_status(&mut session, &working(1, 1), base + POLL_DEADLINE);
+        sessions::tests::set_clock(&mut session, late);
+        att.poll(&targets, slice::from_mut(&mut session), late);
+        assert!(!sessions::status_answered(&session));
+        assert_eq!(att.terminals[0].replied, base);
+        assert_eq!(st(&att, late), Some(State::Working));
+        assert!(att.shown(&targets[0], late).unwrap().stale);
+
+        // (b) A kept answer observed at its deadline is drained without
+        // refreshing, even when consumed before that deadline.
+        let expired = late + POLL_DEADLINE;
+        let overdue = status(2, vec![record("a", Done, Some(Working), 2)]);
+        sessions::tests::set_clock(&mut session, expired);
+        sessions::tests::keep_status(&mut session, &overdue, expired);
+        sessions::tests::set_clock(&mut session, late);
+        att.poll(&targets, slice::from_mut(&mut session), late);
+        assert!(!sessions::status_answered(&session));
+        assert_eq!(att.terminals[0].replied, base);
+        assert_eq!(att.terminals[0].update, 1);
+        assert_eq!(st(&att, late), Some(State::Working));
+
+        // An on-time kept reply refreshes from the same instant.
+        sessions::tests::keep_status(&mut session, &working(3, 3), late + POLL_DEADLINE);
+        att.poll(&targets, slice::from_mut(&mut session), late);
+        assert_eq!(att.terminals[0].replied, late);
+        let shown = att.shown(&targets[0], late).unwrap();
+        assert!(!shown.stale);
+        assert_eq!(shown.changed_at, Some(late));
+
+        // A complete in-flight reply observed at its deadline, with the poll
+        // clock still before it, is drained and leaves the lease in order.
+        let later = late + POLL_INTERVAL;
+        sessions::tests::set_clock(&mut session, later);
+        att.poll(&targets, slice::from_mut(&mut session), later);
+        assert_eq!(
+            sessions::tests::read_request(&mut peer),
+            ClientMessage::ProgramStatus
+        );
+        let done = status(4, vec![record("a", Done, Some(Working), 4)]);
+        peer.write_all(&encode_server_message(&ServerMessage::ProgramStatus(done)).unwrap())
+            .unwrap();
+        sessions::tests::set_clock(&mut session, later + POLL_DEADLINE);
+        att.poll(&targets, slice::from_mut(&mut session), later);
+        assert_eq!(att.terminals[0].replied, late);
+        assert_eq!(att.terminals[0].update, 3);
+        assert_eq!(st(&att, later), Some(State::Working));
+
+        let next = later + POLL_INTERVAL;
+        sessions::tests::set_clock(&mut session, next);
+        att.poll(&targets, slice::from_mut(&mut session), next);
+        assert_eq!(
+            sessions::tests::read_request(&mut peer),
+            ClientMessage::ProgramStatus
+        );
+        let fresh = working(5, 5);
+        peer.write_all(&encode_server_message(&ServerMessage::ProgramStatus(fresh)).unwrap())
+            .unwrap();
+        att.poll(&targets, slice::from_mut(&mut session), next);
+        assert_eq!(att.terminals[0].replied, next);
+        assert_eq!(att.terminals[0].update, 5);
+        assert_eq!(st(&att, next), Some(State::Working));
+        assert!(!att.shown(&targets[0], next).unwrap().stale);
+        assert!(!sessions::status_answered(&session));
+
+        // A frame `send_request` read complete before its deadline keeps its
+        // receipt time when polled after that deadline.
+        let (sent, polled) = (base + 9 * POLL_INTERVAL, base + 10 * POLL_INTERVAL);
+        sessions::tests::set_clock(&mut session, sent);
+        peer.write_all(
+            &encode_server_message(&ServerMessage::ProgramStatus(working(6, 6))).unwrap(),
+        )
+        .unwrap();
+        assert!(sessions::send_program_status(&mut session, sent + POLL_DEADLINE).unwrap());
+        sessions::tests::set_clock(&mut session, polled);
+        att.poll(&targets, slice::from_mut(&mut session), polled);
+        assert_eq!(att.terminals[0].replied, sent);
+        assert_eq!(att.terminals[0].update, 6);
+    }
+
+    /// EON-C31: the real `ReadVisible` drainer keeps its completion time across
+    /// a late join and drains a probe completed at its deadline.
+    #[test]
+    fn attention_visible_drainer_keeps_receipt_time() {
+        let (targets, _) = targets(&[snapshot("t", vec![tab("t", &["terminal-1"], &[], None)])]);
+        let base = Instant::now();
+        let deadline = base + POLL_DEADLINE;
+        let prompt = trust::tests::CLAUDE_FOLDER_TRUST;
+        for (observed, accepted) in [(base, true), (deadline, false)] {
+            let root = TempDir::new();
+            let mut att = Attention::new(true);
+            att.next_poll = deadline;
+            let (mut session, mut peer, _) =
+                sessions::tests::tombstoned_session(&root, 1, TerminationReason::NaturalExit);
+            att.apply(&targets, "terminal-1", "run-1", status(1, Vec::new()), base);
+            let reply = ServerMessage::Visible(sessions::tests::visible(prompt));
+            peer.write_all(&encode_server_message(&reply).unwrap())
+                .unwrap();
+            sessions::tests::set_clock(&mut session, observed);
+            assert!(sessions::send_attention_visible(&mut session, deadline).unwrap());
+            sessions::tests::await_drainer(&session);
+            sessions::tests::set_clock(&mut session, deadline + POLL_INTERVAL);
+            att.poll(&targets, slice::from_mut(&mut session), base);
+            assert!(!sessions::tests::request_pending(&session));
+            let trust = att.terminals[0].trust.as_ref();
+            assert_eq!(trust.map(|t| t.replied), accepted.then_some(observed));
+        }
+    }
+
     #[test]
     fn trust_probe_cadence_and_throttling_match_limits() {
         const MS: Duration = Duration::from_millis(1);
@@ -4606,12 +4740,22 @@ done
         let mut sh = Probe::new(&root, 1, &mut att, &targets);
         sh.session.default_shell = true;
         assert!(!sh.step(&status(1, Vec::new()), None, base));
-        sessions::tests::keep_status(&mut sh.session, &other_status(1, Vec::new()), base);
+        sessions::tests::keep_status(
+            &mut sh.session,
+            &other_status(1, Vec::new()),
+            Instant::now() + Duration::from_secs(2),
+        );
         sh.att.drain(&targets, slice::from_mut(&mut sh.session));
         assert!(!sessions::tests::drain_visible_probe(
             &mut sh.session,
             &mut sh.peer
         ));
+        assert!(
+            sh.att
+                .terminals
+                .iter()
+                .any(|t| { t.session == "terminal-1" && t.foreground == Foreground::Other })
+        );
         let t1 = base + POLL_INTERVAL;
         assert!(sh.step(&other_status(2, Vec::new()), Some("$ "), t1));
         for (u, ms) in [(3, 500), (4, 999)] {
