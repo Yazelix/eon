@@ -1113,6 +1113,30 @@ impl PresentationProcess {
             .map_err(|error| format!("cannot observe Eon Desktop: {error}"))
     }
 
+    fn wait_for_exit(&mut self) -> Result<bool, String> {
+        #[cfg(test)]
+        if let Some(result) = tests::wait_for_presentation_exit(self) {
+            return result;
+        }
+        let start = Instant::now();
+        self.wait_for_exit_with(|| start.elapsed(), |_, duration| thread::sleep(duration))
+    }
+
+    fn wait_for_exit_with(
+        &mut self,
+        elapsed: impl Fn() -> Duration,
+        mut pause: impl FnMut(&mut Self, Duration),
+    ) -> Result<bool, String> {
+        while !self.has_exited()? {
+            let left = SESSION_CLEANUP_TIMEOUT.saturating_sub(elapsed());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            pause(self, left.min(Duration::from_millis(25)));
+        }
+        Ok(true)
+    }
+
     /// Reports how Eon Desktop exited, if it has, recording it once.
     fn exited(&mut self) -> Result<Option<ExitStatus>, String> {
         let status = self.try_wait()?;
@@ -1175,10 +1199,7 @@ impl PresentationProcess {
 impl Drop for PresentationProcess {
     fn drop(&mut self) {
         let _ = self.control.shutdown(Shutdown::Both);
-        let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(25));
-        }
+        let _ = self.wait_for_exit();
         stop(&mut self.child);
         let _ = self.exited();
     }
@@ -4721,8 +4742,16 @@ fn dispatch_registered_request(
                 );
             }
             let result = reap_presentation(state, inputs, config).and_then(|_| {
-                if let Some(venus) = &state.venus {
-                    return venus.present();
+                if let Some(venus) = state.venus.as_mut() {
+                    #[cfg(test)]
+                    tests::before_present_write(venus);
+                    let Err(detail) = venus.present() else {
+                        return Ok(());
+                    };
+                    // The control peer can close before the child has an exit status.
+                    if !venus.wait_for_exit()? || !reap_presentation(state, inputs, config)? {
+                        return Err(detail);
+                    }
                 }
                 let socket = if mode == LaunchMode::Workspace {
                     runtime.join("eon.sock")
@@ -5769,6 +5798,8 @@ mod tests {
         /// the release.
         static IDLE_ENTRY: std::cell::RefCell<Option<IdleEntry>> = const { std::cell::RefCell::new(None) };
         static EXHAUSTED_TURN: std::cell::RefCell<Option<mpsc::Sender<Instant>>> = const { std::cell::RefCell::new(None) };
+        static CLOSE_BEFORE_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static PRESENT_EXIT_WAIT: std::cell::Cell<Option<ExitWait>> = const { std::cell::Cell::new(None) };
     }
 
     type IdleEntry = (mpsc::Sender<()>, mpsc::Receiver<()>);
@@ -10893,6 +10924,240 @@ mod tests {
         assert_eq!(closes, [true, true]);
     }
 
+    enum ExitWait {
+        Release(PathBuf, i32),
+        StayAlive,
+    }
+
+    pub(super) fn before_present_write(venus: &mut super::PresentationProcess) {
+        use std::io::Write;
+
+        if CLOSE_BEFORE_PRESENT.with(|armed| armed.replace(false)) {
+            assert!(!venus.has_exited().unwrap());
+            (&venus.control).write_all(b"close\n").unwrap();
+            assert_eq!((&venus.control).read(&mut [0]).unwrap(), 0);
+            assert!(!venus.has_exited().unwrap());
+        }
+    }
+
+    fn finish_presentation(venus: &mut super::PresentationProcess) -> std::process::ExitStatus {
+        let status = venus.child.wait().unwrap();
+        if let Some(relay) = venus.relay.take() {
+            relay.join().unwrap();
+        }
+        status
+    }
+
+    fn release_exit_gate(venus: &mut super::PresentationProcess, gate: &Path, code: i32) {
+        use std::io::Write;
+        let mut writer = fs::OpenOptions::new().write(true).open(gate).unwrap();
+        writer.write_all(b"exit\n").unwrap();
+        drop(writer);
+        assert_eq!(finish_presentation(venus).code(), Some(code));
+    }
+
+    pub(super) fn wait_for_presentation_exit(
+        venus: &mut super::PresentationProcess,
+    ) -> Option<Result<bool, String>> {
+        let mut gate = match PRESENT_EXIT_WAIT.with(std::cell::Cell::take)? {
+            ExitWait::Release(path, code) => Some((path, code)),
+            ExitWait::StayAlive => None,
+        };
+        let releasing = gate.is_some();
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        let mut pauses = 0;
+        let result = venus.wait_for_exit_with(
+            || elapsed.get(),
+            |venus, duration| {
+                pauses += 1;
+                if let Some((path, code)) = gate.take() {
+                    release_exit_gate(venus, &path, code);
+                }
+                elapsed.set(elapsed.get() + duration);
+            },
+        );
+        assert_eq!(result, Ok(releasing));
+        if releasing {
+            assert_eq!(pauses, 1);
+            assert_eq!(elapsed.get(), Duration::from_millis(25));
+        } else {
+            assert_eq!(elapsed.get(), SESSION_CLEANUP_TIMEOUT);
+            assert_eq!(pauses, 200);
+        }
+        Some(result)
+    }
+
+    #[test]
+    fn present_reopens_if_venus_exits_before_control_write() {
+        for (exit_code, fail_admission) in [(0, false), (1, false), (0, true)] {
+            exercise_present_write_failure(Some(exit_code), fail_admission);
+        }
+    }
+
+    #[test]
+    fn present_keeps_live_venus_on_control_write_failure() {
+        exercise_present_write_failure(None, false);
+    }
+
+    fn exercise_present_write_failure(exit_code: Option<i32>, fail_admission: bool) {
+        use super::{ControlResponse, LifecycleResponse};
+        use orbit_protocol::management::{self, ClientMessage, ServerMessage};
+        use std::{io::Write, slice};
+
+        let root = TempDir::private();
+        let (mut state, mut peer, _) = leased_window(&root);
+        let mut inputs = crate::fixtures::inputs();
+        inputs.venus = root.join("own-venus");
+        let accepted = root.join("accepted-venus");
+        let clean_exit = exit_code == Some(0);
+        let (selected, other) = if clean_exit {
+            (&accepted, &inputs.venus)
+        } else {
+            (&inputs.venus, &accepted)
+        };
+        for path in [&inputs.venus, &accepted] {
+            script(
+                path,
+                if fail_admission && path == selected {
+                    "#!/bin/sh\nprintf x >> \"$0.starts\"\nexit 1\n"
+                } else {
+                    "#!/bin/sh\nprintf x >> \"$0.starts\"\nprintf ready-v1\nexec cat >/dev/null\n"
+                },
+            );
+        }
+        let inventory = state.sessions[0].inventory();
+        let endpoint = state.sessions[0].endpoint.clone();
+        let layout = state.workspaces.as_ref().unwrap().snapshot();
+        let original = if let Some(code) = exit_code {
+            let gate = root.join("exit-gate");
+            crate::fixtures::make_fifo(&gate);
+            let mut command = Command::new("/bin/sh");
+            command
+                .args([
+                    "-c",
+                    r#"IFS= read -r command; exec 0<&- 1>&-; IFS= read -r _ < "$1"; exit "$2""#,
+                    "venus",
+                ])
+                .arg(&gate)
+                .arg(code.to_string());
+            state.venus = Some(
+                super::PresentationProcess::start(
+                    command,
+                    false,
+                    None,
+                    super::PRESENTATION_ADMISSION_TIMEOUT,
+                    &mut [],
+                    &state.log,
+                )
+                .unwrap(),
+            );
+            state.venus_path = Some(accepted.clone());
+            CLOSE_BEFORE_PRESENT.with(|armed| armed.set(true));
+            PRESENT_EXIT_WAIT.with(|wait| wait.set(Some(ExitWait::Release(gate, code))));
+            None
+        } else {
+            let (control_peer, original) = attach_reporting_venus(&mut state);
+            drop(control_peer);
+            PRESENT_EXIT_WAIT.with(|wait| wait.set(Some(ExitWait::StayAlive)));
+            Some(original)
+        };
+        let old_pid = state.venus.as_ref().unwrap().child.id();
+        #[cfg(target_os = "linux")]
+        let (take_notice, expected_window) = {
+            let (notices, _, take) = Notices::record_events();
+            state.notices = notices;
+            (take, state.notice_window().unwrap())
+        };
+
+        peer.write_all(&management::encode_server_message(&ServerMessage::Allowed).unwrap())
+            .unwrap();
+        let (reply, ended) = super::dispatch_control_request(
+            super::Request {
+                id: "present-race".into(),
+                caller: None,
+                action: Action::Workspace(WorkspaceAction::Present { workspace: true }),
+            },
+            &mut state,
+            &inputs,
+            &root,
+            &root,
+            ADMISSION_GENERATION,
+        );
+        let unused = PRESENT_EXIT_WAIT.with(std::cell::Cell::take);
+        let waited = unused.is_none();
+        if let Some(ExitWait::Release(gate, code)) = unused {
+            release_exit_gate(state.venus.as_mut().unwrap(), &gate, code);
+        }
+        let pid = state.venus.as_ref().map(|venus| venus.child.id());
+        let still_live = state
+            .venus
+            .as_mut()
+            .is_some_and(|venus| !venus.has_exited().unwrap());
+        drop(original);
+        if let Some(mut venus) = state.venus.take() {
+            let _ = venus.control.shutdown(std::net::Shutdown::Both);
+            finish_presentation(&mut venus);
+        }
+        if exit_code.is_none() || fail_admission {
+            let ControlResponse::Lifecycle(LifecycleResponse::Failure(failure)) = &reply else {
+                panic!("expected Present failure, got {reply:?}");
+            };
+            assert_eq!(failure.code, "presentation-unavailable");
+            if exit_code.is_none() {
+                assert!(
+                    failure
+                        .detail
+                        .contains("cannot signal Eon Desktop presentation")
+                );
+                assert_eq!(pid, Some(old_pid));
+                assert!(still_live);
+            } else {
+                assert_eq!(pid, None);
+            }
+        } else {
+            let ControlResponse::Lifecycle(LifecycleResponse::Runtime(info)) = &reply else {
+                panic!("expected Present success, got {reply:?}");
+            };
+            assert_eq!(info.venus.as_deref(), selected.to_str());
+            assert_eq!(info.generation, ADMISSION_GENERATION);
+            assert_eq!(info.created_build, ADMISSION_GENERATION);
+            assert_eq!(info.active_build, ADMISSION_GENERATION);
+            assert_eq!(
+                info.terminal_inventory.as_slice(),
+                slice::from_ref(&inventory)
+            );
+            let pid = pid.unwrap();
+            assert_ne!(pid, old_pid);
+            peer.set_nonblocking(true).unwrap();
+            assert!(matches!(sessions::tests::read_request(&mut peer),
+                ClientMessage::AttachAllow { process_id, .. } if process_id == pid));
+        }
+        assert!(waited && !CLOSE_BEFORE_PRESENT.with(std::cell::Cell::get));
+        assert!(!ended && !state.may_exit());
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(state.sessions[0].inventory(), inventory);
+        assert_eq!(state.sessions[0].endpoint, endpoint);
+        assert_eq!(state.workspaces.as_ref().unwrap().snapshot(), layout);
+        assert_eq!(
+            state.venus_path.as_ref(),
+            (clean_exit && !fail_admission).then_some(&accepted)
+        );
+        if exit_code.is_some() {
+            assert_eq!(fs::read(selected.with_extension("starts")).unwrap(), b"x");
+            assert!(!other.with_extension("starts").exists());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if clean_exit {
+                assert_eq!(take_notice(), Some(NoticeCommand::Show(expected_window)));
+            }
+            if exit_code.is_some() && !fail_admission {
+                assert_eq!(take_notice(), Some(NoticeCommand::Close));
+            }
+            assert_eq!(take_notice(), None);
+        }
+    }
+
     /// An already-exited `PresentationProcess` whose child has completed cleanly.
     fn exited_venus(log: &std::sync::Arc<DiagnosticLog>) -> super::PresentationProcess {
         let mut command = Command::new("/bin/sh");
@@ -10906,10 +11171,7 @@ mod tests {
             log,
         )
         .unwrap();
-        venus.child.wait().unwrap();
-        if let Some(relay) = venus.relay.take() {
-            relay.join().unwrap();
-        }
+        finish_presentation(&mut venus);
         venus
     }
 
@@ -11129,10 +11391,7 @@ mod tests {
         let stop_venus = |state: &mut SupervisorState| {
             let mut venus = state.venus.take().unwrap();
             let _ = venus.control.shutdown(std::net::Shutdown::Both);
-            venus.child.wait().unwrap();
-            if let Some(relay) = venus.relay.take() {
-                relay.join().unwrap();
-            }
+            finish_presentation(&mut venus);
         };
 
         // Reattach after detach, and across the Present-over-exited-Venus race.

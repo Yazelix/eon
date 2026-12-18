@@ -20,6 +20,7 @@ names the old key and its replacement.
 - The macOS `Eon.app` bundle packages `Eon.icns` from `assets/eon-macos.png`,
   using a rounded squircle tile on the macOS icon grid while keeping
   `assets/eon.png` for Linux desktop icons and the Eon Bar icon (`eon-gtz9b`).
+- Reopening a running Eon window now replaces an exiting desktop if it loses the presentation control connection during launch or attach (eon-2w94q).
 - Tabs and `eon session --json` report the authoritative launch-directory bytes
   in the launching shell's logical `$PWD` spelling when that absolute path has
   no `.` or `..` segments, stays within the path length bound, and names the
