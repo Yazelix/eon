@@ -1928,21 +1928,13 @@ mod tests {
         assert!(!start_once(&mut issued, true));
     }
 
-    fn tempdir() -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "terminal-rule-{}",
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        path
+    fn tempdir() -> crate::proof_helper::PrivateTemp {
+        crate::proof_helper::PrivateTemp::create(&std::env::temp_dir()).unwrap()
     }
 
     #[test]
     fn core_stop_guard_runs_on_error_and_keeps_stderr_out_of_json() {
-        let dir = tempdir();
+        let dir = &tempdir().0;
         let result: Result = {
             let mut command = Command::new("sh");
             command.args([
@@ -1968,7 +1960,6 @@ mod tests {
             fs::read_to_string(dir.join("core-stop.stderr.log")).unwrap(),
             "fixture warning\n"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2033,14 +2024,14 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn external_probes_use_the_remaining_sample_budget() {
-        let dir = tempdir();
+        let dir = &tempdir().0;
         // eon-test owns this empty /run; production display isolation creates the parent.
         fs::create_dir_all(crate::environment::user_runtime_parent()).unwrap();
         let candidate = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|p| p.join("true"))
             .find(|p| p.starts_with("/nix/store") && p.is_file())
             .unwrap();
-        let launch = Headless::new(&dir, &candidate, WindowMode::Floating).unwrap();
+        let launch = Headless::new(dir, &candidate, WindowMode::Floating).unwrap();
         let start = Instant::now();
         let deadline = start + Duration::from_millis(60);
         std::thread::sleep(Duration::from_millis(30));
@@ -2048,11 +2039,10 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(remaining(deadline).is_err());
         drop(launch);
-        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn startup_and_child_resettle_after_setup_load_and_go_resizes() {
-        let (dir, g) = (tempdir(), (24, 80));
+        let (dir, g) = (&tempdir().0, (24, 80));
         let (report, go) = (dir.join("grid"), dir.join("go"));
         let (ms, s) = (Duration::from_millis, Duration::from_secs);
         child::publish(&dir.join("ready"), "1").unwrap();
@@ -2083,7 +2073,7 @@ mod tests {
                 }
                 Ok(0.0)
             };
-            let out = startup_step(&mut state, &dir, now, now >= s(2), sway, wait, || {
+            let out = startup_step(&mut state, dir, now, now >= s(2), sway, wait, || {
                 on_go_calls += 1;
             });
             let out = out.ok().unwrap();
@@ -2103,20 +2093,19 @@ mod tests {
             }
             Ok(())
         };
-        child::wait_for_go(&dir, g, Some(&report), || cell.get(), tick).unwrap();
+        child::wait_for_go(dir, g, Some(&report), || cell.get(), tick).unwrap();
         let go_grid = fs::read_to_string(dir.join("grid.go")).unwrap();
         assert!(go_grid == "Some((24, 80))" && !dir.join("done").exists());
         assert_eq!(step(), ControlFlow::Break((5, 826, 679)));
         assert_eq!((loads, resizes, ack_waits, on_go_calls), (3, 3, 3, 2));
-        assert!(child::wait_for_go(&dir, g, None, || None, || Ok(())).is_ok());
+        assert!(child::wait_for_go(dir, g, None, || None, || Ok(())).is_ok());
         fs::remove_file(&go).unwrap();
-        let err = child::wait_for_go(&dir, g, Some(&report), || Some(g), || Err("e".into()));
+        let err = child::wait_for_go(dir, g, Some(&report), || Some(g), || Err("e".into()));
         assert_eq!(err, Err("e".into()));
-        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn startup_withdrawn_go_every_admission_fails_before_the_deadline() {
-        let dir = tempdir();
+        let dir = &tempdir().0;
         child::publish(&dir.join("ready"), "1").unwrap();
         child::publish(&dir.join("grid"), "Some((24, 80))").unwrap();
         let (mut state, mut now) = (Startup::default(), Duration::ZERO);
@@ -2132,7 +2121,7 @@ mod tests {
                 Ok(0.0)
             };
             let sway = |_: &[&str]| Value::parse(window);
-            match startup_step(&mut state, &dir, now, true, sway, wait, || on_go += 1) {
+            match startup_step(&mut state, dir, now, true, sway, wait, || on_go += 1) {
                 Ok(ControlFlow::Continue(delay)) => now += delay,
                 Ok(ControlFlow::Break(_)) => panic!("admitted without the child's grid.go"),
                 Err(SampleFailure::Subject(reason)) => break reason,
@@ -2147,22 +2136,20 @@ mod tests {
         let bound = (loads, on_go, now - last < Duration::from_secs(1));
         assert_eq!(bound, (ADMISSIONS, ADMISSIONS, true), "{reason}");
         assert!(reason.contains("grid") && !dir.join("go").exists());
-        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn a_failed_workload_names_a_grid_change_after_the_payload() {
-        let dir = tempdir();
-        assert!(workload_failure(&dir).starts_with("workload failed"));
+        let dir = &tempdir().0;
+        assert!(workload_failure(dir).starts_with("workload failed"));
         for (after, changed) in [
             ("Some((24, 80))\n", false),
             ("Some((22, 81))\n", true),
             ("None", true),
         ] {
             child::publish(&dir.join("grid.after"), after).unwrap();
-            let reason = workload_failure(&dir);
+            let reason = workload_failure(dir);
             let named = (reason.contains("grid"), reason.ends_with(after.trim()));
             assert_eq!(named, (changed, changed), "{after:?}: {reason}");
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 }
