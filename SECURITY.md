@@ -57,6 +57,13 @@ can inherit their launcher's credentials. Per-agent authorization for Eon's
 control and helper sockets is tracked for work after the beta. Keep credentials scoped
 to the task and treat terminal text, titles and attention messages as untrusted data.
 
+A program running in an attached terminal can replace the desktop clipboard
+through OSC 52 without a prompt, bounded to at most 64 writes and 1 MiB total
+per terminal turn, so text you paste next may come from that program. This
+revision has no setting to deny or approve these writes. See the [terminal
+output and desktop effects](docs/SECURITY-MODEL.md#terminal-output-and-desktop-effects)
+section of the security model.
+
 See the [security model](docs/SECURITY-MODEL.md) for the threat model, known
 limitations and deferred work, and [configuration guidance](docs/CONFIGURATION.md#terminal-orchestration)
 when choosing terminal access.
