@@ -217,15 +217,27 @@ fn a_lease_key_is_a_client_key_without_text() {
         );
     }
     let press = |client: &mut Peer| {
-        client.send(&bare_key(PhysicalKey::PAGE_DOWN, reserved, KeyAction::Press));
-        client.send(&bare_key(PhysicalKey::PAGE_DOWN, reserved, KeyAction::Release));
+        client.send(&bare_key(
+            PhysicalKey::PAGE_DOWN,
+            reserved,
+            KeyAction::Press,
+        ));
+        client.send(&bare_key(
+            PhysicalKey::PAGE_DOWN,
+            reserved,
+            KeyAction::Release,
+        ));
     };
     assert_eq!(input(&mut run, lease_key.clone()), written(false));
     let leased = run.settled_input(0, 1);
     assert_eq!(leased, b"\x1b[6;8~", "legacy Ctrl+Alt+Shift+PageDown");
     let from = run.input().len();
     press(&mut client);
-    assert_eq!(run.settled_input(from, leased.len()), leased, "a client's key differs");
+    assert_eq!(
+        run.settled_input(from, leased.len()),
+        leased,
+        "a client's key differs"
+    );
 
     // Every kitty flag on: disambiguate, events, alternates, all keys as
     // escapes, and associated text. The lease key still carries no text.
@@ -236,7 +248,11 @@ fn a_lease_key_is_a_client_key_without_text() {
     let leased = run.settled_input(from, 1);
     let from = run.input().len();
     press(&mut client);
-    assert_eq!(run.settled_input(from, leased.len()), leased, "a client's key differs");
+    assert_eq!(
+        run.settled_input(from, leased.len()),
+        leased,
+        "a client's key differs"
+    );
     assert!(
         leased.windows(3).any(|bytes| bytes == b":3~"),
         "no release: {leased:?}"
@@ -282,7 +298,11 @@ fn lease_keys_follow_pty_modes() {
     run.command("printf '\\033[?1l\\033[>31u\\033]0;kitty\\007'");
     until_titled(&mut client, "kitty");
     for (key, modifiers, expected) in [
-        (PhysicalKey::ARROW_LEFT, shift, &b"\x1b[1;2:1D\x1b[1;2:3D"[..]),
+        (
+            PhysicalKey::ARROW_LEFT,
+            shift,
+            &b"\x1b[1;2:1D\x1b[1;2:3D"[..],
+        ),
         (PhysicalKey::C, ctrl, b"\x1b[99;5u\x1b[99;5:3u"),
         (PhysicalKey::ESCAPE, none, b"\x1b[27u\x1b[27;1:3u"),
         (PhysicalKey::R, shift, b"\x1b[114:82;2;82u\x1b[114:82;2:3u"),
@@ -303,7 +323,11 @@ fn lease_keys_follow_pty_modes() {
         }));
     }
     let expected = b"\x1b[114:82;2;82u\x1b[114:82;2:3u";
-    assert_eq!(run.settled_input(from, expected.len()), expected, "a client's key differs");
+    assert_eq!(
+        run.settled_input(from, expected.len()),
+        expected,
+        "a client's key differs"
+    );
     drop(client);
     run.stop();
 }
@@ -398,12 +422,16 @@ fn refused_requests_keep_the_lease() {
     // A zero process ID, and an empty paste with a zero quiet window.
     assert_eq!(run.lease.send_bytes(&reframed(&allow, &[0; 12])), invalid);
     let tag = encoded(&paste)[management::HEADER_BYTES];
-    assert_eq!(run.lease.send_bytes(&reframed(&paste, &[tag, 0, 0])), invalid);
+    assert_eq!(
+        run.lease.send_bytes(&reframed(&paste, &[tag, 0, 0])),
+        invalid
+    );
     // An input kind this host does not know, as a v8 host takes the v9 lease
     // key: refused, nothing written, and the lease stays.
     let written = run.input().len();
     assert_eq!(
-        run.lease.send_bytes(&reframed(&paste, &[4, 0, 0, 73, 0, 7, 0])),
+        run.lease
+            .send_bytes(&reframed(&paste, &[4, 0, 0, 73, 0, 7, 0])),
         invalid
     );
     assert_eq!(run.input().len(), written, "an unknown kind wrote");
@@ -472,7 +500,11 @@ fn input_waits_out_a_clients_typing() {
 
     client.send(&key('a', KeyAction::Press));
     assert_eq!(run.settled_input(2, 1), b"a");
-    assert_eq!(quiet_pasted(&mut run, "z"), typing, "paste after a key press");
+    assert_eq!(
+        quiet_pasted(&mut run, "z"),
+        typing,
+        "paste after a key press"
+    );
     assert_eq!(
         quiet_input(&mut run, LeaseInput::Enter, 1500),
         typing,
@@ -486,18 +518,34 @@ fn input_waits_out_a_clients_typing() {
             modifiers: 0,
         },
     ] {
-        assert_eq!(quiet_input(&mut run, lease, 1500), typing, "a key after a key press");
+        assert_eq!(
+            quiet_input(&mut run, lease, 1500),
+            typing,
+            "a key after a key press"
+        );
     }
-    assert_eq!(pasted(&mut run, "0"), written(false), "a zero window refused");
+    assert_eq!(
+        pasted(&mut run, "0"),
+        written(false),
+        "a zero window refused"
+    );
     assert_eq!(run.settled_input(3, 1), b"0");
 
     wait_window(&mut run, "z", &typing);
     client.send(&paste(b"p"));
     assert_eq!(run.settled_input(4, 2), b"zp");
-    assert_eq!(quiet_pasted(&mut run, "q"), typing, "paste after a client paste");
+    assert_eq!(
+        quiet_pasted(&mut run, "q"),
+        typing,
+        "paste after a client paste"
+    );
     // A written sentinel shows that nothing refused arrived before it.
     assert_eq!(pasted(&mut run, "s"), written(false));
-    assert_eq!(run.settled_input(0, 7), b"xya0zps", "a refused request wrote");
+    assert_eq!(
+        run.settled_input(0, 7),
+        b"xya0zps",
+        "a refused request wrote"
+    );
 
     // With key releases and focus changes reported, both write to the PTY.
     run.command("printf '\\033[>10u\\033[?1004h\\033]0;reports\\007'");
@@ -547,7 +595,11 @@ fn typing_counts_once_it_reaches_the_pty() {
         "typing that just reached the PTY"
     );
     sleep(1.7);
-    assert_eq!(quiet_pasted(&mut run, "x"), written(false), "after the window");
+    assert_eq!(
+        quiet_pasted(&mut run, "x"),
+        written(false),
+        "after the window"
+    );
     assert_eq!(run.settled_input(text.len(), 1), b"x");
     drop(client);
     run.stop();

@@ -40,7 +40,9 @@ pub fn run() {
     // it again.
     kitty.next();
     ledger.until(&mut client, |ledger| {
-        ledger.transferring.is_some_and(|resource| resource > second)
+        ledger
+            .transferring
+            .is_some_and(|resource| resource > second)
     });
     let big = ledger.transferring.expect("the big image in transfer");
     kitty.next();

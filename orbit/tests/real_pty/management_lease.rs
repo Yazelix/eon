@@ -270,12 +270,18 @@ pub fn run() {
     let mut early = Manager::new(&record_path);
     early.connect();
     let reply = early.send(&ClientMessage::Status);
-    assert!(failure(&reply, FailureCode::InvalidRequest), "status before the lease: {reply:?}");
+    assert!(
+        failure(&reply, FailureCode::InvalidRequest),
+        "status before the lease: {reply:?}"
+    );
     drop(early);
     let mut oversized = Manager::new(&record_path);
     oversized.connect();
     let reply = oversized.oversized();
-    assert!(failure(&reply, FailureCode::InvalidRequest), "oversized request: {reply:?}");
+    assert!(
+        failure(&reply, FailureCode::InvalidRequest),
+        "oversized request: {reply:?}"
+    );
     drop(oversized);
 
     // A record that is no longer exact fails the identity check.
@@ -290,7 +296,10 @@ pub fn run() {
     // The lease reports status and names the client it admits; its loss
     // stops neither the run nor that client's attachment.
     let mut lease = Manager::new(&record_path);
-    assert_eq!(lease.acquire(), Reply::Message(ServerMessage::Lease(identity.clone())));
+    assert_eq!(
+        lease.acquire(),
+        Reply::Message(ServerMessage::Lease(identity.clone()))
+    );
     assert_eq!(
         lease.send(&ClientMessage::Status),
         Reply::Message(ServerMessage::Status(identity.clone()))

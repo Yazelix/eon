@@ -9,7 +9,10 @@ pub fn run() {
         step(&shown, "RESHOWN"),
         // Yazi's hide: spaces over the cells, then a delete of every
         // placement on screen.
-        step(&format!("{}\x1b_Ga=d,d=A,q=2\x1b\\", erase(2, 1, 3, 2)), "HIDDEN"),
+        step(
+            &format!("{}\x1b_Ga=d,d=A,q=2\x1b\\", erase(2, 1, 3, 2)),
+            "HIDDEN",
+        ),
         step(&shown, "BACK"),
         step("\x1b_Ga=d,d=A,q=2\x1b\\", "KEPT"),
         step(&delete(7), "DELETED"),

@@ -109,7 +109,11 @@ pub fn run() {
         wait_for(&record_path);
         let live = live(&record_path);
         assert_eq!(live.process_id, server.pid() as u32, "{live:?}");
-        assert_eq!(live.process_start, process_start(live.process_id), "{live:?}");
+        assert_eq!(
+            live.process_start,
+            process_start(live.process_id),
+            "{live:?}"
+        );
         assert_eq!(live.uid, euid, "{live:?}");
         assert_eq!(
             (
@@ -179,7 +183,9 @@ pub fn run() {
         server.communicate(10.0).assert_silent(5);
         assert!(!alive(server.child), "the child outlived the server");
         assert_eq!(
-            fs::symlink_metadata(&server.path).expect("the replacement").ino(),
+            fs::symlink_metadata(&server.path)
+                .expect("the replacement")
+                .ino(),
             replaced
         );
         let tombstone = tombstone(&record_path);
@@ -204,8 +210,7 @@ pub fn run() {
     for read_only in [true, false] {
         let directory = TempDir::new();
         let shell = child_script(&directory, "#!/bin/sh\nwhile :; do sleep 1; done\n");
-        let mut server =
-            Server::launch(&directory, &[shell.as_os_str()], &[], &[], &MANAGED);
+        let mut server = Server::launch(&directory, &[shell.as_os_str()], &[], &[], &MANAGED);
         let record_path = suffixed(&server.path, ".record");
         wait_for(&record_path);
         live(&record_path);
@@ -220,8 +225,15 @@ pub fn run() {
             assert!(
                 finished.code() == Some(1)
                     && finished.stderr.starts_with(b"orbit: ")
-                    && finished.stderr.iter().filter(|&&byte| byte == b'\n').count() == 1
-                    && finished.stderr.ends_with(b"; session terminal-1, run run-1\n"),
+                    && finished
+                        .stderr
+                        .iter()
+                        .filter(|&&byte| byte == b'\n')
+                        .count()
+                        == 1
+                    && finished
+                        .stderr
+                        .ends_with(b"; session terminal-1, run run-1\n"),
                 "status {:?}, stderr {:?}",
                 finished.status,
                 String::from_utf8_lossy(&finished.stderr)
@@ -281,7 +293,11 @@ pub fn run() {
         )
         .assert_silent(3);
         let tombstone = tombstone(&record_path);
-        assert_eq!(tombstone.outcome, ProcessOutcome::ExitCode(3), "{tombstone:?}");
+        assert_eq!(
+            tombstone.outcome,
+            ProcessOutcome::ExitCode(3),
+            "{tombstone:?}"
+        );
     }
 
     // An untrusted object at the record's pathname, or an untrusted runtime
@@ -305,7 +321,10 @@ pub fn run() {
 
         // A record in another private directory, reached through a symlink.
         let elsewhere = directory.join("elsewhere");
-        fs::DirBuilder::new().mode(0o700).create(&elsewhere).expect("directory");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&elsewhere)
+            .expect("directory");
         let target = elsewhere.join("orbit.sock.record");
         private_record(&target, 0o600, b"");
 
@@ -317,7 +336,10 @@ pub fn run() {
             "directory",
         ] {
             let run = directory.join(name);
-            fs::DirBuilder::new().mode(0o700).create(&run).expect("directory");
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&run)
+                .expect("directory");
             let path = run.join("orbit.sock");
             let record_path = suffixed(&path, ".record");
             match name {

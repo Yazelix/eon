@@ -81,15 +81,26 @@ pub fn run() {
             assert_eq!(cell.style.underline, Underline::Curly);
             assert_eq!(
                 cell.style.underline_color,
-                StyleColor::Rgb(Rgb { r: 18, g: 52, b: 86 })
+                StyleColor::Rgb(Rgb {
+                    r: 18,
+                    g: 52,
+                    b: 86
+                })
             );
             assert_eq!(
                 cell.style.foreground,
-                StyleColor::Rgb(Rgb { r: 210, g: 220, b: 230 })
+                StyleColor::Rgb(Rgb {
+                    r: 210,
+                    g: 220,
+                    b: 230
+                })
             );
         }
         assert_eq!(underlined.rows[1].cells[0].style.underline, Underline::None);
-        assert_eq!(underlined.rows[1].cells[0].style.underline_color, StyleColor::None);
+        assert_eq!(
+            underlined.rows[1].cells[0].style.underline_color,
+            StyleColor::None
+        );
         gate.release();
     }
     peer.exited(0);

@@ -27,8 +27,7 @@ pub fn run() {
     let directory = TempDir::new();
     let gate = Gate::new(&directory, "preview-gate");
     let shell = script(&directory, "PREVIEW_SHELL", "preview-shell");
-    let mut server =
-        Server::start(&directory, &shell, &[("ORBIT_PREVIEW_GATE", gate.path())]);
+    let mut server = Server::start(&directory, &shell, &[("ORBIT_PREVIEW_GATE", gate.path())]);
     let mut peer = Peer::attach(&server.path, 10.0);
     peer.frame();
     gate.release();
@@ -38,11 +37,20 @@ pub fn run() {
 
     // Up previews one full viewport of older rows; down is already at the live edge.
     peer.send(&preview(revision, Up));
-    assert_eq!(vertical_preview(&mut peer), (revision, Up, Some((80, false, 24))));
+    assert_eq!(
+        vertical_preview(&mut peer),
+        (revision, Up, Some((80, false, 24)))
+    );
     peer.send(&preview(revision, Down));
-    assert_eq!(vertical_preview(&mut peer), (revision, Down, Some((80, true, 0))));
+    assert_eq!(
+        vertical_preview(&mut peer),
+        (revision, Down, Some((80, true, 0)))
+    );
     peer.send(&preview(revision - 1, Up)); // A lagging presented revision resolves.
-    assert_eq!(vertical_preview(&mut peer), (revision, Up, Some((80, false, 24))));
+    assert_eq!(
+        vertical_preview(&mut peer),
+        (revision, Up, Some((80, false, 24)))
+    );
     peer.send(&preview(revision + 1, Up)); // A future revision fails without change.
     peer.failure(FailureCode::InvalidInput);
     peer.quiet(0.3, "a preview published a frame or other message");

@@ -486,13 +486,22 @@ fn detached_reports_follow_the_foreground_return() {
     );
     let before = until_reported(&mut lease, "job");
     assert_eq!(before.foreground, Foreground::Other);
-    assert_eq!(records(&before), [("job", ProgramState::Blocked), ("done", ProgramState::Done)]);
+    assert_eq!(
+        records(&before),
+        [("job", ProgramState::Blocked), ("done", ProgramState::Done)]
+    );
     assert_eq!(before.records[0].kind, Some(ProgramKind::Question));
     gate.release();
     wait_for(&ack);
     let after = status(&mut lease);
     assert_eq!(after.foreground, Foreground::Child);
-    assert_eq!(records(&after), [("done", ProgramState::Done), ("shell", ProgramState::Working)]);
+    assert_eq!(
+        records(&after),
+        [
+            ("done", ProgramState::Done),
+            ("shell", ProgramState::Working)
+        ]
+    );
     stop(server, lease);
 }
 

@@ -27,7 +27,8 @@ pub fn run() {
     incomplete.shutdown_write();
     {
         let mut gone = UnixStream::connect(&server.path).expect("connect");
-        gone.write_all(&encode(&ClientMessage::Hello)).expect("send");
+        gone.write_all(&encode(&ClientMessage::Hello))
+            .expect("send");
     }
     ready_gate.release();
     incomplete.expect_closed(); // Bend discards the partial Hello.

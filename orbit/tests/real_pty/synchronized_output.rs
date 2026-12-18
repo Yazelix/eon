@@ -3,7 +3,11 @@ use orbit_protocol::session::{ClientMessage, ServerMessage};
 use std::time::Instant;
 
 fn held(peer: &mut Peer, timeout: f64, what: &str) {
-    peer.quiet_then(timeout, &format!("{what} published during a held update"), 4.0);
+    peer.quiet_then(
+        timeout,
+        &format!("{what} published during a held update"),
+        4.0,
+    );
 }
 
 pub fn run() {

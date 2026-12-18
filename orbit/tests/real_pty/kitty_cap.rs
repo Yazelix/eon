@@ -27,7 +27,9 @@ fn screen(ids: impl Iterator<Item = u32>, title: &str) -> String {
 }
 
 pub fn run() {
-    let stored: String = (1..=IMAGES).map(|id| transmit(id, pixel(id), 1, 1)).collect();
+    let stored: String = (1..=IMAGES)
+        .map(|id| transmit(id, pixel(id), 1, 1))
+        .collect();
     let mut steps = vec![stored + &step("", "STORED")];
     for page in 0..4 {
         steps.push(screen(
@@ -49,7 +51,12 @@ pub fn run() {
         kitty.next();
         let shown = ledger.settle(&mut client, &format!("PAGE {page}"));
         assert_eq!(entries(&shown).len(), SCREEN as usize);
-        assert!(!shown.graphics.as_ref().is_some_and(|graphics| graphics.placements_omitted));
+        assert!(
+            !shown
+                .graphics
+                .as_ref()
+                .is_some_and(|graphics| graphics.placements_omitted)
+        );
     }
     assert_eq!(ledger.announced.len(), 1024);
     let first = *ledger.announced.keys().next().expect("a resource");

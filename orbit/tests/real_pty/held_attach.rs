@@ -18,7 +18,10 @@ pub fn run() {
     let mut server = Server::start(
         &directory,
         &shell,
-        &[("ORBIT_GATE", gate.path()), ("ORBIT_MARK", &directory.join("mark"))],
+        &[
+            ("ORBIT_GATE", gate.path()),
+            ("ORBIT_MARK", &directory.join("mark")),
+        ],
     );
 
     // A client that attaches while an update is held gets its first frame
@@ -35,7 +38,11 @@ pub fn run() {
     gate.release();
     let held = marked(&directory.join("mark.watchdog"));
     let mut client = Peer::attach(&server.path, 4.0);
-    client.quiet_then(0.3, "an attachment frame published during a held update", 4.0);
+    client.quiet_then(
+        0.3,
+        "an attachment frame published during a held update",
+        4.0,
+    );
     let watchdog = client.frame();
     let elapsed = held.elapsed().as_secs_f64();
     assert!(elapsed < 2.0, "{elapsed}");
@@ -53,7 +60,10 @@ pub fn run() {
     assert_eq!(cells[8].text, "e\u{301}");
     for (column, text) in [(10, "👍🏽"), (13, "🇯🇵"), (16, "👨‍👩‍👧")] {
         assert_eq!(cells[column].width, CellWidth::Wide);
-        assert_eq!(cells[column].text, text, "alternate screen, column {column}");
+        assert_eq!(
+            cells[column].text, text,
+            "alternate screen, column {column}"
+        );
         assert_eq!(cells[column + 1].width, CellWidth::SpacerTail);
     }
     assert_eq!(

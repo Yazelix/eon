@@ -352,7 +352,9 @@ fn echo_elsewhere_goes_on_during_full_reads() {
         slowest(&reads),
         median(&loaded),
         slowest(&loaded),
-        fs::read_to_string("/proc/loadavg").unwrap_or_default().trim(),
+        fs::read_to_string("/proc/loadavg")
+            .unwrap_or_default()
+            .trim(),
     );
     assert!(
         slowest(&idle) < HANG,
@@ -378,11 +380,8 @@ fn echo_elsewhere_goes_on_during_full_reads() {
 #[cfg(target_os = "linux")]
 fn cold_history_recompresses_after_reads_and_output() {
     fn anonymous(run: &Driven) -> u64 {
-        let rollup = fs::read_to_string(format!(
-            "/proc/{}/smaps_rollup",
-            run.server.pid()
-        ))
-        .unwrap();
+        let rollup =
+            fs::read_to_string(format!("/proc/{}/smaps_rollup", run.server.pid())).unwrap();
         rollup
             .lines()
             .find_map(|line| {

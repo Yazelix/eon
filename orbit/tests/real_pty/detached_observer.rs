@@ -10,7 +10,11 @@ pub fn run() {
     let directory = TempDir::new();
     let pid_file = directory.join("child.pid");
     let gate = Gate::new(&directory, "title-gate");
-    let shell = script(&directory, "DETACHED_OBSERVER_SHELL", "detached-observer-shell");
+    let shell = script(
+        &directory,
+        "DETACHED_OBSERVER_SHELL",
+        "detached-observer-shell",
+    );
     let mut server = Server::launch(
         &directory,
         &[shell.as_os_str()],

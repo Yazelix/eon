@@ -25,7 +25,12 @@ pub fn run() {
     assert_eq!(cut, 0, "a message was cut: {cut} bytes left");
     let count = messages.len();
     assert!(count >= 2, "{count} messages");
-    assert_eq!(messages[count - 2], ServerMessage::Accepted, "{}", brief(&messages[count - 2]));
+    assert_eq!(
+        messages[count - 2],
+        ServerMessage::Accepted,
+        "{}",
+        brief(&messages[count - 2])
+    );
     assert!(
         matches!(
             &messages[count - 1],

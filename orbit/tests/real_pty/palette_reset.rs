@@ -32,7 +32,12 @@ fn expected() -> Vec<Rgb> {
             b: value,
         }
     });
-    PALETTE.split(',').map(hex).chain(cube).chain(gray).collect()
+    PALETTE
+        .split(',')
+        .map(hex)
+        .chain(cube)
+        .chain(gray)
+        .collect()
 }
 
 pub fn run() {

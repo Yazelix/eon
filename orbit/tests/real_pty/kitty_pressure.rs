@@ -49,9 +49,16 @@ pub fn run() {
     heard(&mut observer, "SWAPPED");
     drop(observer);
     let swapped = ledger.titled(&mut client, "SWAPPED");
-    assert_eq!(ledger.transferring, Some(big), "the client held the transfer");
+    assert_eq!(
+        ledger.transferring,
+        Some(big),
+        "the client held the transfer"
+    );
     let [(_, Pending), _, (late, Pending), _] = entries(&swapped)[..] else {
-        panic!("expected four pending entries, found {:?}", entries(&swapped));
+        panic!(
+            "expected four pending entries, found {:?}",
+            entries(&swapped)
+        );
     };
     assert!(late > deleted);
 

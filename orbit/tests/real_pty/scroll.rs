@@ -71,7 +71,10 @@ pub fn run() {
     // One commit moves the authoritative viewport, advances the revision once
     // and carries the frame and the next window in its direction.
     peer.send(&scroll(revision, -10));
-    assert_eq!(outcome(&mut peer), (-10, -10, revision + 1, 10, (false, 24)));
+    assert_eq!(
+        outcome(&mut peer),
+        (-10, -10, revision + 1, 10, (false, 24))
+    );
     peer.quiet(0.2, "a scroll published a separate frame");
     // A lagging presented revision resolves against current authority.
     peer.send(&scroll(revision, 4));
@@ -89,7 +92,10 @@ pub fn run() {
     assert_eq!(outcome(&mut peer), (-5, 0, revision + 1, top, (true, 0)));
     revision += 1;
     peer.send(&scroll(revision, 1024));
-    assert_eq!(outcome(&mut peer), (1024, top as i16, revision + 1, 0, (true, 0)));
+    assert_eq!(
+        outcome(&mut peer),
+        (1024, top as i16, revision + 1, 0, (true, 0))
+    );
     revision += 1;
 
     // A future revision fails before any change.

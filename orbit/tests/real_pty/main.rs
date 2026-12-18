@@ -19,11 +19,68 @@ mod temp_dir;
 mod kitty;
 mod support;
 
+// Declare the check modules outside `checks!` so cargo fmt and rustfmt
+// traverse every real-PTY module under tests/real_pty.
+mod attach_allow;
+mod clipboard;
+mod clipboard_pressure;
+mod command_line;
+mod delayed_output;
+mod descendant_exit;
+mod detached_exit;
+mod detached_observer;
+mod guardian_containment;
+mod held_attach;
+mod history;
+mod history_text;
+mod interactive_pressure;
+mod job_control;
+mod key_live;
+mod kitty_cap;
+mod kitty_erase;
+mod kitty_exit;
+mod kitty_placements;
+mod kitty_pressure;
+mod kitty_reattach;
+mod kitty_replacement;
+mod kitty_screens;
+mod kitty_scroll;
+mod late_observer;
+mod lease_input;
+mod lifecycle;
+mod management_lease;
+mod management_record;
+mod mouse;
+mod observer_finish;
+mod palette_reset;
+mod paste_flood;
+mod pixel_size;
+mod preview;
+mod program_status;
+mod pty_reopen;
+mod refused_flush;
+mod request_half_close;
+mod return_to_live;
+mod schema_mismatch;
+mod scroll;
+mod selection;
+mod selection_tick;
+mod silent_peer;
+mod slow_observer;
+mod stale_socket;
+mod stopped_client_exit;
+mod synchronized_output;
+mod terminal_identity;
+mod terminal_replies;
+mod three_attach;
+// Holds the child unreaped with Linux's PTRACE_SEIZE.
+#[cfg(target_os = "linux")]
+mod unreaped_stop;
+mod unsupported;
+mod visible_text;
+
 macro_rules! checks {
     ($($(#[$gate:meta])* $check:ident),* $(,)?) => {$(
-        $(#[$gate])*
-        mod $check;
-
         $(#[$gate])*
         #[test]
         #[ignore = "drives the Orbit at ORBIT_BIN through a real PTY"]

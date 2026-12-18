@@ -4,8 +4,7 @@ pub fn run() {
     let directory = TempDir::new();
     let gate = Gate::new(&directory, "history-gate");
     let shell = script(&directory, "HISTORY_SHELL", "history-shell");
-    let mut server =
-        Server::start(&directory, &shell, &[("ORBIT_HISTORY_GATE", gate.path())]);
+    let mut server = Server::start(&directory, &shell, &[("ORBIT_HISTORY_GATE", gate.path())]);
     let mut first = Peer::attach(&server.path, 10.0);
     let initial = first.frame().scroll_position;
     assert_eq!((initial.rows_from_live, initial.history_rows), (0, 0));

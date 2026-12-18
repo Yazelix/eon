@@ -20,7 +20,10 @@ impl Drop for Descendant {
 fn descendant(path: &Path) -> Descendant {
     let deadline = Instant::now() + seconds(5.0);
     while !fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0) {
-        assert!(Instant::now() < deadline, "the descendant never wrote its PID");
+        assert!(
+            Instant::now() < deadline,
+            "the descendant never wrote its PID"
+        );
         sleep(0.01);
     }
     Descendant(read_pid(path))

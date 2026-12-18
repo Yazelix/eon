@@ -8,7 +8,11 @@ pub fn run() {
         transmit(7, SMALL, 3, 2),
         transmit(8, large, 3, 2),
         step(
-            &format!("{}{}", placeholders(7, 2, 1, 3, 2), placeholders(8, 10, 1, 3, 2)),
+            &format!(
+                "{}{}",
+                placeholders(7, 2, 1, 3, 2),
+                placeholders(8, 10, 1, 3, 2)
+            ),
             "SHOWN"
         )
     )]);

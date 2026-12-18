@@ -18,7 +18,11 @@ pub fn run() {
     let directory = TempDir::new();
     let pid_file = directory.join("child.pid");
     let stop = directory.join("stop");
-    let shell = script(&directory, "INTERACTIVE_PRESSURE_SHELL", "interactive-pressure-shell");
+    let shell = script(
+        &directory,
+        "INTERACTIVE_PRESSURE_SHELL",
+        "interactive-pressure-shell",
+    );
     let mut server = Server::launch(
         &directory,
         &[shell.as_os_str()],

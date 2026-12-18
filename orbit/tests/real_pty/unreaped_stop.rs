@@ -39,7 +39,10 @@ fn held() -> Held {
     let identity = live(&record);
     crate::native_process::seize(server.child).expect("PTRACE_SEIZE");
     let mut lease = Manager::new(&record);
-    assert_eq!(lease.acquire(), Reply::Message(ServerMessage::Lease(identity.clone())));
+    assert_eq!(
+        lease.acquire(),
+        Reply::Message(ServerMessage::Lease(identity.clone()))
+    );
     assert_eq!(lease.send(&ClientMessage::Stop), Reply::Timeout);
     let pid = Pid::from_raw(server.child).expect("PID");
     let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
@@ -100,7 +103,11 @@ pub fn run() {
     drop(lease);
     server.communicate(10.0).assert_silent(0);
     let tombstone = tombstone(&record);
-    assert_eq!((tombstone.reason, tombstone.outcome), killed, "{tombstone:?}");
+    assert_eq!(
+        (tombstone.reason, tombstone.outcome),
+        killed,
+        "{tombstone:?}"
+    );
     assert_eq!(tombstone.identity, identity);
     assert!(!server.path.exists());
 

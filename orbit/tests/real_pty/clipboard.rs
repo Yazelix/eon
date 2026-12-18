@@ -23,8 +23,7 @@ pub fn run() {
     let directory = TempDir::new();
     let gate = Gate::new(&directory, "clipboard-gate");
     let shell = script(&directory, "CLIPBOARD_SHELL", "clipboard-shell");
-    let mut server =
-        Server::start(&directory, &shell, &[("ORBIT_CLIPBOARD_GATE", gate.path())]);
+    let mut server = Server::start(&directory, &shell, &[("ORBIT_CLIPBOARD_GATE", gate.path())]);
     let mut observer = Peer::connect(&server.path, 4.0);
     observer.send(&ClientMessage::ObserveMetadata);
     observer.expect(ServerMessage::ObservingMetadata);

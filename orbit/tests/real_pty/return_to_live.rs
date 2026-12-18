@@ -60,7 +60,10 @@ pub fn run() {
     peer.send(&scroll(revision + 1, -1024));
     let (_, applied, published, deep) = outcome(&mut peer);
     revision = published;
-    assert!(applied < 0 && deep == (1024 - i64::from(applied)) as u64 && deep > 1024, "{deep}");
+    assert!(
+        applied < 0 && deep == (1024 - i64::from(applied)) as u64 && deep > 1024,
+        "{deep}"
+    );
 
     // One return reaches live output from any depth and publishes one
     // complete frame at the next revision.
@@ -135,7 +138,10 @@ pub fn run() {
     peer.set_timeout(10.0);
     let deadline = Instant::now() + seconds(60.0);
     while !reported.exists() {
-        assert!(Instant::now() < deadline, "the focus report never reached the child");
+        assert!(
+            Instant::now() < deadline,
+            "the focus report never reached the child"
+        );
         assert!(server.alive(), "server exited under pressure");
         sleep(0.05);
     }

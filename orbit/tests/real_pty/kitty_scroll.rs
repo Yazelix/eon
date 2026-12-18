@@ -15,7 +15,11 @@ fn geometry(frame: &Frame) -> Vec<Geometry> {
         .iter()
         .map(|entry| {
             assert_eq!(entry.state, PlacementState::Ready);
-            (entry.resource, (entry.col, entry.row), (entry.width, entry.height))
+            (
+                entry.resource,
+                (entry.col, entry.row),
+                (entry.width, entry.height),
+            )
         })
         .collect()
 }

@@ -16,7 +16,10 @@ fn wheel(peer: &mut Peer, rows: i8) -> Frame {
             applied_rows,
             frame,
         }) if applied_rows == rows => *frame,
-        other => panic!("expected a wheel outcome of {rows}, received {}", brief(&other)),
+        other => panic!(
+            "expected a wheel outcome of {rows}, received {}",
+            brief(&other)
+        ),
     }
 }
 

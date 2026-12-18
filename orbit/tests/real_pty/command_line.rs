@@ -49,7 +49,11 @@ pub fn run() {
     // The palette replaces the default ANSI colors and no others.
     let frame = client.frame();
     assert_eq!(frame.colors.palette[..16], palette()[..]);
-    assert!(frame.colors.palette[16..].iter().any(|color| *color != Rgb::BLACK));
+    assert!(
+        frame.colors.palette[16..]
+            .iter()
+            .any(|color| *color != Rgb::BLACK)
+    );
     gate.release();
     client.exited(4);
     drop(client);
@@ -101,10 +105,19 @@ fn default_colors() {
     let gate = Gate::new(&directory, "gate");
     let mut server = Server::launch(
         &directory,
-        &[bash().as_os_str(), OsStr::new("-c"), OsStr::new(COLOR_SCRIPT)],
+        &[
+            bash().as_os_str(),
+            OsStr::new("-c"),
+            OsStr::new(COLOR_SCRIPT),
+        ],
         &[("GATE", gate.path()), ("REPORT", &directory)],
         &[&directory.join("initial")],
-        &["--ansi-palette-v1", PALETTE, "--default-colors-v1", "d5abc3,172b3f"],
+        &[
+            "--ansi-palette-v1",
+            PALETTE,
+            "--default-colors-v1",
+            "d5abc3,172b3f",
+        ],
     );
     let rgb = |[r, g, b]: [u8; 3]| Rgb { r, g, b };
     let initial_fg = rgb([0xd5, 0xab, 0xc3]);
@@ -121,7 +134,10 @@ fn default_colors() {
     expect_colors(&directory, "initial", "d5d5/abab/c3c3", "1717/2b2b/3f3f");
     let mut peer = Peer::attach(&server.path, 5.0);
     let initial = peer.frame();
-    assert_eq!((initial.colors.foreground, initial.colors.background), (initial_fg, initial_bg));
+    assert_eq!(
+        (initial.colors.foreground, initial.colors.background),
+        (initial_fg, initial_bg)
+    );
     assert_eq!(initial.colors.palette[..16], palette()[..]);
 
     gate.release();
@@ -151,9 +167,14 @@ fn default_colors() {
     loop {
         match peer.receive() {
             ServerMessage::Accepted => accepted = true,
-            ServerMessage::Frame(frame) if frame.dimensions == (Dimensions { cols: 50, rows: 20 }) => {
+            ServerMessage::Frame(frame)
+                if frame.dimensions == (Dimensions { cols: 50, rows: 20 }) =>
+            {
                 assert!(accepted);
-                assert_eq!((frame.colors.foreground, frame.colors.background), (foreground, background));
+                assert_eq!(
+                    (frame.colors.foreground, frame.colors.background),
+                    (foreground, background)
+                );
                 break;
             }
             ServerMessage::Frame(_) => {}
@@ -166,11 +187,24 @@ fn default_colors() {
 
     let mut peer = Peer::attach(&server.path, 5.0);
     let frame = peer.frame();
-    assert_eq!((frame.colors.foreground, frame.colors.background), (foreground, background));
+    assert_eq!(
+        (frame.colors.foreground, frame.colors.background),
+        (foreground, background)
+    );
     assert_eq!(frame.dimensions, Dimensions { cols: 50, rows: 20 });
     for (phase, foreground_reply, background_reply, colors) in [
-        ("reset-background", "1212/3434/5656", "1717/2b2b/3f3f", (foreground, initial_bg)),
-        ("reset-foreground", "d5d5/abab/c3c3", "1717/2b2b/3f3f", (initial_fg, initial_bg)),
+        (
+            "reset-background",
+            "1212/3434/5656",
+            "1717/2b2b/3f3f",
+            (foreground, initial_bg),
+        ),
+        (
+            "reset-foreground",
+            "d5d5/abab/c3c3",
+            "1717/2b2b/3f3f",
+            (initial_fg, initial_bg),
+        ),
     ] {
         gate.release();
         expect_colors(&directory, phase, foreground_reply, background_reply);

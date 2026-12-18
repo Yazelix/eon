@@ -7,7 +7,11 @@ pub fn run() {
     let pid_file = directory.join("child.pid");
     let gate = Gate::new(&directory, "output-gate");
     let exit_mark = directory.join("child-exiting");
-    let shell = script(&directory, "STOPPED_CLIENT_SHELL", "stopped-client-exit-shell");
+    let shell = script(
+        &directory,
+        "STOPPED_CLIENT_SHELL",
+        "stopped-client-exit-shell",
+    );
     let mut server = Server::launch(
         &directory,
         &[shell.as_os_str()],

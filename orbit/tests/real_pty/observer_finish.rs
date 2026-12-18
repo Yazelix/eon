@@ -23,7 +23,11 @@ pub fn run() {
     // interactive client without Exited.
     {
         let directory = TempDir::new();
-        let shell = executable(&directory, "child.sh", "#!/bin/sh\nwhile :; do sleep 1; done\n");
+        let shell = executable(
+            &directory,
+            "child.sh",
+            "#!/bin/sh\nwhile :; do sleep 1; done\n",
+        );
         let mut server = Server::launch(&directory, &[shell.as_os_str()], &[], &[], &MANAGED);
         let record_path = suffixed(&server.path, ".record");
         wait_for(&record_path);
@@ -65,8 +69,7 @@ pub fn run() {
         let directory = TempDir::new();
         let gate = Gate::new(&directory, "slow-gate");
         let shell = script(&directory, "SLOW_SHELL", "slow-observer-shell");
-        let mut server =
-            Server::start(&directory, &shell, &[("ORBIT_SLOW_GATE", gate.path())]);
+        let mut server = Server::start(&directory, &shell, &[("ORBIT_SLOW_GATE", gate.path())]);
         let mut observer = observe(&server.path);
         let flooded = directory.join("slow-gate.flooded");
         let same = directory.join("slow-gate.same");

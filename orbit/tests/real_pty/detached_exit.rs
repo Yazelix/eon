@@ -42,8 +42,7 @@ pub fn run() {
         let directory = TempDir::new();
         let gate = Gate::new(&directory, "release");
         let shell = script(&directory, "EXIT_SHELL", "detached-exit-shell");
-        let mut server =
-            Server::start(&directory, &shell, &[("ORBIT_EXIT_GATE", gate.path())]);
+        let mut server = Server::start(&directory, &shell, &[("ORBIT_EXIT_GATE", gate.path())]);
         let mut silent_peer = None;
         if mode == "detach" {
             let mut peer = Peer::connect(&server.path, 4.0);

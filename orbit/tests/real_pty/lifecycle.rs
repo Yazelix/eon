@@ -89,7 +89,11 @@ pub fn run() {
     let directory = TempDir::new();
     let mut server = Server::launch(
         &directory,
-        &[bash.as_os_str(), OsStr::new("-c"), OsStr::new(OBSERVED_SCRIPT)],
+        &[
+            bash.as_os_str(),
+            OsStr::new("-c"),
+            OsStr::new(OBSERVED_SCRIPT),
+        ],
         &[],
         &[],
         &[],

@@ -166,7 +166,12 @@ pub fn run() {
     );
 
     // Shift selects on the host even while the terminal tracks the mouse.
-    client.send(&begin_at(revision, left(6, 0), Modifiers::SHIFT, 1_000_000_000));
+    client.send(&begin_at(
+        revision,
+        left(6, 0),
+        Modifiers::SHIFT,
+        1_000_000_000,
+    ));
     client.expect(ServerMessage::Accepted);
     client.frame();
     client.send(&finish(right(10, 0), Modifiers::SHIFT));
@@ -186,7 +191,12 @@ pub fn run() {
 
     // The child's exit clears a presented selection: the last frame before
     // Exited shows none.
-    client.send(&begin_at(revision, left(6, 0), Modifiers::SHIFT, 20_000_000_000));
+    client.send(&begin_at(
+        revision,
+        left(6, 0),
+        Modifiers::SHIFT,
+        20_000_000_000,
+    ));
     client.expect(ServerMessage::Accepted);
     client.frame();
     client.send(&finish(right(10, 0), Modifiers::SHIFT));
