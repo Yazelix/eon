@@ -4107,7 +4107,7 @@ fn google_chips_follow_exact_selectors_and_source_windows() {
             .iter()
             .map(|q| q.label.as_str())
             .collect::<Vec<_>>(),
-        // The primary group carries the bare sparkle; another group leads with its initial.
+        // The primary group carries the bare icon; another group leads with its initial.
         ["C 2d15h/7d 0%", "2h30m/5h 74%", "2d15h/7d 42%"]
     );
     assert_eq!(

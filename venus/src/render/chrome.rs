@@ -37,7 +37,6 @@ const CLAUDE_SPLAT_ID: u16 = 2;
 const EON_ICON_ID: u16 = 3;
 const CLAUDE_CODE_ID: u16 = 4;
 const CODEX_SYMBOL_ID: u16 = 5;
-const GEMINI_SPARK_ID: u16 = 6;
 const OPENCODE_DARK_ID: u16 = 7;
 const OPENCODE_LIGHT_ID: u16 = 8;
 const ANTIGRAVITY_MARK_ID: u16 = 9;
@@ -373,8 +372,6 @@ const OPENAI_BLOSSOM_ALPHA: &[u8; ALPHA_MASK_SIZE * ALPHA_MASK_SIZE] =
     include_bytes!("../../assets/openai-blossom-104.alpha");
 const CLAUDE_SPLAT_ALPHA: &[u8; ALPHA_MASK_SIZE * ALPHA_MASK_SIZE] =
     include_bytes!("../../assets/claude-splat-104.alpha");
-const GEMINI_SPARK_ALPHA: &[u8; ALPHA_MASK_SIZE * ALPHA_MASK_SIZE] =
-    include_bytes!("../../assets/gemini-spark-104.alpha");
 const GENERIC_AGENT_ALPHA: &[u8; ALPHA_MASK_SIZE * ALPHA_MASK_SIZE] =
     include_bytes!("../../assets/generic-agent-104.alpha");
 const CLAUDE_CODE_RGBA_22: &[u8; 22 * 22 * 4] =
@@ -838,7 +835,6 @@ pub(super) fn rasterize_bar_icon(
     let (source, channels, content_type): (&[u8], usize, _) = match request.id {
         OPENAI_BLOSSOM_ID => (OPENAI_BLOSSOM_ALPHA, 1, ContentType::Mask),
         CLAUDE_SPLAT_ID => (CLAUDE_SPLAT_ALPHA, 1, ContentType::Mask),
-        GEMINI_SPARK_ID => (GEMINI_SPARK_ALPHA, 1, ContentType::Mask),
         GENERIC_AGENT_ID | GENERIC_AGENT_OUTLINE_ID => (GENERIC_AGENT_ALPHA, 1, ContentType::Mask),
         // Premultiplied, so averaging never bleeds a clear pixel's colour into the mark.
         EON_ICON_ID => (eon_icon?, 4, ContentType::Color),
@@ -2866,7 +2862,7 @@ impl Renderer {
                 ),
                 self.metrics,
             );
-            self.push_quota_icon(quota.provider, quota.logo, None);
+            self.push_quota_icon(quota.provider, quota.logo, rectangles);
             let label_left = quota.logo.right() + tokens::icon_gap(self.metrics);
             let label_width = (quota.rect.right()
                 - self.metrics.padding
@@ -3857,19 +3853,23 @@ impl Renderer {
         title.border_gap(row, self.metrics)
     }
 
-    /// Draws a provider icon in `rect`, cut to `clip` when one is given.
+    /// Draws a provider icon in `rect`. Google quota covers the whole Google account, not one
+    /// app, so its chip shows the neutral `G` monogram tile and no brand mark.
     fn push_quota_icon(
         &mut self,
         provider: QuotaProvider,
         rect: SceneRect,
-        clip: Option<SceneRect>,
+        rects: &mut RectangleBatch,
     ) {
         let (id, color) = match provider {
             QuotaProvider::Codex => (OPENAI_BLOSSOM_ID, palette::DARK.quota_icon_codex),
             QuotaProvider::Claude => (CLAUDE_SPLAT_ID, palette::DARK.quota_icon_claude),
-            QuotaProvider::Google => (GEMINI_SPARK_ID, palette::DARK.quota_icon_google),
+            QuotaProvider::Google => {
+                let colors = monogram_colors(Backing::BarPill(palette::DARK.tab_idle), true, false);
+                return self.push_monogram('G', rect, rect, colors, rects);
+            }
         };
-        self.text.extend(bar_icon(id, color, rect, clip));
+        self.text.extend(bar_icon(id, color, rect, None));
     }
 
     /// Draws a row's app icon: unknown-app monogram tile or custom glyph mask/mark.
@@ -3887,7 +3887,19 @@ impl Renderer {
         let Some(clip) = rect.intersection(list) else {
             return;
         };
-        let (tile, letter) = monogram_colors(backing, row.current, row.glyph.dimmed);
+        let colors = monogram_colors(backing, row.current, row.glyph.dimmed);
+        self.push_monogram(ch, rect, clip, colors, rects);
+    }
+
+    /// Draws `ch` as a bold neutral letter centred on a rounded `tile` square in `rect`.
+    fn push_monogram(
+        &mut self,
+        ch: char,
+        rect: SceneRect,
+        clip: SceneRect,
+        (tile, letter): (SceneColor, SceneColor),
+        rects: &mut RectangleBatch,
+    ) {
         rects.push_rounded(rect, tokens::rounded_square_radius(rect.width), tile);
         let mut text = [0u8; 4];
         let glyph = ch.encode_utf8(&mut text);
@@ -4233,6 +4245,7 @@ mod tests {
     fn chip_surface_matches(
         rectangles: &RectangleBatch,
         visual: SceneRect,
+        tile: Option<SceneRect>,
         dot: Option<(SceneRect, SceneColor)>,
         critical: bool,
         metrics: CellMetrics,
@@ -4265,6 +4278,11 @@ mod tests {
             },
             metrics,
         );
+        // A Google chip's `G` monogram tile sits between the outline and the dot.
+        if let Some(tile) = tile {
+            let (fill, _) = monogram_colors(Backing::BarPill(palette::DARK.tab_idle), true, false);
+            expected.push_rounded(tile, tokens::rounded_square_radius(tile.width), fill);
+        }
         if let Some((dot, color)) = dot {
             expected.push_rounded(dot, tokens::capsule_radius(dot.height), color);
         }
@@ -5165,6 +5183,7 @@ mod tests {
                     assert!(chip_surface_matches(
                         &rectangles,
                         visual,
+                        None,
                         dot,
                         critical,
                         metrics
@@ -5189,7 +5208,14 @@ mod tests {
                             _ => push_bar_widget(&mut rectangles, visual),
                         }
                         assert!(
-                            !chip_surface_matches(&rectangles, visual, dot, critical, metrics),
+                            !chip_surface_matches(
+                                &rectangles,
+                                visual,
+                                None,
+                                dot,
+                                critical,
+                                metrics
+                            ),
                             "extra chip paint {corruption} must fail the exact surface check"
                         );
                         rectangles.bytes.truncate(original_length);
@@ -8650,14 +8676,9 @@ mod tests {
                 OPENAI_BLOSSOM_ID,
                 palette::DARK.quota_icon_codex,
             ),
-            (
-                QuotaProvider::Google,
-                GEMINI_SPARK_ID,
-                palette::DARK.quota_icon_google,
-            ),
         ] {
             renderer.text.clear();
-            renderer.push_quota_icon(provider, rect, None);
+            renderer.push_quota_icon(provider, rect, &mut RectangleBatch::new(320, 180));
             let [icon] = renderer.text.as_slice() else {
                 panic!("one quota mark expected")
             };
@@ -8667,6 +8688,31 @@ mod tests {
             let pixels = rasterize_bar_icon(icon_req(glyph.id, 16), None).unwrap();
             assert_eq!(pixels.content_type, ContentType::Mask);
         }
+        // Google quota covers the whole account, so its chip draws the rows' neutral monogram
+        // tile with a centred `G`, and no brand mark.
+        let mut rects = RectangleBatch::new(320, 180);
+        renderer.text.clear();
+        renderer.push_quota_icon(QuotaProvider::Google, rect, &mut rects);
+        let [letter] = renderer.text.as_slice() else {
+            panic!("one monogram letter expected")
+        };
+        assert!(letter.custom_glyph.is_none());
+        assert_eq!(letter.buffer.lines[0].text(), "G");
+        let colors = monogram_colors(Backing::BarPill(palette::DARK.tab_idle), true, false);
+        assert_eq!(rgb(letter.color), colors.1);
+        assert_eq!(vertex_color(&rects.bytes[..24]), colors.0);
+        let (l, t, r, b) = buffer_ink(
+            &mut renderer.fonts.font_system,
+            &mut renderer.swash_cache,
+            &letter.buffer,
+        )
+        .unwrap();
+        let dx = letter.left + (l + r) as f32 / 2.0 - (rect.left + rect.width / 2.0);
+        let dy = letter.top + (t + b) as f32 / 2.0 - (rect.top + rect.height / 2.0);
+        assert!(
+            dx.abs() <= 0.5 && dy.abs() <= 0.5,
+            "G sits centred on its tile"
+        );
     }
 
     fn icon_req(id: u16, size: u16) -> RasterizeCustomGlyphRequest {
@@ -8685,7 +8731,6 @@ mod tests {
         for (id, original) in [
             (OPENAI_BLOSSOM_ID, OPENAI_BLOSSOM_ALPHA),
             (CLAUDE_SPLAT_ID, CLAUDE_SPLAT_ALPHA),
-            (GEMINI_SPARK_ID, GEMINI_SPARK_ALPHA),
             (GENERIC_AGENT_ID, GENERIC_AGENT_ALPHA),
         ] {
             for size in [11, 16, 20, 22, 32, 33, 44, 104] {
@@ -8940,7 +8985,7 @@ mod tests {
         }
         assert!(rasterize_bar_icon(request(11, 11), None).is_none());
         // The provider marks keep their ids beside the Eon icon.
-        for id in [OPENAI_BLOSSOM_ID, CLAUDE_SPLAT_ID, GEMINI_SPARK_ID] {
+        for id in [OPENAI_BLOSSOM_ID, CLAUDE_SPLAT_ID] {
             let quota = |eon_icon| {
                 let glyph = rasterize_bar_icon(
                     RasterizeCustomGlyphRequest {
@@ -9237,6 +9282,9 @@ mod tests {
                     });
                 let (x0, y0) = (icon.left.round() as i32, icon.top.round() as i32);
                 (x0 + l, y0 + t, x0 + r, y0 + b)
+            } else if icon.buffer.lines[0].text() == "G" {
+                // Google's monogram tile fills the icon box, and its letter is clipped to it.
+                (icon.bound_left, icon.bound_top, icon.right, icon.bottom)
             } else {
                 assert_eq!(
                     icon.buffer.lines[0].attrs_list().get_span(0).family,
@@ -9443,6 +9491,7 @@ mod tests {
                 rectangles: &RectangleBatch,
                 slot: SceneRect,
                 visual: SceneRect,
+                tile: Option<SceneRect>,
                 color: Option<SceneColor>,
             ) {
                 let metrics = renderer.metrics();
@@ -9478,6 +9527,7 @@ mod tests {
                 assert!(chip_surface_matches(
                     rectangles,
                     visual,
+                    tile,
                     dot,
                     color == Some(palette::DARK.load_critical),
                     metrics
@@ -9588,6 +9638,7 @@ mod tests {
                         &rectangles,
                         quota.rect,
                         visual,
+                        None,
                         Some(palette::DARK.secondary_text),
                     );
                     assert_neutral(
@@ -9615,6 +9666,7 @@ mod tests {
                             &rectangles,
                             chip.rect,
                             visual,
+                            None,
                             Some(load_color(chip.load)),
                         );
                         let icon = chip.label.chars().next().unwrap().to_string();
@@ -9716,12 +9768,21 @@ mod tests {
                     .expect("painted Google label");
                 assert_eq!(text.left, quota.logo.right() + tokens::icon_gap(metrics));
                 assert_neutral(text);
-                assert!(renderer.text.iter().any(|text| text.custom_glyph.is_some()));
+                // The Google chip leads with the neutral `G` monogram letter, not a brand mark.
+                assert!(renderer.text.iter().any(|text| {
+                    text.custom_glyph.is_none()
+                        && text
+                            .buffer
+                            .lines
+                            .first()
+                            .is_some_and(|line| line.text() == "G")
+                }));
                 assert_outline(
                     renderer,
                     &rectangles,
                     quota.rect,
                     workspace.bar_pill_rect(header_item_visual(quota.rect, metrics), metrics),
+                    Some(quota.logo),
                     quota_dot_color(quota.remaining_percent, quota.pace),
                 );
             }
@@ -9849,6 +9910,7 @@ mod tests {
                             quota.rect,
                             workspace
                                 .bar_pill_rect(header_item_visual(quota.rect, metrics), metrics),
+                            (quota.provider == QuotaProvider::Google).then_some(quota.logo),
                             color,
                         );
                     }
@@ -9892,6 +9954,7 @@ mod tests {
                         &rectangles,
                         quota.rect,
                         workspace.bar_pill_rect(header_item_visual(quota.rect, metrics), metrics),
+                        None,
                         None,
                     );
                 }
@@ -11243,7 +11306,7 @@ mod tests {
                 height: 6.0,
             };
             let dot = col.map(|c| (dot_r, c));
-            assert!(chip_surface_matches(&rects, vis, dot, crit, m));
+            assert!(chip_surface_matches(&rects, vis, None, dot, crit, m));
             r.set_quota_hovered(Some(0));
             r.build_header_tooltip(&ws, &mut rects);
             let lines = &r.text[r.text_overlay.as_ref().unwrap().0].buffer.lines;

@@ -556,6 +556,9 @@ fn antigravity_rows_use_the_product_name_and_mark_and_reject_near_misses() {
         ("agy", "agy", Some(Monogram('A'))),
         ("Antigravity", "Antigravity", Some(Monogram('A'))),
         ("antigravity-cli", "antigravity-cli", Some(Monogram('A'))),
+        // Gemini CLI has no approved untinted mark, so it keeps the neutral monogram tile.
+        ("gemini", "gemini", Some(Monogram('G'))),
+        ("gemini-cli", "gemini-cli", Some(Monogram('G'))),
     ] {
         for row in single_app_rows(Some(app), metrics) {
             assert_eq!(row.title, title);

@@ -1500,10 +1500,11 @@ enable Google collection and its CLI JSON facts. Each selected active Google
 window shows a chip; unselected or missing windows show nothing. The ten
 existing defaults above include no Google entries.
 
-Google chips show the Gemini spark and `<position>/<duration> <remaining>%`, with
+Google chips show a neutral `G` monogram tile and
+`<position>/<duration> <remaining>%`, with
 `old` when stale, the same shape as the Claude and Codex chips. Without a reset
 they omit the elapsed position and slash. The `Gemini Models` group's chip
-shows the bare spark; any other group's chip leads with its name's initial,
+shows the bare tile. Any other group's chip leads with its name's initial,
 such as `C 2d15h/7d 0%` for `Claude and GPT models`. Selected groups that share
 an initial are numbered in widget order (`G1`, `G2`), so every selected group's
 chips stay apart. Hover and accessibility name Google, the model group, period,
