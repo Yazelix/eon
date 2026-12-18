@@ -100,7 +100,7 @@ pub(crate) use render::{
 };
 pub(crate) use scene::{
     AttentionFilter, BarItem, CellText, DialogKind, DialogScene, DialogText, DrawCell, DrawCursor,
-    DrawRow, DrawStyle, GlyphRun, HeaderText, HeadingAction, HintSection, Hyperlink, LocalClock,
+    DrawRow, DrawStyle, HeaderText, HeadingAction, HintSection, Hyperlink, LocalClock,
     PaneHeaderAction, ReleaseStage, ShortcutGroup, ShortcutHint, ShortcutHintsScene, ShortcutRow,
     SidebarRow, WindowMenuAction, WorkspaceFocus, WorkspaceHeaderControl, WorkspacePane,
     attention_inbox_hints, shown_workspace, validate_copy_uri, validate_open_uri,

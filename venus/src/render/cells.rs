@@ -6,7 +6,7 @@ use super::{
     CellMetrics, RectangleBatch, SceneColor, images::BandItem, preview_row_top, preview_rows,
     row_intersects_clip, shaping, valid_rect, vertex_count,
 };
-use crate::{DrawCursor, DrawRow, GlyphRun, Scene, ScenePreview, SceneRect};
+use crate::{DrawCursor, DrawRow, Scene, ScenePreview, SceneRect};
 use glyphon::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap};
 use orbit_protocol::{CellWidth, CursorShape, Underline};
 
@@ -144,10 +144,16 @@ pub(super) fn block_span(text: &str, narrow: bool) -> Option<(f32, f32)> {
     }
 }
 
-pub(super) fn cell_ink_right(run: &GlyphRun, next: Option<&GlyphRun>, columns: u16) -> u16 {
-    let cell_right = run.column.saturating_add(run.columns);
-    if is_nerd_font_symbol(&run.text) {
-        next.map_or(columns, |next| next.column).max(cell_right)
+pub(super) fn cell_ink_span(
+    column: u16,
+    columns: u16,
+    text: &str,
+    next_column: Option<u16>,
+    grid_columns: u16,
+) -> u16 {
+    let cell_right = column.saturating_add(columns);
+    if is_nerd_font_symbol(text) {
+        next_column.unwrap_or(grid_columns).max(cell_right)
     } else {
         cell_right
     }
@@ -613,7 +619,7 @@ pub(super) mod tests {
     use super::super::palette::{blend_to_contrast_pair, contrast_ratio, grey, relative_luminance};
     use super::super::*;
     use super::*;
-    use crate::{DrawCell, DrawStyle, SceneGraphics};
+    use crate::{DrawCell, DrawStyle, SceneGraphics, scene::GlyphRun};
     use glyphon::fontdb;
     use orbit_protocol::Screen;
 
@@ -1701,18 +1707,17 @@ pub(super) mod tests {
             text: "x".into(),
             ..symbol.clone()
         };
-        assert_eq!(cell_ink_right(&symbol, Some(&label), 4), 2);
         assert_eq!(
-            cell_ink_right(
-                &symbol,
-                Some(&GlyphRun {
-                    column: 1,
-                    ..label.clone()
-                }),
-                4,
-            ),
+            cell_ink_span(symbol.column, symbol.columns, &symbol.text, Some(2), 4),
+            2
+        );
+        assert_eq!(
+            cell_ink_span(symbol.column, symbol.columns, &symbol.text, Some(1), 4),
             1
         );
-        assert_eq!(cell_ink_right(&label, None, 4), 3);
+        assert_eq!(
+            cell_ink_span(label.column, label.columns, &label.text, None, 4),
+            3
+        );
     }
 }

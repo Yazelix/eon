@@ -311,20 +311,30 @@ fn workspace_focus_reuses_shapes_and_preserves_the_image_band() {
             renderer.image_resync(1, &first.graphics.placements, &refs),
         )
     };
+    let shapes = |renderer: &Renderer| {
+        renderer
+            .row_text
+            .entries()
+            .map(|row| Arc::clone(&row.shaped))
+            .collect::<Vec<_>>()
+    };
     paint_workspace(&mut renderer, &workspace, &first, Some(&second), 1);
-    let before: HashMap<_, _> = renderer
-        .row_text
-        .rows
-        .iter()
-        .map(|(key, row)| (*key, Arc::clone(&row.shaped)))
-        .collect();
-    assert!(before.keys().any(|key| key.attachment == 1));
-    assert!(before.keys().any(|key| key.attachment == 2));
-    paint_workspace(&mut renderer, &workspace, &second, Some(&first), 2);
-    assert_eq!(renderer.row_text.rows.len(), before.len());
-    for (slot, shape) in before {
-        assert!(Arc::ptr_eq(&shape, &renderer.row_text.rows[&slot].shaped));
+    let before = shapes(&renderer);
+    for attachment in [1, 2] {
+        assert!(renderer.row_text.entries().any(|row| {
+            row.owners
+                .iter()
+                .any(|(owner, _)| owner.attachment == attachment)
+        }));
     }
+    paint_workspace(&mut renderer, &workspace, &second, Some(&first), 2);
+    let after = shapes(&renderer);
+    assert_eq!(after.len(), before.len());
+    assert!(
+        before
+            .iter()
+            .all(|shape| after.iter().any(|new| Arc::ptr_eq(shape, new)))
+    );
     let swapped = paint(&renderer);
     assert!(swapped.1.contains(&DrawStep::Image(0)));
     assert_eq!(swapped.2, None);
@@ -914,15 +924,16 @@ fn hidden_peer_rows_survive_a_zoom_until_sweep_images_frees_them() {
     second.graphics.attachment = 2;
     second.content[1].cells[2].text = "B".into();
     let peer = |renderer: &Renderer| {
-        let mut rows = renderer
+        renderer
             .row_text
-            .rows
-            .iter()
-            .filter(|(slot, _)| slot.attachment == 2)
-            .map(|(slot, row)| (slot.row, Arc::clone(&row.shaped)))
-            .collect::<Vec<_>>();
-        rows.sort_by_key(|(row, _)| *row);
-        rows
+            .entries()
+            .filter(|row| {
+                row.owners
+                    .iter()
+                    .any(|(owner, _)| owner.attachment == 2 && !owner.preview)
+            })
+            .map(|row| Arc::clone(&row.shaped))
+            .collect::<Vec<_>>()
     };
     renderer.sweep_images(HashSet::from([1, 2]), HashSet::new(), &HashSet::new());
     paint_workspace(&mut renderer, &workspace, &first, Some(&second), 1);
@@ -934,14 +945,21 @@ fn hidden_peer_rows_survive_a_zoom_until_sweep_images_frees_them() {
     assert!(
         shown
             .iter()
-            .zip(&hidden)
-            .all(|(a, b)| Arc::ptr_eq(&a.1, &b.1))
+            .all(|shape| hidden.iter().any(|hidden| Arc::ptr_eq(shape, hidden)))
     );
     // Detaching every terminal frees the hidden peer without a redraw, never the drawn rows.
-    let drawn = renderer.row_text.rows.len() - hidden.len();
+    let drawn = renderer
+        .row_text
+        .entries()
+        .filter(|row| {
+            row.owners
+                .iter()
+                .any(|(owner, _)| owner.attachment == 1 && !owner.preview)
+        })
+        .count();
     renderer.sweep_images(HashSet::new(), HashSet::new(), &HashSet::new());
     assert!(peer(&renderer).is_empty());
-    assert_eq!(renderer.row_text.rows.len(), drawn);
+    assert_eq!(renderer.row_text.entry_count(), drawn);
     assert!(drawn > 0);
 }
 

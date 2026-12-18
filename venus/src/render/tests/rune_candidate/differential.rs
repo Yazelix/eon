@@ -6,7 +6,7 @@ use super::{
     canonical::{announce, cell, chunk, column, frame, frame_message, placement, popup_snapshot},
     *,
 };
-use crate::{DrawRow, EonBar, ImageResource, ModelEffect, SessionModel, WorkspaceModel};
+use crate::{EonBar, ImageResource, ModelEffect, SessionModel, WorkspaceModel};
 use eon_workspace_protocol::v52 as wire;
 use orbit_protocol::{
     CellWidth, CursorShape, CursorViewport, Dimensions, Frame, Graphics, PlacementState, Screen,
@@ -242,26 +242,31 @@ impl Model {
     }
 }
 
+type PreparedRow = (Vec<RowShapeRun>, Vec<(RowOwner, bool)>, usize, bool);
+
 #[derive(Debug, Default)]
 struct Prepared {
     clip: Option<[u32; 4]>,
-    rows: Vec<(usize, DrawRow, bool)>,
+    rows: Vec<PreparedRow>,
     bounds: Vec<TextBounds>,
     images: Vec<Vec<BandItem>>,
     quads: Vec<u8>,
 }
 
 impl Prepared {
-    fn read(renderer: &Renderer, before: &HashMap<RowTextSlot, Arc<ShapedRow>>) -> Self {
+    fn read(renderer: &Renderer, before: &[Arc<ShapedRow>]) -> Self {
         let size = renderer.size();
-        let mut rows = Vec::new();
-        for (key, row) in &renderer.row_text.rows {
-            let reused = before
-                .get(key)
-                .is_some_and(|old| Arc::ptr_eq(old, &row.shaped));
-            rows.push((key.row, row.content.clone(), reused));
-        }
-        rows.sort_by_key(|row| row.0);
+        let mut rows = renderer
+            .row_text
+            .entries()
+            .map(|row| {
+                let reused = before.iter().any(|old| Arc::ptr_eq(old, &row.shaped));
+                let mut owners = row.owners.clone();
+                owners.sort();
+                (row.runs.clone(), owners, row.cells, reused)
+            })
+            .collect::<Vec<_>>();
+        rows.sort();
         Self {
             clip: Some([0, 0, size.width, size.height]),
             rows,
@@ -308,10 +313,9 @@ fn prepare(
     assert_eq!(renderer.image_resident(), 256 * refs.len() as u64);
     let before = renderer
         .row_text
-        .rows
-        .iter()
-        .map(|(key, row)| (*key, Arc::clone(&row.shaped)))
-        .collect();
+        .entries()
+        .map(|row| Arc::clone(&row.shaped))
+        .collect::<Vec<_>>();
     if hosted {
         renderer
             .prepare_hosted(scene, (None, 0.0), (blink, 0.0), generation, "", "")
@@ -492,7 +496,7 @@ fn replay(
         }
         match (coverage, step.0) {
             (true, 1) => assert!(
-                ship.rows.iter().any(|row| row.2),
+                ship.rows.iter().any(|row| row.3),
                 "unchanged frame reuses rows"
             ),
             (true, 3 | 4) => {
@@ -501,11 +505,10 @@ fn replay(
             }
             (true, 5) => assert!(ship.quads.is_empty()),
             (true, 6) => {
-                let wide = ship.rows[0]
-                    .1
-                    .cells
+                let wide = ship
+                    .rows
                     .iter()
-                    .any(|cell| cell.width == CellWidth::Wide);
+                    .any(|(runs, ..)| runs.iter().any(|run| run.columns == 2));
                 assert!(scale == 2.0 && ship.rows.len() > 1 && wide);
             }
             (true, 7) => {
@@ -710,8 +713,7 @@ fn workspace_slots_shape_the_rows_the_full_painter_shapes() {
         let prepare = |r: &mut Renderer, clips| {
             let before: Vec<_> = r
                 .row_text
-                .rows
-                .values()
+                .entries()
                 .map(|row| Arc::clone(&row.shaped))
                 .collect();
             let reused = |row: &Arc<_>| before.iter().any(|old| Arc::ptr_eq(old, row));
@@ -742,8 +744,14 @@ fn workspace_slots_shape_the_rows_the_full_painter_shapes() {
             let text: Vec<_> = (ranges.into_iter().flatten().map(|i| &r.text[i]))
                 .map(|t| (t.bound_left, t.bound_top, t.right, t.bottom))
                 .collect();
-            let mut rows: Vec<_> = (r.row_text.rows.iter())
-                .map(|(k, row)| (k.attachment, k.row, !reused(&row.shaped)))
+            let mut rows: Vec<_> = r
+                .row_text
+                .entries()
+                .flat_map(|row| {
+                    row.owners
+                        .iter()
+                        .map(|(owner, _)| (owner.attachment, owner.preview, !reused(&row.shaped)))
+                })
                 .collect();
             rows.sort_unstable();
             (rebuilt, text, rows)

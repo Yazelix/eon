@@ -5891,28 +5891,39 @@ impl DrawRow {
         }
     }
 
-    pub(crate) fn append_glyph_runs(&self, row: u16, runs: &mut Vec<GlyphRun>) {
+    /// Emitted glyph runs borrowed from the row, skipping spacers, invisible and blank cells.
+    pub(crate) fn glyph_runs(&self) -> impl Iterator<Item = (&DrawCell, u16, u16)> + '_ {
         let mut column = 0_u16;
-        while usize::from(column) < self.cells.len() {
-            let cell = &self.cells[usize::from(column)];
-            let span = match cell.width {
-                CellWidth::Narrow => 1,
-                CellWidth::Wide => 2,
-                CellWidth::SpacerHead | CellWidth::SpacerTail => {
-                    column += 1;
-                    continue;
+        std::iter::from_fn(move || {
+            while usize::from(column) < self.cells.len() {
+                let cell = &self.cells[usize::from(column)];
+                let span = match cell.width {
+                    CellWidth::Narrow => 1,
+                    CellWidth::Wide => 2,
+                    CellWidth::SpacerHead | CellWidth::SpacerTail => {
+                        column += 1;
+                        continue;
+                    }
+                };
+                let start = column;
+                column = column.saturating_add(span);
+                if cell.style.foreground_visible(true) && !cell.text.trim_matches(' ').is_empty() {
+                    return Some((cell, start, span));
                 }
-            };
-            if cell.style.foreground_visible(true) && !cell.text.trim_matches(' ').is_empty() {
-                runs.push(GlyphRun {
-                    column,
-                    row,
-                    columns: span,
-                    text: cell.text.clone(),
-                    style: cell.style,
-                });
             }
-            column = column.saturating_add(span);
+            None
+        })
+    }
+
+    pub(crate) fn append_glyph_runs(&self, row: u16, runs: &mut Vec<GlyphRun>) {
+        for (cell, column, columns) in self.glyph_runs() {
+            runs.push(GlyphRun {
+                column,
+                row,
+                columns,
+                text: cell.text.clone(),
+                style: cell.style,
+            });
         }
     }
 }

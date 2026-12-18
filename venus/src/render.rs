@@ -4,7 +4,7 @@ use crate::contour::{
     title_tab_bands, title_tab_outline_rects,
 };
 use crate::{
-    Color as SceneColor, DialogScene, DrawRow, DrawStyle, GlyphRun, ImageKey, ImageResource, Scene,
+    Color as SceneColor, DialogScene, DrawCell, DrawRow, DrawStyle, ImageKey, ImageResource, Scene,
     ScenePlacement, ScenePreview, SceneRect, WorkspaceFocus, WorkspaceScene, scene::tokens,
 };
 use glyphon::{
@@ -29,10 +29,11 @@ use rune::wgpu::{
 };
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque, hash_map::RandomState},
     error::Error,
     fmt,
     fs::OpenOptions,
+    hash::{BuildHasher, Hash, Hasher},
     io::{self, BufWriter, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
@@ -59,7 +60,7 @@ pub use palette::{Palette, PaletteContrast, PaletteMode, contrast_ratio};
 
 use cells::{
     BRAILLE_FAMILY, CellFont, CellTextKind, block_span, build_scene_cursor, build_scene_rectangles,
-    cell_ink_right, cell_text_attrs, cell_text_segments, cursor_bounds, cursor_outline,
+    cell_ink_span, cell_text_attrs, cell_text_segments, cursor_bounds, cursor_outline,
     fitted_cell_font, set_cell_layer, shape_cell_text,
 };
 pub use chrome::read_eon_icon;
@@ -483,36 +484,38 @@ struct PlacedText {
     color: Color,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-// shortcut: reuse only the same row slot, extend to moved rows in the scroll-handoff slice.
-struct RowTextSlot {
-    attachment: u64,
-    preview: Option<bool>,
-    row: usize,
-}
-
 #[derive(Clone, Copy, PartialEq)]
 struct RowTextContext {
     metrics: CellMetrics,
     cell_font: CellFont,
     family: Option<&'static str>,
     columns: u16,
-    screen: orbit_protocol::Screen,
 }
 
-struct ShapedCell {
-    run: GlyphRun,
-    layers: CellLayers,
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RowShapeRun {
+    column: u16,
+    columns: u16,
+    text: String,
+    bold: bool,
+    italic: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RowOwner {
+    attachment: u64,
+    preview: bool,
 }
 
 type CellLayers = [Option<Arc<Buffer>>; 2];
-type ShapedRow = Vec<ShapedCell>;
+type ShapedRow = Vec<CellLayers>;
 
 struct CachedRowText {
-    content: DrawRow,
     context: RowTextContext,
+    cells: usize,
+    runs: Vec<RowShapeRun>,
     shaped: Arc<ShapedRow>,
-    used: bool,
+    owners: Vec<(RowOwner, bool)>,
 }
 
 /// The hidden-retention bound of `RowTextCache::finish`, blank cells counted.
@@ -527,17 +530,75 @@ fn ascii_shape_index(byte: u8, bold: bool, italic: bool) -> usize {
     usize::from(byte - ASCII_START) + ((usize::from(italic) << 1) | usize::from(bold)) * ASCII_COUNT
 }
 
+struct RowShapeRef<'a>(&'a DrawRow);
+
+impl Hash for RowShapeRef<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.cells.len().hash(state);
+        for (cell, column, columns) in self.0.glyph_runs() {
+            (
+                column,
+                columns,
+                &cell.text,
+                cell.style.bold,
+                cell.style.italic,
+            )
+                .hash(state);
+        }
+    }
+}
+
+fn run_matches(run: &RowShapeRun, cell: &DrawCell, column: u16, columns: u16) -> bool {
+    run.column == column
+        && run.columns == columns
+        && run.text == cell.text
+        && run.bold == cell.style.bold
+        && run.italic == cell.style.italic
+}
+
+fn runs_match(runs: &[RowShapeRun], row: &DrawRow) -> bool {
+    let mut row_runs = row.glyph_runs();
+    runs.iter().all(|run| {
+        row_runs
+            .next()
+            .is_some_and(|(cell, column, columns)| run_matches(run, cell, column, columns))
+    }) && row_runs.next().is_none()
+}
+
+fn mark_owner(owners: &mut Vec<(RowOwner, bool)>, owner: RowOwner) {
+    if let Some((_, placed)) = owners
+        .iter_mut()
+        .find(|(existing, placed)| !*placed && *existing == owner)
+    {
+        *placed = true;
+    } else {
+        owners.push((owner, true));
+    }
+}
+
+fn hidden_owner(owner: &(RowOwner, bool), drawn: &HashSet<u64>, live: &HashSet<u64>) -> bool {
+    !owner.1
+        && !owner.0.preview
+        && live.contains(&owner.0.attachment)
+        && !drawn.contains(&owner.0.attachment)
+}
+
 #[derive(Default)]
 struct RowTextCache {
-    rows: HashMap<RowTextSlot, CachedRowText>,
+    rows: HashMap<u64, Vec<CachedRowText>>,
+    hasher: RandomState,
     cell_shapes: Vec<Option<Arc<Buffer>>>,
     cell_context: Option<(CellMetrics, CellFont, Option<&'static str>)>,
+    #[cfg(test)]
+    reshapes: usize,
 }
 
 impl RowTextCache {
     fn begin(&mut self) {
-        for row in self.rows.values_mut() {
-            row.used = false;
+        for entry in self.rows.values_mut().flatten() {
+            for (_, placed) in &mut entry.owners {
+                *placed = false;
+            }
         }
     }
 
@@ -579,44 +640,65 @@ impl RowTextCache {
         }
     }
 
+    fn drawn_attachments(&self) -> HashSet<u64> {
+        self.rows
+            .values()
+            .flatten()
+            .flat_map(|entry| &entry.owners)
+            .filter(|(owner, placed)| *placed && !owner.preview)
+            .map(|(owner, _)| owner.attachment)
+            .collect()
+    }
+
+    fn hidden_tally(&self, live: &HashSet<u64>, drawn: &HashSet<u64>) -> (usize, usize) {
+        self.rows
+            .values()
+            .flatten()
+            .fold((0, 0), |(rows, cells), entry| {
+                let hidden = entry
+                    .owners
+                    .iter()
+                    .filter(|owner| hidden_owner(owner, drawn, live))
+                    .count();
+                (rows + hidden, cells + hidden * entry.cells)
+            })
+    }
+
     /// Drawn rows survive, and so do the live-grid rows of `live` attachments that drew none,
     /// as a zoomed workspace's hidden panes, while they fit the hidden-retention bound
     /// (`venus/docs/DEVELOPMENT.md`). Otherwise every hidden row goes at once.
     fn finish(&mut self, live: &HashSet<u64>) {
-        let drawn = self
-            .rows
-            .iter()
-            .filter(|(slot, row)| row.used && slot.preview.is_none())
-            .map(|(slot, _)| slot.attachment)
-            .collect::<HashSet<_>>();
-        let hidden = |slot: &RowTextSlot, row: &CachedRowText| {
-            !row.used
-                && slot.preview.is_none()
-                && live.contains(&slot.attachment)
-                && !drawn.contains(&slot.attachment)
-        };
-        let (rows, cells) = self
-            .rows
-            .iter()
-            .filter(|(slot, row)| hidden(slot, row))
-            .fold((0, 0), |(rows, cells), (_, row)| {
-                (rows + 1, cells + row.content.cells.len())
-            });
+        let drawn = self.drawn_attachments();
+        let (rows, cells) = self.hidden_tally(live, &drawn);
         let keep = rows <= HIDDEN_ROWS && cells <= HIDDEN_CELLS;
-        self.rows
-            .retain(|slot, row| row.used || keep && hidden(slot, row));
+        self.rows.retain(|_, bucket| {
+            bucket.retain_mut(|entry| {
+                entry
+                    .owners
+                    .retain(|owner| owner.1 || keep && hidden_owner(owner, &drawn, live));
+                !entry.owners.is_empty()
+            });
+            !bucket.is_empty()
+        });
     }
 
     /// Frees the rows of attachments outside `live` that the last draw did not use.
     fn sweep_hidden(&mut self, live: &HashSet<u64>) {
-        self.rows
-            .retain(|slot, row| row.used || live.contains(&slot.attachment));
+        self.rows.retain(|_, bucket| {
+            bucket.retain_mut(|entry| {
+                entry
+                    .owners
+                    .retain(|(owner, placed)| *placed || live.contains(&owner.attachment));
+                !entry.owners.is_empty()
+            });
+            !bucket.is_empty()
+        });
     }
 
     #[expect(clippy::too_many_arguments, reason = "shaping uses placement clip")]
     fn place(
         &mut self,
-        slot: RowTextSlot,
+        owner: RowOwner,
         row: &DrawRow,
         context: RowTextContext,
         fonts: &mut FontSystem,
@@ -631,144 +713,189 @@ impl RowTextCache {
             return;
         }
         self.ensure_cell_context((metrics, context.cell_font, context.family));
-        let cell_shapes = &mut self.cell_shapes;
-        let cached = self.rows.entry(slot).or_insert_with(|| CachedRowText {
-            content: row.clone(),
-            context,
-            shaped: Arc::new(shape_row_text(row, context, fonts, cell_shapes)),
-            used: true,
+        let hash = self.hasher.hash_one(RowShapeRef(row));
+        let existing = self.rows.get_mut(&hash).and_then(|bucket| {
+            let index = bucket.iter().position(|entry| {
+                entry.context == context
+                    && entry.cells == row.cells.len()
+                    && runs_match(&entry.runs, row)
+            })?;
+            let entry = &mut bucket[index];
+            mark_owner(&mut entry.owners, owner);
+            Some(Arc::clone(&entry.shaped))
         });
-        if cached.content != *row || cached.context != context {
-            copy_row_key(&mut cached.content, row);
-            cached.context = context;
-            cached.shaped = Arc::new(shape_row_text(row, context, fonts, cell_shapes));
-        }
-        cached.used = true;
-        let shaped = &cached.shaped;
-        let mut visible = shaped
-            .iter()
-            .filter(|cell| cell.run.style.foreground_visible(blink_visible))
-            .peekable();
-        while let Some(cell) = visible.next() {
-            let run = &cell.run;
-            let left = origin.left + metrics.padding + f32::from(run.column) * metrics.width;
-            if left >= clip.right() {
-                break;
-            }
-            let ink_width = f32::from(
-                cell_ink_right(run, visible.peek().map(|cell| &cell.run), context.columns)
-                    - run.column,
-            ) * metrics.width;
-            let Some(bounds) = (SceneRect {
-                left,
-                top,
-                width: ink_width.max(1.0),
-                height: metrics.height.max(1.0),
-            })
-            .intersection(clip) else {
-                continue;
-            };
-            let bounds = text_clip_bounds(bounds);
-            for (buffer, box_drawing) in cell.layers.iter().zip([false, true]) {
-                let Some(buffer) = buffer else { continue };
-                text.push(PlacedText {
-                    buffer: TextBuffer::Shared(Arc::clone(buffer)),
-                    custom_glyph: None,
-                    left,
-                    top: top
-                        - if box_drawing {
-                            0.0
-                        } else {
-                            context.cell_font.top_offset
-                        },
-                    bound_left: bounds.left,
-                    bound_top: bounds.top,
-                    right: bounds.right,
-                    bottom: bounds.bottom,
-                    color: Color::rgba(
-                        run.style.foreground.r,
-                        run.style.foreground.g,
-                        run.style.foreground.b,
-                        run.style.foreground_alpha(),
-                    ),
+        let shaped = match existing {
+            Some(shaped) => shaped,
+            None => {
+                #[cfg(test)]
+                {
+                    self.reshapes += 1;
+                }
+                let runs = row
+                    .glyph_runs()
+                    .map(|(cell, column, columns)| RowShapeRun {
+                        column,
+                        columns,
+                        text: cell.text.clone(),
+                        bold: cell.style.bold,
+                        italic: cell.style.italic,
+                    })
+                    .collect::<Vec<_>>();
+                let shaped = Arc::new(shape_row_text(&runs, context, fonts, &mut self.cell_shapes));
+                self.rows.entry(hash).or_default().push(CachedRowText {
+                    context,
+                    cells: row.cells.len(),
+                    runs,
+                    shaped: Arc::clone(&shaped),
+                    owners: vec![(owner, true)],
                 });
+                shaped
             }
-        }
+        };
+        place_shaped(
+            &shaped,
+            row,
+            context,
+            blink_visible,
+            origin,
+            top,
+            clip,
+            text,
+        );
+    }
+
+    #[cfg(test)]
+    fn entry(&self, row: &DrawRow, context: RowTextContext) -> Option<&CachedRowText> {
+        let hash = self.hasher.hash_one(RowShapeRef(row));
+        self.rows.get(&hash)?.iter().find(|entry| {
+            entry.context == context
+                && entry.cells == row.cells.len()
+                && runs_match(&entry.runs, row)
+        })
+    }
+
+    #[cfg(test)]
+    fn entries(&self) -> impl Iterator<Item = &CachedRowText> {
+        self.rows.values().flatten()
+    }
+
+    #[cfg(test)]
+    fn entry_count(&self) -> usize {
+        self.entries().count()
     }
 }
 
-// Repeated full output must not allocate another set of cell strings for cache keys.
-fn copy_row_key(target: &mut DrawRow, source: &DrawRow) {
-    let DrawRow {
-        wrapped,
-        wrap_continuation,
-        cells,
-    } = source;
-    if target.cells.len() != cells.len() {
-        target.clone_from(source);
-        return;
-    }
-    target.wrapped = *wrapped;
-    target.wrap_continuation = *wrap_continuation;
-    for (target, source) in target.cells.iter_mut().zip(cells) {
-        let crate::DrawCell {
-            width,
-            text,
-            hyperlink,
-            style,
-        } = source;
-        target.width = *width;
-        target.style = *style;
-        target.text.clone_from(text);
-        target.hyperlink.clone_from(hyperlink);
+#[expect(clippy::too_many_arguments, reason = "shaping uses placement clip")]
+fn place_shaped(
+    shaped: &ShapedRow,
+    row: &DrawRow,
+    context: RowTextContext,
+    blink_visible: bool,
+    origin: SceneRect,
+    top: f32,
+    clip: SceneRect,
+    text: &mut Vec<PlacedText>,
+) {
+    let metrics = context.metrics;
+    let mut visible = row
+        .glyph_runs()
+        .zip(shaped)
+        .filter(|((cell, _, _), _)| cell.style.foreground_visible(blink_visible))
+        .map(|((cell, column, columns), layers)| (column, columns, cell, layers))
+        .peekable();
+    while let Some((column, columns, cell, layers)) = visible.next() {
+        let left = origin.left + metrics.padding + f32::from(column) * metrics.width;
+        if left >= clip.right() {
+            break;
+        }
+        let ink_width = f32::from(
+            cell_ink_span(
+                column,
+                columns,
+                &cell.text,
+                visible.peek().map(|(next, _, _, _)| *next),
+                context.columns,
+            ) - column,
+        ) * metrics.width;
+        let Some(bounds) = (SceneRect {
+            left,
+            top,
+            width: ink_width.max(1.0),
+            height: metrics.height.max(1.0),
+        })
+        .intersection(clip) else {
+            continue;
+        };
+        let bounds = text_clip_bounds(bounds);
+        for (buffer, box_drawing) in layers.iter().zip([false, true]) {
+            let Some(buffer) = buffer else { continue };
+            text.push(PlacedText {
+                buffer: TextBuffer::Shared(Arc::clone(buffer)),
+                custom_glyph: None,
+                left,
+                top: top
+                    - if box_drawing {
+                        0.0
+                    } else {
+                        context.cell_font.top_offset
+                    },
+                bound_left: bounds.left,
+                bound_top: bounds.top,
+                right: bounds.right,
+                bottom: bounds.bottom,
+                color: Color::rgba(
+                    cell.style.foreground.r,
+                    cell.style.foreground.g,
+                    cell.style.foreground.b,
+                    cell.style.foreground_alpha(),
+                ),
+            });
+        }
     }
 }
 
 fn shape_row_text(
-    row: &DrawRow,
+    runs: &[RowShapeRun],
     context: RowTextContext,
     fonts: &mut FontSystem,
     cell_shapes: &mut [Option<Arc<Buffer>>],
 ) -> ShapedRow {
-    let mut runs = Vec::new();
-    row.append_glyph_runs(0, &mut runs);
-    let mut shaped = Vec::with_capacity(runs.len());
-    for run in runs {
-        let style = (run.style.bold, run.style.italic);
-        let mut shape = || {
-            shape_cell_layers(
-                fonts,
-                context.metrics,
-                context.cell_font,
-                context.family,
-                &run.text,
-                f32::from(run.columns) * context.metrics.width,
-                context.metrics.height,
-                style,
-                run.columns == 2,
-            )
-            .map(|layer| layer.map(Arc::new))
-        };
-        let layers = if block_span(&run.text, run.columns == 1).is_some() {
-            [None, None]
-        } else if let [byte @ ASCII_START..=b'~'] = run.text.as_bytes()
-            && run.columns == 1
-        {
-            let slot = &mut cell_shapes[ascii_shape_index(*byte, style.0, style.1)];
-            [
-                Some(Arc::clone(slot.get_or_insert_with(|| {
-                    shape()[0]
-                        .take()
-                        .expect("printable ASCII shapes a text layer")
-                }))),
-                None,
-            ]
-        } else {
-            shape()
-        };
-        shaped.push(ShapedCell { run, layers });
-    }
-    shaped
+    runs.iter()
+        .map(|run| {
+            let style = (run.bold, run.italic);
+            let mut shape = || {
+                shape_cell_layers(
+                    fonts,
+                    context.metrics,
+                    context.cell_font,
+                    context.family,
+                    &run.text,
+                    f32::from(run.columns) * context.metrics.width,
+                    context.metrics.height,
+                    style,
+                    run.columns == 2,
+                )
+                .map(|layer| layer.map(Arc::new))
+            };
+            if block_span(&run.text, run.columns == 1).is_some() {
+                [None, None]
+            } else if let [byte @ ASCII_START..=b'~'] = run.text.as_bytes()
+                && run.columns == 1
+            {
+                let slot = &mut cell_shapes[ascii_shape_index(*byte, style.0, style.1)];
+                [
+                    Some(Arc::clone(slot.get_or_insert_with(|| {
+                        shape()[0]
+                            .take()
+                            .expect("printable ASCII shapes a text layer")
+                    }))),
+                    None,
+                ]
+            } else {
+                shape()
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, PartialEq)]
@@ -3271,7 +3398,6 @@ impl Renderer {
             cell_font: self.cell_font,
             family: self.fonts.family,
             columns: scene.columns,
-            screen: scene.screen,
         }
     }
 
@@ -3283,14 +3409,14 @@ impl Renderer {
         clip: SceneRect,
     ) {
         let context = self.row_text_context(scene);
+        let owner = RowOwner {
+            attachment: scene.graphics.attachment,
+            preview: false,
+        };
         for (row_index, row) in scene.content.iter().enumerate() {
             let top = origin.top + self.metrics.padding + row_index as f32 * self.metrics.height;
             self.row_text.place(
-                RowTextSlot {
-                    attachment: scene.graphics.attachment,
-                    preview: None,
-                    row: row_index,
-                },
+                owner,
                 row,
                 context,
                 &mut self.fonts.font_system,
@@ -3315,14 +3441,14 @@ impl Renderer {
             return;
         };
         let context = self.row_text_context(scene);
+        let owner = RowOwner {
+            attachment: scene.graphics.attachment,
+            preview: true,
+        };
         for (row_index, row) in rows.iter().enumerate() {
             let top = preview_row_top(scene, direction, row_index, self.metrics, origin);
             self.row_text.place(
-                RowTextSlot {
-                    attachment: scene.graphics.attachment,
-                    preview: Some(direction == VerticalDirection::Up),
-                    row: row_index,
-                },
+                owner,
                 row,
                 context,
                 &mut self.fonts.font_system,
