@@ -1530,6 +1530,15 @@ fn c38_root_swapped_while_locking_is_refused() {
             assert!(error.busy, "{point:?} {swap}: {error}");
             let root_after = registry.root.exists().then(|| snapshot(&registry.root));
             assert_eq!(root_after, root_before);
+            let path = if swap == "state" {
+                &state
+            } else {
+                &registry.root
+            };
+            assert!(
+                error.detail.contains(&format!("{}: ", path.display())),
+                "{point:?} {swap}: {error}"
+            );
             continue;
         }
         let destination = state.join("sessions.set-aside-swap");
@@ -1620,8 +1629,15 @@ fn c38_first_creation_and_set_aside_never_misread() {
     )
     .unwrap();
     fs::set_permissions(&allocator, fs::Permissions::from_mode(0o600)).unwrap();
+    let before = snapshot(&registry.root);
     let error = release(&fixture, Pause::SetAsideBeforeValidate, mover).unwrap_err();
     assert!(error.busy, "{error}");
+    let lock_path = registry.root.join(LOCK);
+    assert!(
+        error.detail.contains(&format!("{}: ", lock_path.display())),
+        "{error}"
+    );
+    assert_eq!(snapshot(&registry.root), before);
     assert_eq!(registry.list().unwrap(), vec![]);
     // The older-build residual: a lock created in the last instant is reported.
     let fixture = Fixture::new();

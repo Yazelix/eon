@@ -55,6 +55,8 @@ names the old key and its replacement.
   commands print quotes and backslashes literally, while `session registry
   set-aside` human output escapes control characters in its paths and reason
   (`eon-l2aqv`).
+- `eon session registry set-aside` names the state directory, registry directory
+  or `registry.lock` that changed when it refuses as busy (`eon-9do9n`).
 - `eon session` running rows and `eon keys` human output name each window by its
   typed ID (`w-g1-HEX` or `w-HEX`), and the ambiguous-window error names
   `w-default`, so copied values work with `--window` and window commands

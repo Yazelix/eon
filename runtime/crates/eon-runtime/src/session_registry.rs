@@ -33,6 +33,8 @@ use std::{
 
 const MAX_BYTES: u64 = 8192;
 const LOCK: &str = "registry.lock";
+const REPLACED_DIRECTORY: &str =
+    "it is not the directory that was checked: something replaced the registry";
 /// Appended to on-disk validation failures that set-aside accepts.
 const SET_ASIDE_HINT: &str =
     "; 'eon session registry set-aside' moves this registry aside and keeps its files";
@@ -459,7 +461,7 @@ impl Registry {
         let directory = open_at(&parent, name, OFlags::DIRECTORY)
             .map_err(|error| refuse(&self.root, &std::io::Error::from(error)))?;
         if identity(&stat_of(&directory, &self.root)?) != identity(&found) {
-            return Err(changed());
+            return Err(changed(&self.root, REPLACED_DIRECTORY));
         }
         let path = self.root.join(LOCK);
         let lock = match open_at(&directory, LOCK, OFlags::empty()) {
@@ -495,36 +497,40 @@ impl Registry {
             .transpose()?;
         #[cfg(test)]
         self.pause(Pause::SetAsideAfterLock);
-        // What is no longer what set-aside locked, with the registry at `at`.
-        let mismatch = |at: &OsStr| -> rustix::io::Result<Option<&'static str>> {
+        // What is no longer what set-aside locked, with the registry at `at`
+        // and the path it occupies.
+        let mismatch = |at: &OsStr, registry: &Path| -> rustix::io::Result<_> {
             let named = match rustix::fs::stat(state) {
                 Ok(stat) => Some(identity(&stat)),
                 Err(Errno::NOENT) => None,
                 Err(error) => return Err(error),
             };
             if named != Some(identity(&rustix::fs::fstat(&parent)?)) {
-                return Ok(Some("its state directory path now names another directory"));
+                return Ok(Some((
+                    state.to_path_buf(),
+                    "its state directory path now names another directory",
+                )));
             }
             let held = rustix::fs::fstat(&*directory)?;
             if stat_at(&parent, at)?.map(|stat| identity(&stat)) != Some(identity(&held)) {
-                return Ok(Some(
-                    "it is not the directory that was checked: something replaced the registry as it moved",
-                ));
+                return Ok(Some((registry.to_path_buf(), REPLACED_DIRECTORY)));
             }
             let held = lock
                 .as_ref()
                 .map(|lock| rustix::fs::fstat(&**lock))
                 .transpose()?;
             let current = stat_at(&directory, LOCK)?;
-            Ok(
-                (current.as_ref().map(identity) != held.as_ref().map(identity)).then_some(
-                    "its registry.lock changed as it moved: an older Eon build may still write to the registry path",
-                ),
-            )
+            if current.as_ref().map(identity) != held.as_ref().map(identity) {
+                return Ok(Some((
+                    registry.join(LOCK),
+                    "its registry.lock changed: an older Eon build may still write to the registry path",
+                )));
+            }
+            Ok(None)
         };
-        let unchanged = || match mismatch(name) {
+        let unchanged = || match mismatch(name, &self.root) {
             Ok(None) => Ok(()),
-            Ok(Some(_)) => Err(changed()),
+            Ok(Some((path, why))) => Err(changed(&path, why)),
             Err(error) => Err(io_at(&self.root, error)),
         };
         unchanged()?;
@@ -592,13 +598,15 @@ impl Registry {
         };
         #[cfg(test)]
         self.pause(Pause::SetAsideAfterRename);
-        let inspected = mismatch(OsStr::new(&target));
+        let inspected = mismatch(OsStr::new(&target), &destination);
         #[cfg(test)]
         let inspected = match self.fault {
             Some(Fault::SetAsideInspectDestination) => Err(Errno::IO),
             _ => inspected,
         };
-        if let Some(why) = inspected.map_err(|error| uncertain(&std::io::Error::from(error)))? {
+        if let Some((_, why)) =
+            inspected.map_err(|error| uncertain(&std::io::Error::from(error)))?
+        {
             return Err(uncertain(&why));
         }
         #[cfg(test)]
@@ -1169,10 +1177,10 @@ fn locked(file: File, path: &Path, shared: bool) -> Result<PrivateLock, Failure>
     })
 }
 
-fn changed() -> Failure {
+fn changed(path: &Path, why: &str) -> Failure {
     Failure {
         busy: true,
-        ..Failure::new("session registry changed while it was being set aside; nothing was moved")
+        ..Failure::at(path, format!("{why}. Nothing was moved"))
     }
 }
 
