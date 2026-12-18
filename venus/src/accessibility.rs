@@ -4619,7 +4619,7 @@ pub(crate) mod tests {
                 // Ten pixels a character, fitted by whole characters.
                 |kind, text| {
                     let kept = match kind {
-                        HeaderText::Fit(width) => (width / 10.0) as usize,
+                        HeaderText::After(0, width) => (width / 10.0) as usize,
                         _ => usize::MAX,
                     };
                     let text = text.chars().take(kept).collect::<String>();

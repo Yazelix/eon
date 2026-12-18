@@ -13,6 +13,9 @@ names the old key and its replacement.
 - Eon Bar CPU, RAM, disk and GPU percentage chips reserve room for `100%`, so
   full utilization no longer widens a chip or shifts the bar (`eon-oi3qk`,
   VEN-C21).
+- A long session label containing two spaces is shortened from the middle
+  across the whole name with its position suffix kept whole, instead of
+  protecting the text up to its first two spaces as a tab prefix (`eon-1a3ar`).
 - IME commits reach the terminal as completed text even while Alt or other
   modifiers are held (`eon-0gw3n`).
 - Terminal links covered by a notice stay hoverable, highlighted, openable and

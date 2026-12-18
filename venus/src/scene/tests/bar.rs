@@ -5303,3 +5303,97 @@ fn lock_status_fits_the_bar_without_moving_terminal_geometry() {
         );
     }
 }
+
+#[test]
+fn workspace_label_fits_double_space_names_at_narrow_widths() {
+    use crate::HeaderText;
+    use crate::contour::fit_clusters;
+    use eon_workspace_protocol::v52::WorkspaceInfo;
+
+    let metrics = CellMetrics::for_scale(1.0);
+    let size = PhysicalSize::new(1280, 800);
+    let tab_text_width = WorkspaceScene::tab_text_width(size, metrics);
+    assert_eq!(tab_text_width, 256.0);
+    let long = "a-very-long-first-segment  with  double spaces and a tail";
+    let single = "a-very-long-first-segment  with  double spaces";
+    fn measure(text: &str) -> f32 {
+        text.chars().count() as f32 * 10.0
+    }
+    fn fit_label(text: &str, prefix: usize, width: f32) -> (String, f32) {
+        let measured = measure(text);
+        if measured <= width {
+            return (text.to_owned(), measured);
+        }
+        let boundaries = text
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain([text.len()]);
+        fit_clusters(text, prefix, width, boundaries, measure)
+    }
+    for (name, count, elided) in [(long, 2, true), ("notes", 2, false), (single, 1, true)] {
+        let mut snapshot = one_pane_snapshot();
+        snapshot.workspaces = (0..count)
+            .map(|index| WorkspaceInfo {
+                id: format!("s{}", index + 1),
+                persistent_id: Some(format!("s{}", index + 1)),
+                registration_error: None,
+                name: Some(if index == 0 { name } else { "other" }.into()),
+                tab_count: 1,
+                attention: None,
+                recency: 0,
+            })
+            .collect();
+        let suffix = if count >= 2 { " 1/2" } else { "" };
+        let fit = (tab_text_width - suffix.chars().count() as f32 * 10.0).max(0.0);
+        let mut name_requests = Vec::new();
+        let mut fact_labels = Vec::new();
+        let scene =
+            WorkspaceScene::from_snapshot(&snapshot, size, metrics, 0.0, 0.0, |kind, text| {
+                match kind {
+                    HeaderText::Fact => {
+                        fact_labels.push(text.to_owned());
+                        (text.to_owned(), measure(text))
+                    }
+                    HeaderText::After(0, width) if text == name => {
+                        name_requests.push((0, width));
+                        fit_label(text, 0, width)
+                    }
+                    _ if text == name => {
+                        let prefix = text.find("  ").map_or(0, |index| index + 2);
+                        fit_label(text, prefix, fit)
+                    }
+                    _ => (text.to_owned(), measure(text)),
+                }
+            });
+        let label = scene
+            .workspace_label
+            .as_ref()
+            .expect("the named workspace shows a label");
+        let facts = fact_labels.iter().filter(|l| l.as_str() == suffix).count();
+        assert_eq!(
+            facts,
+            usize::from(count >= 2),
+            "{name}: suffix through Fact"
+        );
+        assert!(label.label.ends_with(suffix), "{name}: {:?}", label.label);
+        if count == 1 {
+            assert!(
+                label.label.ends_with("spaces") && !label.label.contains(" 1/"),
+                "{name}: {:?}",
+                label.label
+            );
+        }
+        if elided {
+            assert!(
+                label.label.contains('…') && label.label.starts_with("a-very-"),
+                "{name}: {:?}",
+                label.label
+            );
+            assert_eq!(name_requests, [(0, fit)], "{name}");
+        } else {
+            assert_eq!(label.label, "notes 1/2");
+        }
+        let limit = tab_text_width + metrics.padding * 2.0;
+        assert!(label.rect.width <= limit, "{name}: {}", label.rect.width);
+    }
+}

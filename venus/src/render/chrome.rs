@@ -11295,17 +11295,13 @@ mod tests {
             }));
         for mut fs in test_sans_variants() {
             let (metrics, size) = (CellMetrics::for_scale(1.0), PhysicalSize::new(1280, 800));
-            let ws = WorkspaceScene::from_snapshot(&multi, size, metrics, 0.0, 0.0, |k, l| {
-                fit_header_text(
-                    &mut fs,
-                    metrics,
-                    l,
-                    match k {
-                        crate::HeaderText::Fit(w) => w,
-                        _ => f32::INFINITY,
-                    },
-                )
-            });
+            let ws =
+                WorkspaceScene::from_snapshot(&multi, size, metrics, 0.0, 0.0, |k, l| match k {
+                    crate::HeaderText::After(0, w) => {
+                        crate::contour::fit_header_text_after(&mut fs, metrics, l, 0, w)
+                    }
+                    _ => fit_header_text(&mut fs, metrics, l, f32::INFINITY),
+                });
             let chip = ws.workspace_label.as_ref().unwrap();
             let measured = fit_header_text(&mut fs, metrics, &chip.label, f32::INFINITY).1;
             assert!(chip.label.contains('…') && chip.label.ends_with(" 1/3"));

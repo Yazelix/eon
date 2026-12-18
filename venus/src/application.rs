@@ -3470,7 +3470,6 @@ impl Application {
                 HeaderText::Tab(_) => state.renderer.fit_tab_text(label),
                 HeaderText::Reading => (label.to_owned(), state.renderer.reading_width()),
                 HeaderText::Fact => state.renderer.measure_header_text(label),
-                HeaderText::Fit(width) => state.renderer.fit_header_text(label, width),
                 HeaderText::After(prefix, width) => {
                     state.renderer.fit_header_text_after(label, prefix, width)
                 }

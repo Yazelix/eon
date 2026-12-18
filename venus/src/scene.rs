@@ -636,8 +636,6 @@ pub enum HeaderText<'a> {
     Fact,
     /// The widest percentage through 100%, cached for the renderer typography and scale.
     Reading,
-    /// Text fitted to at most this many pixels.
-    Fit(f32),
     /// Text fitted to at most this many pixels, shortened only after its first this many bytes.
     After(usize, f32),
 }
@@ -4158,7 +4156,7 @@ impl WorkspaceScene {
                 (String::new(), 0.0)
             };
             let fit = (Self::tab_text_width(size, metrics) - suffix_width).max(0.0);
-            let (fitted, name_width) = header_text(HeaderText::Fit(fit), name);
+            let (fitted, name_width) = header_text(HeaderText::After(0, fit), name);
             WorkspaceNameLabel {
                 rect: SceneRect {
                     left: start,
