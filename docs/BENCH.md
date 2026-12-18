@@ -5,7 +5,9 @@ leak-proof agent evaluations run through `agent-bench`
 (`lab/agent-bench`). It covers builder and reviewer roles (planners share
 the same record store) and is separate from `eon-bench`, the terminal
 throughput and memory harness in
-[DEVELOPMENT.md](DEVELOPMENT.md#benchmark-harness).
+[DEVELOPMENT.md](DEVELOPMENT.md#benchmark-harness). The `eon-bench-*` JSON
+schema ID family belongs to `agent-bench` and is unrelated to the `eon-bench`
+terminal throughput harness.
 
 Bench launch and scoring are **Linux-only** (recorded in a comment on
 `eon-2r02l.11`, 2026-11-21, under Rule 12 / Platform Discipline), because
