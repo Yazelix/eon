@@ -243,6 +243,17 @@ fn runner_refuses_daemon_socket_and_nonlocal_nix_store_before_preparation() {
         assert_eq!(result["exit_code"], 96);
         assert_eq!(result["preparation_started"], false);
         assert_eq!(result["source_verified"], false);
+        let log = fs::read_to_string(home.join("eon-run/output.log")).unwrap();
+        let check = if store.is_some() {
+            "local-store"
+        } else {
+            "daemon-socket"
+        };
+        let expected = format!("phase=preflight-refused check={check}");
+        assert!(log.lines().any(|line| line == expected), "{store:?}: {log}");
+        if let Some(store) = store {
+            assert!(!log.contains(store), "{store}: {log}");
+        }
     }
 }
 
@@ -276,6 +287,55 @@ fn scope_and_nix_refusals_are_explicit_and_pre_work() {
         assert_eq!(result["source_verified"], false);
         assert_eq!(result["log_complete"], true);
         assert!(result["memory"].is_null());
+        let refused = match (key, value) {
+            ("FIXTURE_LAUNCH", "fail") => "phase=memory-scope-refused launch_exit=1",
+            ("FIXTURE_NIX_STORE", _) => "phase=preflight-refused check=nix-config-store",
+            ("FIXTURE_NIX_BUILDERS", "fail") => "phase=preflight-refused check=nix-config-builders",
+            ("FIXTURE_NIX_BUILDERS", _) => "phase=preflight-refused check=empty-builders",
+            _ => "phase=memory-scope-refused scratch is memory-backed",
+        };
+        let log = fs::read_to_string(root.path().join("home/eon-run/output.log")).unwrap();
+        assert!(
+            log.lines().any(|line| line == refused),
+            "{key}={value}: {log}"
+        );
+        if value == "ssh://foreign-builder" {
+            assert!(!log.contains(value), "{key}={value}: {log}");
+        }
+    }
+    for check in [
+        "manager-bus",
+        "store-writable",
+        "scratch-fs-stat",
+        "config-scratch-mkdir",
+    ] {
+        let (root, mut command) = runner(false, false);
+        let home = root.path().join("home");
+        match check {
+            "manager-bus" => fs::remove_file(home.join("runtime/bus")).unwrap(),
+            "store-writable" => fs::remove_dir(home.join("nix/store")).unwrap(),
+            "config-scratch-mkdir" => fs::write(home.join(".config"), "").unwrap(),
+            "scratch-fs-stat" => {
+                let stat = home.join(".nix-profile/bin/stat");
+                fs::remove_file(&stat).unwrap();
+                fs::write(&stat, "#!/bin/sh\necho stderr-sentinel >&2\nexit 1\n").unwrap();
+                fs::set_permissions(&stat, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let result = run_result(&root, &mut command);
+        assert_eq!(result["exit_code"], 96, "{check}: {result}");
+        assert_eq!(result["preparation_started"], false, "{check}: {result}");
+        assert_eq!(result["gate_ran"], false);
+        assert_eq!(result["source_verified"], false);
+        assert_eq!(result["log_complete"], true);
+        let log = fs::read_to_string(home.join("eon-run/output.log")).unwrap();
+        let expected = format!("phase=preflight-refused check={check}");
+        assert!(log.lines().any(|line| line == expected), "{check}: {log}");
+        let leaked = log.contains("stderr-sentinel")
+            || log.contains(home.join("eon-run").to_str().unwrap())
+            || log.contains(home.join(".config").to_str().unwrap());
+        assert!(!leaked, "{check}: {log}");
     }
     let (root, mut command) = runner(false, false);
     let result = run_result(&root, command.env("FIXTURE_GATE_CODE", "96"));

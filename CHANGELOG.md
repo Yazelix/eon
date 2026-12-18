@@ -78,6 +78,8 @@ names the old key and its replacement.
   as an array in the `path` field (`eon-bcve3`).
 - `eon versions` and `eon report` omit Ratconfig because Eon does not ship it
   (`eon-rel2h`).
+- Boat guest preflight refusals (exit 96) name the failed check in
+  `output.log` without printing configuration values or paths (`eon-5yxqj`).
 
 ## v0.2.0 (2026-12-21)
 

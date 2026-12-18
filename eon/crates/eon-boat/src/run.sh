@@ -51,15 +51,15 @@ if [ "${ASCII_TOKEN+x}" ] || [ "${BOAT_ID+x}" ]; then
 fi
 export PATH=/home/user/.nix-profile/bin:/nix/var/nix/profiles/default/bin:$PATH
 manager_runtime=/run/user/$(id -u)
-[ -S "$manager_runtime/bus" ] || exit 96
+[ -S "$manager_runtime/bus" ] || { echo 'phase=preflight-refused check=manager-bus' >&2; exit 96; }
 # The guest image supplies a single-user local store. Refuse daemon or remote
 # stores before preparation, and bind the client to local for its descendants.
-[ ! -e /nix/var/nix/daemon-socket/socket ] || exit 96
-[ -w /nix/store ] || exit 96
+[ ! -e /nix/var/nix/daemon-socket/socket ] || { echo 'phase=preflight-refused check=daemon-socket' >&2; exit 96; }
+[ -w /nix/store ] || { echo 'phase=preflight-refused check=store-writable' >&2; exit 96; }
 export NIX_REMOTE=local
 scratch=/home/user/eon-run/workload/tmp
-mkdir -p /home/user/.config/nix "$scratch" || exit 96
-scratch_fs=$(stat -f -c %T "$scratch") || exit 96
+mkdir -p /home/user/.config/nix "$scratch" 2>/dev/null || { echo 'phase=preflight-refused check=config-scratch-mkdir' >&2; exit 96; }
+scratch_fs=$(stat -f -c %T "$scratch" 2>/dev/null) || { echo 'phase=preflight-refused check=scratch-fs-stat' >&2; exit 96; }
 case "$scratch_fs" in
   tmpfs|ramfs) echo 'phase=memory-scope-refused scratch is memory-backed' >&2; exit 96 ;;
 esac
@@ -74,9 +74,10 @@ store = local
 builders =
 EOF
 export NIX_USER_CONF_FILES=/home/user/.config/nix/nix.conf
-store=$(nix config show store) || exit 96
-builders=$(nix config show builders) || exit 96
-[ "$store" = local ] && [ -z "$builders" ] || exit 96
+store=$(nix config show store 2>/dev/null) || { echo 'phase=preflight-refused check=nix-config-store' >&2; exit 96; }
+builders=$(nix config show builders 2>/dev/null) || { echo 'phase=preflight-refused check=nix-config-builders' >&2; exit 96; }
+[ "$store" = local ] || { echo 'phase=preflight-refused check=local-store' >&2; exit 96; }
+[ -z "$builders" ] || { echo 'phase=preflight-refused check=empty-builders' >&2; exit 96; }
 # shellcheck disable=SC2329 # exported below and called by a child bash
 boat_workload() {
   set -eu
