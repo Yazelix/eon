@@ -183,8 +183,10 @@ those integrations.
   (supervisor-side persistence belongs to `eon-9mzm5`). The dot is yellow at
   5% projected shortfall, orange at 10%, and red
   at 25% or more, interpolating between anchors; only the red anchor also
-  colours the outline. Healthy judged quota has a neutral dot. Exhausted fresh
-  quota (0% remaining) is always judged and keeps at least a yellow dot,
+  colours the outline. Judged quota has a green dot when on pace to last until
+  reset and a neutral gray dot when projected shortfall is above zero and
+  below 5%. Exhausted fresh quota (0% remaining) is always judged and keeps
+  at least a yellow dot,
   including close to reset or right after a reset move, without automatically
   becoming Critical. Stale, reset-less, blocked, unknown, and below-minimum-history
   quota has no dot; its reserved width stays. Hover and accessibility describe

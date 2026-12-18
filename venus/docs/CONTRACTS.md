@@ -2160,6 +2160,7 @@ re-proved when that platform or feature is next touched.
   Amended on 2026-12-01 (approved by eon-desk, item 13) by `eon-28737`: quota and system reading ownership.
   Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-grp8v`: beta re-proof bead and host-label condition.
   Amended on 2026-12-09 (approved by Lucca) by `eon-t9ka2`: one shared icon box and gap for every bar chip (replacing the `eon-wuau8.9` value alignment).
+  Amended on 2026-12-18 (approved by eon-desk) by eon-h8i4k: green quota pace dot when on pace to last until reset.
 - **Consumer:** One person using a Venus surface controlled by a full Eon
   workspace.
 - **Trigger:** The person points at, focuses, or activates the session header;
@@ -2173,7 +2174,11 @@ re-proved when that platform or feature is next touched.
   card gap (VEN-C8) below the pills. The widgets draw filled capsules in the
   unselected-tab fill, with a neutral outline and a right-aligned level dot
   for judged readings. Only Critical turns the outline red; unjudged quota has
-  no dot but keeps its reserved space. CPU, RAM and disk percentages
+  no dot but keeps its reserved space. A judged quota dot is green when the
+  quota lasts until reset at its current rate, neutral gray when that rate
+  would exhaust it less than 5% of the window early, and follows the
+  yellow-to-orange-to-red pace gradient from 5% early or once exhausted.
+  CPU, RAM and disk percentages
   use the interface font in fixed slots sized for the widest percentage. Every
   chip's icon sits in one shared icon box, and its value starts one icon gap
   after that box, so the icon-to-value gap is the same on every chip. The slots

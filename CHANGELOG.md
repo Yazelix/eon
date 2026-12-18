@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Eon Bar quota dots turn green when the current pace lasts until reset
+  (`eon-h8i4k`, VEN-C21).
 - Stale Agents sidebar row details on a dark translucent card stay readable at
   4.5:1 contrast over a light window or white desktop (`eon-stdso`, VEN-C30).
 - Eon Bar CPU, RAM, disk and GPU percentage chips reserve room for `100%`, so

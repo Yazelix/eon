@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- VEN-C21: judged quota dots turn green when on pace to last until reset
+  (`eon-h8i4k`, approved by eon-desk 2026-12-18).
+
 - VEN-C30: exact `app=codex` rows in the Agents sidebar and attention inbox use
   OpenAI's unaltered official full-colour Codex app icon
   (`codex-app-ga-logo.dfddfb85d7.png`), untinted and not dimmed when stale,

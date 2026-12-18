@@ -270,6 +270,7 @@ const PAIRS: &[Pair] = pairs! {
     Surface, 3.0, AttentionFinished => [TerminalFallback, ChromeHighlight, DialogBackground];
     BarPill, 3.0, AttentionIdle => [BarBackground, TabIdle, TabHover, TabSelected];
     Surface, 3.0, AttentionIdle => [TerminalFallback, ChromeHighlight, DialogBackground];
+    Raw, 4.5, AttentionFinished => [TabIdle, BarBackground];
     Raw, 4.5, LoadNotice => [TabIdle];
     Raw, 4.5, LoadHigh => [TabIdle];
     Raw, 4.5, LoadCritical => [TabIdle];

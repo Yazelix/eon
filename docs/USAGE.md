@@ -812,9 +812,10 @@ re-anchor in memory across transient reading blips until the window expires; a
 window opened after a reset has already moved does not see the prior reset
 (supervisor-side persistence is tracked in `eon-9mzm5`). An exhausted fresh
 window with a reset (0% remaining) is always judged and keeps at least a yellow
-dot. Healthy judged readings have a neutral dot; old, reset-less, blocked,
-unknown, and below-minimum-history readings have none. Hover and accessibility
-explain the grade in words. There is no progress meter.
+dot. Judged quota has a green dot when on pace to last until reset and a
+neutral gray dot when projected shortfall is above zero and below 5%. Old,
+reset-less, blocked, unknown, and below-minimum-history readings have none.
+Hover and accessibility explain the grade in words. There is no progress meter.
 Readings say `old` once they are more than an hour old and disappear after 24
 hours. Chips hide one by one under width pressure, the one closest to the tabs
 first, before tabs and controls, and unavailable quota leaves the bar unchanged.

@@ -936,7 +936,7 @@ bounded and the bar calm, without a separate style setting.
 Chip text stays neutral; mint remains keyboard focus, which reading chips cannot
 take. There are no progress meters.
 
-Normal readings have a neutral dot. Quota dots start at yellow when projected
+Normal system readings have a neutral dot. Quota dots turn yellow when projected
 shortfall reaches 5% of the window, then blend through orange at 10% and red
 at 25%; only at 25% or above does the outline also turn red. Pace judgement
 waits for minimum window history (at least `min(duration / 10, 4h)` elapsed:
@@ -945,9 +945,11 @@ beyond `min(duration / 20, 5m)` observed in memory by the running window);
 these noise-floor bounds stay fixed alongside the pace anchors. An exhausted
 fresh window with a reset (0%
 remaining) is always judged and keeps at least a yellow dot. Stale, reset-less,
-blocked, unknown, and below-minimum-history quota has no dot. Healthy judged
-quota keeps a neutral dot and outline. Hover and accessibility describe pace in
-words; the numeric label reports remaining amount, not the pace grade.
+blocked, unknown, and below-minimum-history quota has no dot. Judged quota
+has a green dot when on pace to last until reset and a neutral gray dot when
+projected shortfall is above zero and below 5%. The outline remains neutral
+for both. Hover and accessibility describe pace in words. The numeric label
+reports remaining amount, not the pace grade.
 
 CPU, RAM and disk dots turn yellow from 60% use, orange from 75% and red from
 90% by default; the outline turns red only at Critical. For each chip,

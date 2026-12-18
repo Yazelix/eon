@@ -1732,6 +1732,8 @@ fn quota_dot_color(remaining: Option<u8>, pace: Option<f32>) -> Option<SceneColo
     pace.map(|pace| {
         if pace >= palette::DARK.quota_pace()[0].0 || remaining == Some(0) {
             quota_pace_color(pace)
+        } else if pace <= 0.0 {
+            palette::DARK.attention_finished
         } else {
             palette::DARK.secondary_text
         }
@@ -4907,6 +4909,9 @@ mod tests {
         }
         assert!(contrast_ratio(palette::DARK.primary_text, palette::DARK.tab_idle) >= 4.5);
         assert!(contrast_ratio(palette::DARK.secondary_text, palette::DARK.tab_idle) >= 4.5);
+        for background in [palette::DARK.tab_idle, palette::DARK.bar_background] {
+            assert!(contrast_ratio(palette::DARK.attention_finished, background) >= 4.5);
+        }
         for (shortfall, color) in palette::DARK.quota_pace() {
             assert_eq!(quota_pace_color(shortfall), color);
             assert!(
@@ -4939,15 +4944,18 @@ mod tests {
     #[test]
     fn chip_dot_grades_and_outlines_snap_at_fractional_scales() {
         for remaining in [Some(1), Some(50), Some(100), None] {
-            for pace in [None, Some(-0.25), Some(0.0), Some(0.049)] {
-                assert_eq!(
-                    quota_dot_color(remaining, pace),
-                    pace.map(|_| palette::DARK.secondary_text)
-                );
+            for (pace, expected) in [
+                (None, None),
+                (Some(-0.25), Some(palette::DARK.attention_finished)),
+                (Some(0.0), Some(palette::DARK.attention_finished)),
+                (Some(0.001), Some(palette::DARK.secondary_text)),
+                (Some(0.049), Some(palette::DARK.secondary_text)),
+            ] {
+                assert_eq!(quota_dot_color(remaining, pace), expected);
             }
         }
         assert_eq!(quota_dot_color(Some(0), None), None, "unjudged quota");
-        for pace in [0.0, 0.01, 0.049] {
+        for pace in [-0.25, 0.0, 0.01, 0.049] {
             assert_eq!(
                 quota_dot_color(Some(0), Some(pace)),
                 Some(palette::DARK.load_notice)
@@ -5052,7 +5060,7 @@ mod tests {
                     Load::Normal,
                     Some(1_009_000),
                     false,
-                    Some(palette::DARK.secondary_text),
+                    Some(palette::DARK.attention_finished),
                 ),
                 (
                     Load::Notice,
@@ -9765,7 +9773,7 @@ mod tests {
                         &rectangles,
                         quota.rect,
                         visual,
-                        Some(palette::DARK.secondary_text),
+                        Some(palette::DARK.attention_finished),
                     );
                     assert_neutral(
                         renderer
@@ -9925,14 +9933,20 @@ mod tests {
                         50,
                         Some(1_009_000),
                         false,
-                        Some(palette::DARK.secondary_text),
+                        Some(palette::DARK.attention_finished),
                     ), // On pace.
                     (
                         50,
                         Some(1_008_000),
                         false,
-                        Some(palette::DARK.secondary_text),
+                        Some(palette::DARK.attention_finished),
                     ), // Comfortably under pace.
+                    (
+                        50,
+                        Some(1_009_180),
+                        false,
+                        Some(palette::DARK.secondary_text),
+                    ), // Slightly over pace.
                     (50, Some(1_009_450), false, Some(quota_pace_color(0.05))),
                     (50, Some(1_009_900), false, Some(quota_pace_color(0.10))),
                     (50, Some(1_011_250), false, Some(quota_pace_color(0.25))),
