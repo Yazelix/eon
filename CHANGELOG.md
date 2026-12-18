@@ -15,6 +15,9 @@ names the old key and its replacement.
   VEN-C21).
 - IME commits reach the terminal as completed text even while Alt or other
   modifiers are held (`eon-0gw3n`).
+- Terminal links covered by a notice stay hoverable, highlighted, openable and
+  copyable, and the notice moves clear once the link is hovered (`eon-y2vhr`,
+  VEN-C8).
 - Google quota chips in the Eon Bar show Google's official unaltered Gemini
   symbol in place of a recoloured third-party Gemini spark (`eon-tcl3r`,
   `eon-u3cks`). Antigravity rows keep the untinted Antigravity icon, and Gemini

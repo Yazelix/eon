@@ -908,6 +908,83 @@ fn rune_host_pointer_cursor_follows_links_chrome_and_leave() {
 }
 
 #[test]
+fn notice_covering_a_link_keeps_hover_and_open_working() {
+    use WindowEvent::{CursorMoved, ModifiersChanged, MouseInput};
+    let mut h = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
+    h.apply_geometry(NATIVE);
+    on_focus(&mut h, true, &mut Tx::default());
+    let m = h.app.window.as_ref().unwrap().renderer.metrics();
+    let size = surface_size(PhysicalSize::new(960, 600), m).unwrap();
+    let row = usize::from(size.rows) - 1;
+    let uri = "mailto:eon-y2vhr@example.invalid";
+    for mut msg in grid_fixture(0, size) {
+        if let ServerMessage::Frame(f) = &mut msg {
+            f.rows[row].cells[0].hyperlink = uri.into();
+        }
+        h.app.terminal.model.apply(msg).unwrap();
+    }
+    assert!(h.app.workspace_model.reject_action("Eon refused"));
+    h.app.refresh_client_view();
+    let id = prepare(&mut h);
+    present(&mut h, id);
+    let point = (
+        m.padding + m.width * 0.5,
+        m.padding + (row as f32 + 0.5) * m.height,
+    );
+    let rect = h.app.window.as_ref().unwrap().renderer.notice_rect(None);
+    assert!(
+        rect.contains(point.0, point.1),
+        "notice {rect:?} must cover link point {point:?}"
+    );
+    let send = |h: &mut Host, e| h.dispatch_window_event(&e, || 1.0, || Ok(()), &mut Tx::default());
+    let dev = DeviceId::dummy();
+    send(
+        &mut h,
+        CursorMoved {
+            device_id: dev,
+            position: PhysicalPosition::new(f64::from(point.0), f64::from(point.1)),
+        },
+    );
+    assert_eq!(
+        h.app.links.focus.as_ref().map(|f| f.uri.as_str()),
+        Some(uri)
+    );
+    let status = h.app.status();
+    let escaped = uri.escape_default().to_string();
+    assert!(
+        status.contains(&escaped) && !status.contains("Eon refused"),
+        "status {status:?} must hint the covered link"
+    );
+    let id = prepare(&mut h);
+    present(&mut h, id);
+    let rect = h.app.window.as_ref().unwrap().renderer.notice_rect(None);
+    assert!(
+        !rect.contains(point.0, point.1),
+        "notice {rect:?} must move off link point {point:?}"
+    );
+    let open = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    send(&mut h, ModifiersChanged(open.into()));
+    for state in [ElementState::Pressed, ElementState::Released] {
+        send(
+            &mut h,
+            MouseInput {
+                device_id: dev,
+                state,
+                button: MouseButton::Left,
+            },
+        );
+    }
+    assert_eq!(
+        h.app.links.notice(),
+        Some("Only HTTP and HTTPS links can be opened. Copy other targets explicitly.")
+    );
+}
+
+#[test]
 fn requests_drained_during_a_user_event_reach_the_host_once() {
     let ended = Recorder::default();
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", {

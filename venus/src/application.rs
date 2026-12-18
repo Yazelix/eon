@@ -5837,11 +5837,7 @@ impl Application {
         (window.drawn.get() & (1 << slot.mark) != 0).then_some((slot.viewport, slot.clip?))
     }
 
-    fn pointer_link(
-        &self,
-        unshifted: bool,
-        workspace: Option<&WorkspaceScene>,
-    ) -> Option<LinkFocus> {
+    fn pointer_link(&self, unshifted: bool) -> Option<LinkFocus> {
         if !self.links.pointer_inside || self.input.pointer_busy() {
             return None;
         }
@@ -5855,11 +5851,8 @@ impl Application {
             return None;
         }
         let metrics = state.renderer.metrics();
-        // The notice and a keycap's popup cover the terminal beneath them.
-        if (!self.status_for(unshifted, identity).is_empty()
-            && state.renderer.notice_rect(workspace).contains(x, y))
-            || self.hint_popup_under(x, y).is_some()
-        {
+        // A keycap's popup covers the terminal beneath it.
+        if self.hint_popup_under(x, y).is_some() {
             return None;
         }
         let column = ((x - origin.left - metrics.padding) / metrics.width).floor();
@@ -5892,11 +5885,11 @@ impl Application {
     }
 
     /// Re-derives the hovered target from the visible scene, returning whether it changed.
-    fn hover_link(&mut self, unshifted: bool, workspace: Option<&WorkspaceScene>) -> bool {
+    fn hover_link(&mut self, unshifted: bool) -> bool {
         if matches!(self.links.pressed, Some(LinkPress::Live(_))) {
             return false;
         }
-        let focus = self.pointer_link(unshifted, workspace);
+        let focus = self.pointer_link(unshifted);
         if self.links.focus == focus {
             return false;
         }
@@ -5906,8 +5899,8 @@ impl Application {
         true
     }
 
-    fn inspect_pointer_link(&mut self, workspace: Option<&WorkspaceScene>) {
-        if self.hover_link(self.links.unshifted, workspace) {
+    fn inspect_pointer_link(&mut self) {
+        if self.hover_link(self.links.unshifted) {
             self.refresh_client_view();
         }
     }
@@ -6025,12 +6018,7 @@ impl Application {
         self.refresh_client_view();
     }
 
-    fn handle_link_button(
-        &mut self,
-        state: ElementState,
-        button: MouseButton,
-        workspace: Option<&WorkspaceScene>,
-    ) -> bool {
+    fn handle_link_button(&mut self, state: ElementState, button: MouseButton) -> bool {
         let opens_link = native_pointer_shortcut(button, self.input.modifiers())
             .is_some_and(|shortcut| shortcut.action == NativeShortcutAction::OpenLink);
         if button != MouseButton::Left {
@@ -6040,7 +6028,7 @@ impl Application {
         if state == ElementState::Released
             && let Some(pressed) = self.links.pressed.take()
         {
-            let released = self.pointer_link(self.links.unshifted, workspace);
+            let released = self.pointer_link(self.links.unshifted);
             let activate = opens_link
                 && matches!(&pressed, LinkPress::Live(target)
                     if released.as_ref() == Some(target) && self.presented(target, identity));
@@ -6058,7 +6046,7 @@ impl Application {
             self.links.pressed = None;
             if opens_link
                 && let Some(focus) = self
-                    .pointer_link(self.links.unshifted, workspace)
+                    .pointer_link(self.links.unshifted)
                     .filter(|focus| self.presented(focus, identity))
             {
                 self.links.focus = Some(focus.clone());
@@ -6841,7 +6829,7 @@ impl Application {
         let dialog = self.prepare_dialog();
         let candidate = self.presentation_candidate();
         // The frame drawn now carries its own hover, so output does not blink the highlight.
-        let _hover_changed = self.hover_link(unshifted, workspace.as_deref());
+        let _hover_changed = self.hover_link(unshifted);
         let shown = self
             .visible_link(unshifted, candidate)
             .and(self.links.focus.clone());
@@ -7002,12 +6990,7 @@ impl Application {
                 let previous = self.input.modifiers();
                 self.input.set_modifiers(modifiers.state());
                 if !dialog_open && previous != self.input.modifiers() {
-                    let workspace = (self.links.pointer_inside
-                        && !self.input.pointer_busy()
-                        && self.link_surface_available(self.links.unshifted))
-                    .then(|| self.workspace_scene())
-                    .flatten();
-                    self.hover_link(self.links.unshifted, workspace.as_deref());
+                    self.hover_link(self.links.unshifted);
                     self.refresh_client_view();
                 }
             }
@@ -7182,7 +7165,7 @@ impl Application {
                 if !self.input.is_selecting() {
                     self.terminal.selection_scroll.cancel();
                 }
-                self.inspect_pointer_link(workspace.as_deref());
+                self.inspect_pointer_link();
                 if was_scrollback != over_scrollback {
                     self.refresh_client_view();
                 }
@@ -7311,7 +7294,7 @@ impl Application {
                     self.refresh_client_view();
                     return;
                 }
-                if self.handle_link_button(button_state, button, workspace.as_deref()) {
+                if self.handle_link_button(button_state, button) {
                     return;
                 }
                 if button_state == ElementState::Pressed {

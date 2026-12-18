@@ -904,8 +904,7 @@ impl Host {
                 if let Some(target) = target {
                     recovery_probe::presented(self, target, candidate);
                 }
-                let workspace = self.app.workspace_scene();
-                self.app.inspect_pointer_link(workspace.as_deref());
+                self.app.inspect_pointer_link();
                 if let Some(revision) = candidate.revision {
                     let now = Instant::now();
                     self.app.terminal.selection_presented(revision, now);
