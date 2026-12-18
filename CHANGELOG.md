@@ -17,6 +17,9 @@ names the old key and its replacement.
   account and not one app. Eon no longer ships or draws a Gemini mark.
   Antigravity rows keep the untinted Antigravity icon, and Gemini CLI rows keep
   their neutral monogram tile and plain text label (`eon-tcl3r`).
+- The macOS `Eon.app` bundle packages `Eon.icns` from `assets/eon-macos.png`,
+  using a rounded squircle tile on the macOS icon grid while keeping
+  `assets/eon.png` for Linux desktop icons and the Eon Bar icon (`eon-gtz9b`).
 - Tabs and `eon session --json` report the authoritative launch-directory bytes
   in the launching shell's logical `$PWD` spelling when that absolute path has
   no `.` or `..` segments, stays within the path length bound, and names the

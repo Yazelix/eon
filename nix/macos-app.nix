@@ -57,13 +57,19 @@ pkgs.runCommand "eon-macos-app-${version}" { nativeBuildInputs = [ pkgs.makeWrap
   install -m 555 ${venusPackage}/bin/.eon-venus-wrapped .eon-venus-wrapped
   makeWrapper ./.eon-venus-wrapped eon-venus --inherit-argv0 ${wrapperArgs venusEnvironment}
   substituteInPlace eon-venus --replace-fail './.eon-venus-wrapped' ${lib.escapeShellArg "\${0%/*}/.eon-venus-wrapped"}
-  for size in 16 32 48 128 256 512 1024; do
-    ${pkgs.imagemagick}/bin/magick ${../assets/eon.png} \
-      -filter Box -resize "''${size}x''${size}" "$TMPDIR/$size.png"
+  # Checked first-party Yazelix macOS squircle master (Apache-2.0, eon-site
+  # scripts/generate-icons.mjs @ 8b5648d9, 824x824 body, 100 px inset, SHA-256
+  # fb67a5400dace7bbbc08e65318f189999e272db5137101f72a7e18c408e9f5fd).
+  for size in 16 32 48 128 256 512; do
+    ${pkgs.imagemagick}/bin/magick ${../assets/eon-macos.png} \
+      -filter Box -resize "''${size}x''${size}!" -strip "PNG32:$TMPDIR/$size.png"
   done
   ${pkgs.libicns}/bin/png2icns "$app/Resources/Eon.icns" \
-    "$TMPDIR/"{16,32,48,128,256,512,1024}.png
-  test -s "$app/Resources/Eon.icns"
+    "$TMPDIR/"{16,32,48,128,256,512}.png ${../assets/eon-macos.png}
+  icns_list="$(${pkgs.libicns}/bin/icns2png -l "$app/Resources/Eon.icns")"
+  for slot in "'is32' 16x16" "'il32' 32x32" "'ih32' 48x48" "'ic07' 128x128" "'ic08' 256x256" "'ic09' 512x512" "'ic10' 1024x1024"; do
+    grep -qF "  $slot 32-bit icon" <<< "$icns_list"
+  done
   test -x "$app/MacOS/Eon"
   cmp "$app/MacOS/.eon-venus-wrapped" ${venusPackage}/bin/.eon-venus-wrapped
 

@@ -598,7 +598,9 @@ relative symlink and a copied wrapper file on Linux and Darwin. The fixture
 checks that each resolves Venus from its own `Contents/MacOS`. Linux also
 tests the 250 ms dispatcher handoff, inherited PATH fallback, argument
 forwarding and late stderr in `app-launch.log`. The log resets on open at
-1 MiB or larger.
+1 MiB or larger. It also builds `Eon.app/Contents/Resources/Eon.icns`
+deterministically from `assets/eon-macos.png` with `pkgs.imagemagick` and
+`pkgs.libicns`, checking all seven icon sizes.
 
 The `app-lifecycle` step (`needs: GUI`, so it runs on `macos-15` without
 Accessibility) copies `Applications/Eon.app` dereferenced with a unique

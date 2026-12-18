@@ -15,6 +15,7 @@ on:
       - 'Cargo.lock'
       - 'components/**'
       - 'launcher/**'
+      - 'assets/eon*.png'
       - 'LICENSE'
       - 'docs/CONFIGURATION.md'
       - 'docs/USAGE.md'
