@@ -777,10 +777,9 @@ impl Host {
         if !state.renderer.withdraw_hosted_device() {
             return;
         }
-        if let Some(window) = self.rune_window() {
-            window.recovery.set(RuneRecovery::WaitingForDraw);
-            window.dialog_paint.take();
-        }
+        let window = &state.native;
+        window.recovery.set(RuneRecovery::WaitingForDraw);
+        window.dialog_paint.take();
         self.app.paste_target = None;
         self.withdraw_surface(true);
         if let Some(focus) = self.app.input.retire_orbit_generation() {
@@ -1197,6 +1196,9 @@ impl Host {
         self.app.workspace_transport = None;
         self.app.paste_target = None;
         self.app.window = None;
+        self.app.dialog = None;
+        self.app.next_dialog_age = None;
+        self.app.close_prompt = None;
         self.app.native_requests = NativeRequests::default();
     }
 
@@ -1207,6 +1209,27 @@ impl Host {
     }
 
     fn renderer_ready(f: &mut Frame<'_, Self>) -> Result {
+        Self::renderer_ready_with(f, |f, size_scale, fonts, look| {
+            if device_loss_reported(f) {
+                return Err("the Venus GPU device was lost during renderer setup".into());
+            }
+            let renderer = hosted_renderer(f, size_scale, fonts, look)?;
+            if device_loss_reported(f) {
+                return Err("the Venus GPU device was lost during renderer setup".into());
+            }
+            Ok(renderer)
+        })
+    }
+
+    fn renderer_ready_with<'a>(
+        f: &mut Frame<'a, Self>,
+        hosted: impl FnOnce(
+            &Frame<'a, Self>,
+            ((u32, u32), f64),
+            FontSetup,
+            crate::render::HostedLook,
+        ) -> std::result::Result<Renderer, String>,
+    ) -> Result {
         let current =
             f.rt.state
                 .identity
@@ -1263,10 +1286,19 @@ impl Host {
                     geometry.size(),
                     f64::from(geometry.scale()),
                     false,
-                    f.rt.state.fonts.take().expect("fonts at first window"),
+                    f.rt.state
+                        .fonts
+                        .take()
+                        .ok_or("the Venus host lost its fonts before its first window")?,
                 ),
             };
-            let mut renderer = hosted_renderer(f, (size, scale), fonts, look)?;
+            let mut renderer = match hosted(f, (size, scale), fonts, look) {
+                Ok(renderer) => renderer,
+                Err(error) => {
+                    f.rt.state.fail(error.clone());
+                    return Err(error.into());
+                }
+            };
             f.rt.state.app.adapter_replaced(gpu, renderer.software);
             f.rt.state.frames.timings.borrow_mut().started = false;
             renderer.enable_workspace_slots(icon);
@@ -1648,6 +1680,21 @@ impl Host {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Simulates Rune's frame GPU handle reporting a device loss during hosted setup.
+    static SYNTHETIC_DEVICE_LOSS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether Rune reports the frame's GPU device lost, including a synthetic test loss signal.
+fn device_loss_reported(f: &Frame<'_, Host>) -> bool {
+    #[cfg(test)]
+    if SYNTHETIC_DEVICE_LOSS.with(|pending| pending.replace(false)) {
+        return true;
+    }
+    f.gpu_handle().is_some_and(|gpu| gpu.is_lost())
+}
+
 /// The heading controls the hosted renderer captured last.
 fn window_headings(host: &Host) -> Option<Arc<headings::HeadingFrame>> {
     host.app
@@ -1675,7 +1722,9 @@ impl Compositor<Host> for HostCompositor {
 
     fn render(&mut self, f: &mut Frame<'_, Host>) {
         if let Err(error) = self.render_frame(f) {
-            if f.gpu_handle().is_some_and(|gpu| gpu.is_lost()) {
+            let recoverable =
+                f.rt.state.app.window.is_some() && f.gpu_handle().is_some_and(|gpu| gpu.is_lost());
+            if recoverable {
                 rune::text::lend(&mut f.rt.text, || f.rt.state.withdraw_device());
             } else {
                 f.rt.state.fail(error.to_string());

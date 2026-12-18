@@ -1,5 +1,6 @@
 use super::*;
 use crate::application::tests::{native::frame, terminal_test_key};
+use crate::rune_candidate::offscreen_frame;
 
 fn install(rt: &mut rune::Runtime<Host>, format: wgpu::TextureFormat) -> FrameTarget {
     let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
@@ -183,6 +184,147 @@ fn check_word(
         );
     }
     sent
+}
+
+#[test]
+fn device_loss_during_first_window_setup_fails_without_panicking() {
+    let mut host =
+        super::tests::host_before_window(&["unused-orbit.sock"], "stdin-focus-v2", || {});
+    let fonts = FontSetup::with_directories(&host.app.fonts, None).unwrap();
+    let metrics = fonts.metrics(1.0);
+    host.fonts = Some(fonts);
+    host.app.dialog = Some(Rc::new(DialogScene::new(
+        DialogKind::Shortcuts { locked: false },
+        Vec::new(),
+        PhysicalSize::new(320, 240),
+        metrics,
+        0.0,
+        &CellText(metrics),
+    )));
+    host.app.next_dialog_age = Some(Instant::now());
+    host.app.close_prompt = Some(ClosePrompt::new(PromptTarget::QuitWindow));
+    let format = rune::render::OFFSCREEN_FORMAT_LINEAR;
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let mut ui = rune::render::Renderer::new(&device, format);
+    ui.set_srgb_blend(false);
+    let size = (320, 240);
+    let target = rune::render::Offscreen::with_format(&device, size.0, size.1, format);
+    let mut rt = rune::Runtime::new(
+        host,
+        view,
+        (size.0 as f32, size.1 as f32),
+        rune::Env::new(true, 1.0),
+    );
+    rt.set_srgb_blend(false);
+    let mut compositor = HostCompositor::new(&rt.state.frames);
+    SYNTHETIC_DEVICE_LOSS.with(|pending| pending.set(true));
+    offscreen_frame(
+        (&device, &queue),
+        &mut ui,
+        &mut rt,
+        (size, &target),
+        (0.0, false),
+        |frame| compositor.render(frame),
+    );
+    let failed = {
+        let host = &rt.state;
+        assert!(host.failed);
+        assert!(
+            host.failure
+                .get()
+                .is_some_and(|message| message.contains("GPU device was lost")),
+            "{:?}",
+            host.failure.get()
+        );
+        assert!(host.fonts.is_none() && host.app.window.is_none());
+        assert!(
+            host.app.dialog.is_none()
+                && host.app.next_dialog_age.is_none()
+                && host.app.close_prompt.is_none(),
+            "a failed setup clears pending dialog state"
+        );
+        host.failure.get()
+    };
+    offscreen_frame(
+        (&device, &queue),
+        &mut ui,
+        &mut rt,
+        (size, &target),
+        (0.0, false),
+        |frame| compositor.render(frame),
+    );
+    let host = &rt.state;
+    assert!(host.failed && host.fonts.is_none() && host.app.window.is_none());
+    assert_eq!(host.failure.get(), failed);
+}
+
+#[test]
+fn device_loss_during_replacement_setup_fails_without_panicking() {
+    let mut host =
+        super::tests::host_before_window(&["unused-orbit.sock"], "stdin-focus-v2", || {});
+    let fonts = FontSetup::with_directories(&host.app.fonts, None).unwrap();
+    let metrics = fonts.metrics(1.0);
+    host.fonts = Some(fonts);
+    let mut rt = rune::Runtime::new(host, view, (320.0, 240.0), rune::Env::new(true, 1.0));
+    rt.set_srgb_blend(false);
+    install(&mut rt, rune::render::OFFSCREEN_FORMAT_LINEAR);
+    assert!(rt.state.fonts.is_none() && rt.state.app.window.is_some());
+    rt.state.app.dialog = Some(Rc::new(DialogScene::new(
+        DialogKind::Shortcuts { locked: false },
+        Vec::new(),
+        PhysicalSize::new(320, 240),
+        metrics,
+        0.0,
+        &CellText(metrics),
+    )));
+    rt.state.app.next_dialog_age = Some(Instant::now());
+    rt.state.app.close_prompt = Some(ClosePrompt::new(PromptTarget::QuitWindow));
+    let format = rune::render::OFFSCREEN_FORMAT_LINEAR;
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let mut ui = rune::render::Renderer::new(&device, format);
+    ui.set_srgb_blend(false);
+    let size = (320, 240);
+    let target = rune::render::Offscreen::with_format(&device, size.0, size.1, format);
+    let mut compositor = HostCompositor::new(&rt.state.frames);
+    SYNTHETIC_DEVICE_LOSS.with(|pending| pending.set(true));
+    offscreen_frame(
+        (&device, &queue),
+        &mut ui,
+        &mut rt,
+        (size, &target),
+        (0.0, false),
+        |frame| compositor.render(frame),
+    );
+    let failed = {
+        let host = &rt.state;
+        assert!(host.failed);
+        assert!(
+            host.failure
+                .get()
+                .is_some_and(|message| message.contains("GPU device was lost")),
+            "{:?}",
+            host.failure.get()
+        );
+        assert!(host.fonts.is_none() && host.app.window.is_none());
+        assert!(
+            host.app.dialog.is_none()
+                && host.app.next_dialog_age.is_none()
+                && host.app.close_prompt.is_none(),
+            "a failed replacement setup clears pending dialog state"
+        );
+        host.failure.get()
+    };
+    offscreen_frame(
+        (&device, &queue),
+        &mut ui,
+        &mut rt,
+        (size, &target),
+        (0.0, false),
+        |frame| compositor.render(frame),
+    );
+    let host = &rt.state;
+    assert!(host.failed && host.fonts.is_none() && host.app.window.is_none());
+    assert_eq!(host.failure.get(), failed);
 }
 
 /// A window whose first renderer, on a `software` adapter or not, was rebuilt on a software one
