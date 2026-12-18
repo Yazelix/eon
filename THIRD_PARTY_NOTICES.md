@@ -338,6 +338,61 @@ with the art unaltered and no implied endorsement or affiliation:
 > "this is nothing for us to worry about, in practice, they add this to protect
 > from people trying to use the logo for bad practices"
 
+## Google Gemini symbol
+
+`venus/assets/gemini-symbol.png` is Google's official unaltered 512×512
+four-colour transparent sRGBA PNG served on [`https://gemini.google.com/`](https://gemini.google.com/)
+as `<link rel="icon" sizes="512x512">` from
+`https://www.gstatic.com/lamda/images/gemini_sparkle_4g_512_lt_f94943af3be039176192d.png`
+(`Last-Modified: Fri, 13 Jun 2025 21:38:00 GMT`, retrieved 2026-12-18). That
+page serves only this `_lt_` PNG with no `_dk_` variant, while its sibling
+`og:logo` SVG wraps a lossy JPEG in a clip path. The full 512×512 canvas is
+downscaled without cropping, recolouring, or edits to 16, 20, 24, and 32px
+chip sizes (1x, 1.25x, 1.5x, 2x) plus a 104px premultiplied RGBA fallback, and
+Venus renders it untinted in its supplied colours and transparency.
+
+Prepared with ImageMagick 7.1.2-23 Q16-HDRI for SIDE 16, 20, 24, 32, and 104
+(the 104px intermediate PNG is not shipped):
+
+```sh
+magick gemini-symbol.png -filter Lanczos -resize "${SIDE}x${SIDE}!" -strip -define png:exclude-chunk=date,time "gemini-symbol-${SIDE}.png"
+magick "gemini-symbol-${SIDE}.png" -channel RGB -fx 'u*u.a' +channel -depth 8 "rgba:gemini-symbol-${SIDE}.rgba"
+```
+
+SHA-256 values (paths relative to `venus/assets/`):
+
+| File | SHA-256 |
+| --- | --- |
+| `gemini-symbol.png` | `5e7cfecaa53f4f65a313fe89b0f389548126544a78fad8489510c70ae641a4a1` |
+| `gemini-symbol-16.png` | `557fcda53d0f0636bf9dd9b8f8a1bd725ce5e9571e07ba1ac03149f872782d44` |
+| `gemini-symbol-16.rgba` | `28a7eda12354aecb603b6c6d039d4f0e5c328c43ba9229946e345b7ed9f60991` |
+| `gemini-symbol-20.png` | `7595dca7f25d9566b25c6b0d59ec31e687fa0a8838fffb1b7d4a68cbd7d6ae9b` |
+| `gemini-symbol-20.rgba` | `f84bd2bbe54ef03251b7496347757c8eb7523f88ce71d54087d59c851850b632` |
+| `gemini-symbol-24.png` | `396dda0f1a8ddc77d1088c7b08268a9442cd41e978140a0f5f65af5a68c82350` |
+| `gemini-symbol-24.rgba` | `f76596d7707d58f4df78afa7ba1cac6fa987c3c0ef146c6947797bed0d24f33f` |
+| `gemini-symbol-32.png` | `69dc6037637031c5300a4a06790b0ff3b11b5c3443306cd49a890c5a36448b07` |
+| `gemini-symbol-32.rgba` | `80ecb9c4832f35e17743d0388d644a02f0d61e3c986d0d9811176bee072db4cb` |
+| `gemini-symbol-104.rgba` | `f44fcf05a5af1a59c52fb7ba3fc68e2a964e8d919efddb7fd5d2310f8833c525` |
+
+Google LLC retains its Gemini name and marks, and Eon's Apache-2.0 licence
+grants no rights to Google's artwork or trademarks. Checked 2026-12-18:
+[Google Brand Resource Center Guidance](https://about.google/brand-resource-center/guidance/),
+[Product icons](https://about.google/brand-resource-center/brand-elements/#product-icons),
+and [Trademark rules](https://about.google/brand-resource-center/rules/) offer
+public downloads only for the Google logo and Google G, directing product-icon
+downloads and approval requests to the gated Partner Marketing Hub, and publish
+no public clear-space or minimum-size rule for product icons. Because no public
+Gemini download is offered there, Eon uses the unaltered official PNG from
+`https://gemini.google.com/`. In Eon, the symbol appears on Eon Bar Google
+quota chips beside the quota reading, with hover and accessibility text naming
+Google and the model group, and never on agent sidebar or inbox rows.
+
+By Lucca's decision of 2026-11-13, Eon uses this mark for identification only,
+with the art unaltered and no implied endorsement or affiliation:
+
+> "this is nothing for us to worry about, in practice, they add this to protect
+> from people trying to use the logo for bad practices"
+
 ## Lucide bot glyph
 
 `venus/assets/generic-agent-104.alpha` is a 104×104 8-bit alpha mask of

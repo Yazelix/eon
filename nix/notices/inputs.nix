@@ -133,6 +133,7 @@ let
     "codex-app-icon"
     "opencode-mark"
     "antigravity-mark"
+    "google-gemini-symbol"
     "lucide-bot"
   ];
   sourceBuildSupport = lib.fileset.toSource {
@@ -685,6 +686,55 @@ import ./default.nix {
         {
           file = ../../venus/assets/antigravity-icon-full-color-256.rgba;
           hash = "d44c265dd84abc5a2929301fa734268250bc0ed62a2b6c8a7f652a5a9caac824";
+        }
+      ];
+    }
+    {
+      id = "google-gemini-symbol";
+      version = "2026-12-18";
+      source = "https://www.gstatic.com/lamda/images/gemini_sparkle_4g_512_lt_f94943af3be039176192d.png (from https://gemini.google.com/), retrieved 2026-12-18";
+      licenses = [ "LicenseRef-Google-Brand-Terms" ];
+      notice_files = [ "${../../venus/THIRD_PARTY_NOTICES.md}" ];
+      notice_hashes = noticeHashes [
+        {
+          file = ../../venus/assets/gemini-symbol.png;
+          hash = "5e7cfecaa53f4f65a313fe89b0f389548126544a78fad8489510c70ae641a4a1";
+        }
+        {
+          file = ../../venus/assets/gemini-symbol-16.png;
+          hash = "557fcda53d0f0636bf9dd9b8f8a1bd725ce5e9571e07ba1ac03149f872782d44";
+        }
+        {
+          file = ../../venus/assets/gemini-symbol-16.rgba;
+          hash = "28a7eda12354aecb603b6c6d039d4f0e5c328c43ba9229946e345b7ed9f60991";
+        }
+        {
+          file = ../../venus/assets/gemini-symbol-20.png;
+          hash = "7595dca7f25d9566b25c6b0d59ec31e687fa0a8838fffb1b7d4a68cbd7d6ae9b";
+        }
+        {
+          file = ../../venus/assets/gemini-symbol-20.rgba;
+          hash = "f84bd2bbe54ef03251b7496347757c8eb7523f88ce71d54087d59c851850b632";
+        }
+        {
+          file = ../../venus/assets/gemini-symbol-24.png;
+          hash = "396dda0f1a8ddc77d1088c7b08268a9442cd41e978140a0f5f65af5a68c82350";
+        }
+        {
+          file = ../../venus/assets/gemini-symbol-24.rgba;
+          hash = "f76596d7707d58f4df78afa7ba1cac6fa987c3c0ef146c6947797bed0d24f33f";
+        }
+        {
+          file = ../../venus/assets/gemini-symbol-32.png;
+          hash = "69dc6037637031c5300a4a06790b0ff3b11b5c3443306cd49a890c5a36448b07";
+        }
+        {
+          file = ../../venus/assets/gemini-symbol-32.rgba;
+          hash = "80ecb9c4832f35e17743d0388d644a02f0d61e3c986d0d9811176bee072db4cb";
+        }
+        {
+          file = ../../venus/assets/gemini-symbol-104.rgba;
+          hash = "f44fcf05a5af1a59c52fb7ba3fc68e2a964e8d919efddb7fd5d2310f8833c525";
         }
       ];
     }

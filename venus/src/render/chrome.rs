@@ -37,6 +37,7 @@ const CLAUDE_SPLAT_ID: u16 = 2;
 const EON_ICON_ID: u16 = 3;
 const CLAUDE_CODE_ID: u16 = 4;
 const CODEX_SYMBOL_ID: u16 = 5;
+const GEMINI_MARK_ID: u16 = 6;
 const OPENCODE_DARK_ID: u16 = 7;
 const OPENCODE_LIGHT_ID: u16 = 8;
 const ANTIGRAVITY_MARK_ID: u16 = 9;
@@ -390,6 +391,16 @@ const CODEX_SYMBOL_RGBA_44: &[u8; 44 * 44 * 4] =
     include_bytes!("../../assets/codex-app-icon-44.rgba");
 const CODEX_SYMBOL_RGBA_104: &[u8; 104 * 104 * 4] =
     include_bytes!("../../assets/codex-app-icon-104.rgba");
+const GEMINI_SYMBOL_RGBA_16: &[u8; 16 * 16 * 4] =
+    include_bytes!("../../assets/gemini-symbol-16.rgba");
+const GEMINI_SYMBOL_RGBA_20: &[u8; 20 * 20 * 4] =
+    include_bytes!("../../assets/gemini-symbol-20.rgba");
+const GEMINI_SYMBOL_RGBA_24: &[u8; 24 * 24 * 4] =
+    include_bytes!("../../assets/gemini-symbol-24.rgba");
+const GEMINI_SYMBOL_RGBA_32: &[u8; 32 * 32 * 4] =
+    include_bytes!("../../assets/gemini-symbol-32.rgba");
+const GEMINI_SYMBOL_RGBA_104: &[u8; 104 * 104 * 4] =
+    include_bytes!("../../assets/gemini-symbol-104.rgba");
 
 const OPENCODE_DARK_RGBA_22: &[u8; 22 * 22 * 4] =
     include_bytes!("../../assets/opencode-mark-dark-22.rgba");
@@ -757,8 +768,17 @@ fn chip_label_top(
     top + (centred.min(rows.bottom - ink_bottom) as f32 - baseline)
 }
 
-/// Direct row-size rasters preserve artwork edges, and other sizes use the mark's full fallback source.
+/// Direct row- and chip-size rasters preserve artwork edges, and other sizes use each mark's fallback source.
 fn product_mark_raster(id: u16, width: u16, height: u16) -> Option<&'static [u8]> {
+    if id == GEMINI_MARK_ID {
+        return Some(match (width, height) {
+            (16, 16) => GEMINI_SYMBOL_RGBA_16,
+            (20, 20) => GEMINI_SYMBOL_RGBA_20,
+            (24, 24) => GEMINI_SYMBOL_RGBA_24,
+            (32, 32) => GEMINI_SYMBOL_RGBA_32,
+            _ => GEMINI_SYMBOL_RGBA_104,
+        });
+    }
     let sources: [&[u8]; 4] = match id {
         CLAUDE_CODE_ID => [
             CLAUDE_CODE_RGBA_22,
@@ -2862,7 +2882,7 @@ impl Renderer {
                 ),
                 self.metrics,
             );
-            self.push_quota_icon(quota.provider, quota.logo, rectangles);
+            self.push_quota_icon(quota.provider, quota.logo);
             let label_left = quota.logo.right() + tokens::icon_gap(self.metrics);
             let label_width = (quota.rect.right()
                 - self.metrics.padding
@@ -3853,21 +3873,12 @@ impl Renderer {
         title.border_gap(row, self.metrics)
     }
 
-    /// Draws a provider icon in `rect`. Google quota covers the whole Google account, not one
-    /// app, so its chip shows the neutral `G` monogram tile and no brand mark.
-    fn push_quota_icon(
-        &mut self,
-        provider: QuotaProvider,
-        rect: SceneRect,
-        rects: &mut RectangleBatch,
-    ) {
+    /// Draws a provider icon in `rect`, keeping Google's official Gemini symbol untinted.
+    fn push_quota_icon(&mut self, provider: QuotaProvider, rect: SceneRect) {
         let (id, color) = match provider {
             QuotaProvider::Codex => (OPENAI_BLOSSOM_ID, palette::DARK.quota_icon_codex),
             QuotaProvider::Claude => (CLAUDE_SPLAT_ID, palette::DARK.quota_icon_claude),
-            QuotaProvider::Google => {
-                let colors = monogram_colors(Backing::BarPill(palette::DARK.tab_idle), true, false);
-                return self.push_monogram('G', rect, rect, colors, rects);
-            }
+            QuotaProvider::Google => (GEMINI_MARK_ID, grey(255)),
         };
         self.text.extend(bar_icon(id, color, rect, None));
     }
@@ -4245,7 +4256,6 @@ mod tests {
     fn chip_surface_matches(
         rectangles: &RectangleBatch,
         visual: SceneRect,
-        tile: Option<SceneRect>,
         dot: Option<(SceneRect, SceneColor)>,
         critical: bool,
         metrics: CellMetrics,
@@ -4278,11 +4288,6 @@ mod tests {
             },
             metrics,
         );
-        // A Google chip's `G` monogram tile sits between the outline and the dot.
-        if let Some(tile) = tile {
-            let (fill, _) = monogram_colors(Backing::BarPill(palette::DARK.tab_idle), true, false);
-            expected.push_rounded(tile, tokens::rounded_square_radius(tile.width), fill);
-        }
         if let Some((dot, color)) = dot {
             expected.push_rounded(dot, tokens::capsule_radius(dot.height), color);
         }
@@ -5183,7 +5188,6 @@ mod tests {
                     assert!(chip_surface_matches(
                         &rectangles,
                         visual,
-                        None,
                         dot,
                         critical,
                         metrics
@@ -5208,14 +5212,7 @@ mod tests {
                             _ => push_bar_widget(&mut rectangles, visual),
                         }
                         assert!(
-                            !chip_surface_matches(
-                                &rectangles,
-                                visual,
-                                None,
-                                dot,
-                                critical,
-                                metrics
-                            ),
+                            !chip_surface_matches(&rectangles, visual, dot, critical, metrics),
                             "extra chip paint {corruption} must fail the exact surface check"
                         );
                         rectangles.bytes.truncate(original_length);
@@ -7914,11 +7911,17 @@ mod tests {
         for id in [
             CLAUDE_CODE_ID,
             CODEX_SYMBOL_ID,
+            GEMINI_MARK_ID,
             OPENCODE_DARK_ID,
             OPENCODE_LIGHT_ID,
             ANTIGRAVITY_MARK_ID,
         ] {
-            for side in [22, 33, 44, if id == CODEX_SYMBOL_ID { 104 } else { 256 }] {
+            let sides: &[u16] = match id {
+                GEMINI_MARK_ID => &[16, 20, 24, 32, 104],
+                CODEX_SYMBOL_ID => &[22, 33, 44, 104],
+                _ => &[22, 33, 44, 256],
+            };
+            for &side in sides {
                 let source = product_mark_raster(id, side, side).unwrap();
                 assert_eq!(source.len(), usize::from(side).pow(2) * 4);
                 for (index, pixel) in source.as_chunks::<4>().0.iter().enumerate() {
@@ -7936,12 +7939,13 @@ mod tests {
         for (id, size) in [
             CLAUDE_CODE_ID,
             CODEX_SYMBOL_ID,
+            GEMINI_MARK_ID,
             OPENCODE_DARK_ID,
             OPENCODE_LIGHT_ID,
             ANTIGRAVITY_MARK_ID,
         ]
         .into_iter()
-        .flat_map(|id| [11, 22, 33, 44, 104, 253, 256].map(|size| (id, size)))
+        .flat_map(|id| [11, 16, 20, 22, 24, 32, 33, 44, 104, 253, 256].map(|size| (id, size)))
         {
             let image = rasterize_bar_icon(
                 RasterizeCustomGlyphRequest {
@@ -7999,6 +8003,26 @@ mod tests {
                         }),
                         "Antigravity keeps its cool blue base colours at {size}px"
                     );
+                } else if id == GEMINI_MARK_ID {
+                    let side = usize::from(size);
+                    let px = image.data.as_chunks::<4>().0;
+                    for corner in [0, side - 1, (side - 1) * side, side * side - 1] {
+                        assert_eq!(px[corner][3], 0, "Gemini corner {corner} clear at {size}px");
+                    }
+                    let has = |f: fn(&[u8; 4]) -> bool| px.iter().any(|p| p[3] > 180 && f(p));
+                    assert!(
+                        has(|p| p[0] > 180 && p[1] < 120 && p[2] < 120),
+                        "Gemini red at {size}px"
+                    );
+                    assert!(
+                        has(|p| p[0] > 180 && p[1] > 140 && p[2] < 90),
+                        "Gemini yellow at {size}px"
+                    );
+                    assert!(
+                        has(|p| p[1] > 130 && p[0] < 100 && p[2] < 140),
+                        "Gemini green at {size}px"
+                    );
+                    assert!(has(|p| p[2] > 180 && p[0] < 110), "Gemini blue at {size}px");
                 }
             }
             let source = match (id, size) {
@@ -8009,6 +8033,11 @@ mod tests {
                 (CODEX_SYMBOL_ID, 33) => Some(CODEX_SYMBOL_RGBA_33.as_slice()),
                 (CODEX_SYMBOL_ID, 44) => Some(CODEX_SYMBOL_RGBA_44.as_slice()),
                 (CODEX_SYMBOL_ID, 104) => Some(CODEX_SYMBOL_RGBA_104.as_slice()),
+                (GEMINI_MARK_ID, 16) => Some(GEMINI_SYMBOL_RGBA_16.as_slice()),
+                (GEMINI_MARK_ID, 20) => Some(GEMINI_SYMBOL_RGBA_20.as_slice()),
+                (GEMINI_MARK_ID, 24) => Some(GEMINI_SYMBOL_RGBA_24.as_slice()),
+                (GEMINI_MARK_ID, 32) => Some(GEMINI_SYMBOL_RGBA_32.as_slice()),
+                (GEMINI_MARK_ID, 104) => Some(GEMINI_SYMBOL_RGBA_104.as_slice()),
                 (OPENCODE_DARK_ID, 22) => Some(OPENCODE_DARK_RGBA_22.as_slice()),
                 (OPENCODE_DARK_ID, 33) => Some(OPENCODE_DARK_RGBA_33.as_slice()),
                 (OPENCODE_DARK_ID, 44) => Some(OPENCODE_DARK_RGBA_44.as_slice()),
@@ -8030,7 +8059,15 @@ mod tests {
                         .0
                         .iter()
                         .zip(source.as_chunks::<4>().0)
-                        .all(|(drawn, original)| drawn[3] == original[3])
+                        .all(|(drawn, original)| {
+                            drawn[3] == original[3]
+                                && (0..3).all(|c| {
+                                    let premul = ((u16::from(drawn[c]) * u16::from(drawn[3]) + 127)
+                                        / 255)
+                                        as u8;
+                                    premul.abs_diff(original[c]) <= 1
+                                })
+                        })
                 );
                 if id == CODEX_SYMBOL_ID {
                     let has_bright =
@@ -8665,20 +8702,28 @@ mod tests {
             width: 16.0,
             height: 16.0,
         };
-        for (provider, id, color) in [
+        for (provider, id, color, content_type) in [
             (
                 QuotaProvider::Claude,
                 CLAUDE_SPLAT_ID,
                 palette::DARK.quota_icon_claude,
+                ContentType::Mask,
             ),
             (
                 QuotaProvider::Codex,
                 OPENAI_BLOSSOM_ID,
                 palette::DARK.quota_icon_codex,
+                ContentType::Mask,
+            ),
+            (
+                QuotaProvider::Google,
+                GEMINI_MARK_ID,
+                grey(255),
+                ContentType::Color,
             ),
         ] {
             renderer.text.clear();
-            renderer.push_quota_icon(provider, rect, &mut RectangleBatch::new(320, 180));
+            renderer.push_quota_icon(provider, rect);
             let [icon] = renderer.text.as_slice() else {
                 panic!("one quota mark expected")
             };
@@ -8686,32 +8731,12 @@ mod tests {
             assert_eq!(glyph.id, id, "{provider:?} quota keeps its provider mark");
             assert_eq!(icon.color, Color::rgb(color.r, color.g, color.b));
             let pixels = rasterize_bar_icon(icon_req(glyph.id, 16), None).unwrap();
-            assert_eq!(pixels.content_type, ContentType::Mask);
+            assert_eq!(pixels.content_type, content_type);
         }
-        // Google quota covers the whole account, so its chip draws the rows' neutral monogram
-        // tile with a centred `G`, and no brand mark.
-        let mut rects = RectangleBatch::new(320, 180);
-        renderer.text.clear();
-        renderer.push_quota_icon(QuotaProvider::Google, rect, &mut rects);
-        let [letter] = renderer.text.as_slice() else {
-            panic!("one monogram letter expected")
-        };
-        assert!(letter.custom_glyph.is_none());
-        assert_eq!(letter.buffer.lines[0].text(), "G");
-        let colors = monogram_colors(Backing::BarPill(palette::DARK.tab_idle), true, false);
-        assert_eq!(rgb(letter.color), colors.1);
-        assert_eq!(vertex_color(&rects.bytes[..24]), colors.0);
-        let (l, t, r, b) = buffer_ink(
-            &mut renderer.fonts.font_system,
-            &mut renderer.swash_cache,
-            &letter.buffer,
-        )
-        .unwrap();
-        let dx = letter.left + (l + r) as f32 / 2.0 - (rect.left + rect.width / 2.0);
-        let dy = letter.top + (t + b) as f32 / 2.0 - (rect.top + rect.height / 2.0);
-        assert!(
-            dx.abs() <= 0.5 && dy.abs() <= 0.5,
-            "G sits centred on its tile"
+        assert_eq!(
+            mark_halo_color(GEMINI_MARK_ID, Backing::BarPill(palette::DARK.tab_idle)),
+            None,
+            "Gemini symbol clears 3:1 contrast on dark bar pills without a halo"
         );
     }
 
@@ -9263,11 +9288,16 @@ mod tests {
             let icon_ink = if let Some(glyph) = &icon.custom_glyph {
                 let width = glyph.width.round() as u16;
                 let pixels = rasterize_bar_icon(icon_req(glyph.id, width), None).unwrap();
+                let stride = if pixels.content_type == ContentType::Color {
+                    4
+                } else {
+                    1
+                };
                 let (l, t, r, b) = pixels
                     .data
-                    .iter()
+                    .chunks(stride)
                     .enumerate()
-                    .filter(|(_, a)| **a > 0)
+                    .filter(|(_, p)| p[stride - 1] > 0)
                     .fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |box_, (i, _)| {
                         let (x, y) = (
                             (i % usize::from(width)) as i32,
@@ -9282,9 +9312,6 @@ mod tests {
                     });
                 let (x0, y0) = (icon.left.round() as i32, icon.top.round() as i32);
                 (x0 + l, y0 + t, x0 + r, y0 + b)
-            } else if icon.buffer.lines[0].text() == "G" {
-                // Google's monogram tile fills the icon box, and its letter is clipped to it.
-                (icon.bound_left, icon.bound_top, icon.right, icon.bottom)
             } else {
                 assert_eq!(
                     icon.buffer.lines[0].attrs_list().get_span(0).family,
@@ -9491,7 +9518,6 @@ mod tests {
                 rectangles: &RectangleBatch,
                 slot: SceneRect,
                 visual: SceneRect,
-                tile: Option<SceneRect>,
                 color: Option<SceneColor>,
             ) {
                 let metrics = renderer.metrics();
@@ -9527,7 +9553,6 @@ mod tests {
                 assert!(chip_surface_matches(
                     rectangles,
                     visual,
-                    tile,
                     dot,
                     color == Some(palette::DARK.load_critical),
                     metrics
@@ -9638,7 +9663,6 @@ mod tests {
                         &rectangles,
                         quota.rect,
                         visual,
-                        None,
                         Some(palette::DARK.secondary_text),
                     );
                     assert_neutral(
@@ -9666,7 +9690,6 @@ mod tests {
                             &rectangles,
                             chip.rect,
                             visual,
-                            None,
                             Some(load_color(chip.load)),
                         );
                         let icon = chip.label.chars().next().unwrap().to_string();
@@ -9768,21 +9791,18 @@ mod tests {
                     .expect("painted Google label");
                 assert_eq!(text.left, quota.logo.right() + tokens::icon_gap(metrics));
                 assert_neutral(text);
-                // The Google chip leads with the neutral `G` monogram letter, not a brand mark.
+                // The Google chip leads with Google's untinted Gemini symbol custom glyph.
                 assert!(renderer.text.iter().any(|text| {
-                    text.custom_glyph.is_none()
-                        && text
-                            .buffer
-                            .lines
-                            .first()
-                            .is_some_and(|line| line.text() == "G")
+                    text.custom_glyph
+                        .as_ref()
+                        .is_some_and(|glyph| glyph.id == GEMINI_MARK_ID)
+                        && text.color == Color::rgb(255, 255, 255)
                 }));
                 assert_outline(
                     renderer,
                     &rectangles,
                     quota.rect,
                     workspace.bar_pill_rect(header_item_visual(quota.rect, metrics), metrics),
-                    Some(quota.logo),
                     quota_dot_color(quota.remaining_percent, quota.pace),
                 );
             }
@@ -9910,7 +9930,6 @@ mod tests {
                             quota.rect,
                             workspace
                                 .bar_pill_rect(header_item_visual(quota.rect, metrics), metrics),
-                            (quota.provider == QuotaProvider::Google).then_some(quota.logo),
                             color,
                         );
                     }
@@ -9954,7 +9973,6 @@ mod tests {
                         &rectangles,
                         quota.rect,
                         workspace.bar_pill_rect(header_item_visual(quota.rect, metrics), metrics),
-                        None,
                         None,
                     );
                 }
@@ -11306,7 +11324,7 @@ mod tests {
                 height: 6.0,
             };
             let dot = col.map(|c| (dot_r, c));
-            assert!(chip_surface_matches(&rects, vis, None, dot, crit, m));
+            assert!(chip_surface_matches(&rects, vis, dot, crit, m));
             r.set_quota_hovered(Some(0));
             r.build_header_tooltip(&ws, &mut rects);
             let lines = &r.text[r.text_overlay.as_ref().unwrap().0].buffer.lines;

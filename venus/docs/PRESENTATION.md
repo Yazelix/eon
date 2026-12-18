@@ -141,9 +141,9 @@ those integrations.
   disappears rather than drop `old`. Hover and accessibility never show raw
   epoch timestamps.
 - Google quota uses one read-only chip for each selected active model-group
-  window, shaped like the Claude and Codex chips: the neutral `G` monogram tile,
-  then `<position>/<duration> <remaining>%`; without a reset it omits the position
-  and slash. The `Gemini Models` group's chips carry the bare tile. Every other
+  window, shaped like the Claude and Codex chips: Google's unaltered Gemini
+  symbol, then `<position>/<duration> <remaining>%`, omitting the position and
+  slash without a reset. The `Gemini Models` group's chips carry the bare symbol. Every other
   selected group's chips lead with the group's initial; when selected groups
   share an initial, each gets that initial numbered by its order among them in
   the configured widgets (`G1`, `G2`), so every selected group stays distinct. A stale chip retains `old`.
@@ -154,9 +154,9 @@ those integrations.
   windows have no chip. Chips follow the configured order and existing whole-chip
   hiding, window-menu room and tab/control priority. Google-only updates preserve
   navigation and coherent workspace notices. Workspace transport loss clears
-  Google presentation with the other quota facts. The `G` tile takes the same
-  icon slot, padding and shared chip styling as the other provider marks, in
-  the bar pill's neutral monogram tones and with no brand mark.
+  Google presentation with the other quota facts. The Gemini symbol keeps its
+  supplied colours and transparency untinted in the same icon slot, padding and
+  shared chip styling as the other provider marks.
 - Quota, CPU, RAM, disk and GPU chip text stays neutral, at least 4.5:1 on the
   chip fill. System icons are neutral; provider marks keep their brand colours.
   A filled level dot sits at the right, centred on the shaped text ink. Its
@@ -637,10 +637,10 @@ never tinted. OpenCode alone selects the vendor's light or dark variant whose
 outer stroke contrasts best with the row background, including its hover or
 keyboard-focus fill. App marks are not dimmed when the record is stale.
 The state glyph carries stale dimming.
-Eon Bar quota chips retain their provider marks: the Claude Spark and OpenAI
-Blossom (`EON-D3`). Google quota chips show the neutral `G` monogram tile, and
-the untinted Antigravity icon stays on Antigravity rows only. Eon draws no
-Gemini mark. Other app identifiers retain their existing label behavior.
+Eon Bar quota chips retain their provider marks: the Claude Spark, OpenAI
+Blossom (`EON-D3`), and Google's official unaltered Gemini symbol on Google
+chips. Antigravity rows keep the untinted Antigravity icon, and no agent row
+shows the Gemini symbol. Other app identifiers retain their existing label behavior.
 
 Wheel and touchpad movement over the card scroll overflowing rows, using the
 attention inbox's three cell heights per wheel step and direct pixel movement.

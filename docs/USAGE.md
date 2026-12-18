@@ -787,12 +787,12 @@ label, and the label hides before the tabs would lose their room.
 Pinned CodexBar CLI supplies read-only Codex and Claude quota from their local
 authentication. Codex also needs a compatible `codex` executable on `PATH`.
 Codex chips show its white mark, Claude chips its orange splat and Google
-chips a neutral `G` monogram tile. Antigravity rows in the sidebar show the
-untinted Antigravity icon.
+chips Google's official unaltered Gemini symbol. Antigravity rows in the
+sidebar show the untinted Antigravity icon.
 Both providers show one chip per available window, five-hour then seven-day,
 then one Claude chip for each model-scoped weekly window, such as `Fable`.
 Opt-in Google chips use your already signed-in agy and show one selected
-active model-group window each, as the `G` tile and
+active model-group window each, as the Gemini symbol and
 `<position>/<duration> <remaining>%`. A group other than `Gemini Models` leads
 with its initial, numbered when selected groups share one (`G1`, `G2`).
 Without a reset they omit the elapsed position and slash. Hover and

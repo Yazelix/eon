@@ -12,11 +12,10 @@ names the old key and its replacement.
 
 - IME commits reach the terminal as completed text even while Alt or other
   modifiers are held (`eon-0gw3n`).
-- Google quota chips in the Eon Bar show a neutral `G` monogram tile in place
-  of a recoloured third-party Gemini spark, since Google quota covers the whole
-  account and not one app. Eon no longer ships or draws a Gemini mark.
-  Antigravity rows keep the untinted Antigravity icon, and Gemini CLI rows keep
-  their neutral monogram tile and plain text label (`eon-tcl3r`).
+- Google quota chips in the Eon Bar show Google's official unaltered Gemini
+  symbol in place of a recoloured third-party Gemini spark (`eon-tcl3r`,
+  `eon-u3cks`). Antigravity rows keep the untinted Antigravity icon, and Gemini
+  CLI rows keep their neutral `G` monogram tile and plain text label.
 - The macOS `Eon.app` bundle packages `Eon.icns` from `assets/eon-macos.png`,
   using a rounded squircle tile on the macOS icon grid while keeping
   `assets/eon.png` for Linux desktop icons and the Eon Bar icon (`eon-gtz9b`).
