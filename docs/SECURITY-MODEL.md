@@ -238,18 +238,25 @@ passes its default argv without approval-bypass flags. Codex runs with
 source routes `auto` through managed launch
 (`eon/crates/eon/src/product.rs:229`,
 `eon/crates/eon/src/product.rs:259`,
-`runtime/crates/eon-runtime/src/managed_environment.rs:2184`). The example
-agent configuration contains agy permission-bypass and Codex
-approval-and-sandbox-bypass flags.
-These are example configuration choices, not flags imposed on every launch
-(`eon/crates/eon-agent/config.example.toml:44`,
-`eon/crates/eon-agent/config.example.toml:106`). The example Codex commands also
-omit `--no-daemon`. Eon's usage guide records that a shared daemon can retain
-another terminal's routing environment, including the authority to quit that
-window without asking (`docs/USAGE.md:1518`,
-`runtime/crates/eon-runtime/src/windows.rs:650`). Backend daemon behavior
-requires version-specific validation; the example/default mismatch exists in
-this revision.
+`runtime/crates/eon-runtime/src/managed_environment.rs:2187`). The example
+agent configuration requests no approval or sandbox bypass: its agy commands
+pass `--sandbox`, its Codex TUI commands pass `--no-daemon`, `-s
+workspace-write` or `-s read-only` and `-a on-request`, and its headless
+`codex exec` commands pass `-s workspace-write` or `-s read-only` and omit
+`--no-daemon` (`eon/crates/eon-agent/config.example.toml:65`,
+`eon/crates/eon-agent/config.example.toml:66`,
+`eon/crates/eon-agent/config.example.toml:132`,
+`eon/crates/eon-agent/config.example.toml:133`,
+`eon/crates/eon-agent/config.example.toml:154`,
+`eon/crates/eon-agent/config.example.toml:155`,
+`eon/crates/eon-agent/config.example.toml:194`,
+`eon/crates/eon-agent/config.example.toml:195`). These are example
+configuration choices, not flags imposed on every launch. Eon's usage guide
+records Codex's per-terminal TUI mode and that a shared daemon can
+retain another terminal's routing environment, including the authority to
+quit that window without asking (`docs/USAGE.md:1887`,
+`runtime/crates/eon-runtime/src/windows.rs:708`). Backend daemon behavior
+requires version-specific validation.
 
 Interactive launch inherits its process environment, applies backend
 `unset_env` removals and then backend overrides. Headless `run` clears its
@@ -475,7 +482,7 @@ finding across follow-up work; the referenced sections above supply evidence.
 | ID | Severity / status | Finding and conditions | Recommended direction |
 | ---: | --- | --- | --- |
 | 1 | High, conditional | Read/send enables agent injection, direct shell commands, prompt activation and input to existing SSH shells; target state controls the outcome. | Define authorized sender/recipient relationships or user approval; expose provenance and bound/audit sends. |
-| 2 | High, configuration-dependent | Example backend commands disable approvals or sandboxing when copied. | Ship sandboxed examples and require explicit opt-in for bypass configurations. |
+| 2 | Resolved | Example backend commands request no approval or sandbox bypass. | Keep sandboxed examples and require explicit opt-in for bypass configurations. |
 | 3 | High, conditional | Backend environment inheritance can expose available credentials; home access can bypass environment restrictions. | Limit inherited credentials and pair that policy with filesystem isolation. |
 | 4 | Medium, established design limitation | EONW caller identity supplies routing, with callerless access and no per-agent authentication. | Establish a capability/identity boundary before relying on per-agent policy. |
 | 5 | High, conditional | EONW command creation escapes a caller sandbox into host execution, including under terminal access `none`; a live caller assertion is required. | Define and enforce agent authority for host execution; cover the additional routes in 13 and 18. |
@@ -489,7 +496,7 @@ finding across follow-up work; the referenced sections above supply evidence.
 | 13 | High, conditional | A reachable Neovim Editor RPC socket is an additional host-execution route under `none`, with the authority impact of 5. | Boundary stated and tested (`eon-260mh.2.3`): Editor listeners stay under the runtime root, which a sandbox must deny. |
 | 14 | Low, verified | No terminal reply returns program-chosen control bytes or shell syntax; the OSC 5522 clipboard id echoes only `[A-Za-z0-9-_+.]`, at most 512 bytes, which a modal line editor can read as commands. | Keep title reports off; re-run the terminal-replies check on each libghostty update; eon-z7ghx.4 asks upstream about the id. |
 | 15 | Low, source-supported | Signer-file validation lacks an owner/mode policy. | Define a safe trust-anchor ownership and writability policy. |
-| 16 | Medium, configuration-dependent | Example Codex commands omit the default popup's daemon isolation flag; shared routing can target another window. | Align examples with `--no-daemon` and verify the supported backend version. |
+| 16 | Resolved | Example Codex TUI commands include `--no-daemon`, and headless `codex exec` omits it intentionally. | Verify the supported backend version. |
 | 17 | Medium, source-inferred | Callerless Scrollback `Toggle` bypasses the `none` guard under the eligibility conditions above. | Distinguish native-window authority from unauthenticated EONW requests and cover the bypass. |
 | 18 | Resolved (`eon-260mh.2.4`) | A reachable Quick-search fzf listener accepted shell-execution actions when its API-key check permitted the request; an additional route to 5. | Done: Quick search runs no listener; Runtime leaves it with a non-text key through Orbit's management lease. |
 
@@ -497,8 +504,8 @@ finding across follow-up work; the referenced sections above supply evidence.
 
 Keep worker agents in a sandbox that denies EONW and auxiliary host sockets;
 grant workspace control only where the task requires that authority. Verify
-the backend's actual socket restrictions. Remove bypass flags from copied
-examples and use Codex's per-terminal mode described above. Set terminal
+the backend's actual socket restrictions. Keep the example's sandboxed flags when copying it, add no approval or sandbox
+bypass flags, and use Codex's per-terminal mode described above. Set terminal
 access to `none` when content orchestration is unnecessary. The maintainer
 retained the `window` default for the beta. The post-audit update above
 records finding 17's fix; command creation, reload and helper sockets retain
