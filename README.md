@@ -142,10 +142,12 @@ On macOS, the Nix package also includes `Eon.app`. In Finder, use **Go > Go
 to Folder** and enter `~/.nix-profile/Applications`, then open `Eon.app`.
 Drag the app to the Dock to keep it there. A plain `nix profile` install keeps
 the app in your profile. See [distribution](docs/DISTRIBUTION.md#nix-channel)
-for Home Manager and nix-darwin integration. Opening Eon from Finder or the
-Dock with no terminal, and clicking its Dock icon while it runs, are not yet
-tested. The [macOS proof](docs/DEVELOPMENT.md#macos-proof-harness) describes
-the work that remains.
+for Home Manager and nix-darwin integration. No-terminal LaunchServices launch
+and running-app reopen on an isolated app copy are covered by the hosted macOS
+proof harness, while physical Finder and Dock clicks remain unverified on
+physical hardware. [Status and limits](#status-and-limits) lists what remains
+unverified, and the [macOS proof](docs/DEVELOPMENT.md#macos-proof-harness)
+describes the harness.
 
 | Shortcut | Action |
 |---|---|
@@ -194,7 +196,7 @@ The **Planned** column below records intent only, with no dates or promises.
 | Native x86_64 Linux Wayland workspace (`wgpu` on Vulkan): multiple sessions per window (`Alt+Shift+S`), project tabs, up to four columns per tab, persistent Orbit terminals, `Alt+Shift+D` detach and `eon window attach`. On `edge`, [Venus](venus/README.md) uses Rune as its sole native host. Releases through `v0.1.29` use the earlier direct Winit host ([Architecture](docs/ARCHITECTURE.md#product-boundary)). | **Apple Silicon macOS 14+ preview (Nix-only):** [EON-C7](docs/CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos) records the native receipts and open proof. Known gaps are listed below. | **SSH remote workspaces:** a local Eon window driving terminals, editor and agents on a headless Linux server. First milestone after beta ([Remote access](docs/ARCHITECTURE.md#remote-access)). |
 | Agents sidebar, attention inbox (`Alt+Q`), `Alt+G` attention walk across sessions, background-work tracking and Linux desktop attention notices (`[attention] notify`). | **Nix-free Linux installer and signed archive:** prepared for the planned v0.2.0 beta. Earlier archives were checked on Fedora 44 and Ubuntu 26.04 VMs under Sway. Release-asset qualification is pending ([installer limits](docs/INSTALLER.md#limits-of-the-published-install)). | **0.x upgrade compatibility guarantee ([EON-C37](docs/CONTRACTS.md#eon-c37--upgrades-within-0x)) and in-place updates:** the guarantee starts at the public announcement. Today, existing windows stay on their older build after an update. |
 | Pinned Helix, Yazi, LazyGit, Nushell, Starship, Zoxide and Anima, with per-tab Files, Git, Editor, Agent, Commands and Scrollback popups plus `eon tutor` lessons. | **Managed agent admission (`eon agent`, Linux preview):** Linux-only CLI for admitting interactive and headless agent runs against live quota and project caps ([Agent commands](docs/USAGE.md#agent-commands), [EON-C40](docs/CONTRACTS.md#eon-c40--managed-agent-admission-and-execution)). Preview: commands, flags and `agent.toml` keys may change in any release. | **Worktree tabs ([EON-C42](docs/CONTRACTS.md#eon-c42--worktree-tabs)):** creating, listing and removing Git worktree tabs directly through `eon tab create --worktree` and `eon worktree`. |
-| Eon Bar with Codex and Claude [quota](docs/CONFIGURATION.md#agent-quota) chips (Google opt-in via `agy`), system chips, clock, bottom shortcut hints and `Alt+/` Shortcuts viewer. | **Desk-style agent orchestration workflows (experimental):** multi-agent coordination on top of `eon agent`, slot scheduling and `eon events` for supervising worker fleets from one host. Experimental: workflows and surfaces may change without a deprecation period. CHANGELOG still names each change. | **Full macOS support and notification sounds:** closing Apple Silicon preview gaps (Finder/Dock launch, physical Retina, second display, VoiceOver, macOS notices) and Linux sound playback where compositors mute theme hints. |
+| Eon Bar with Codex and Claude [quota](docs/CONFIGURATION.md#agent-quota) chips (Google opt-in via `agy`), system chips, clock, bottom shortcut hints and `Alt+/` Shortcuts viewer. | **Desk-style agent orchestration workflows (experimental):** multi-agent coordination on top of `eon agent`, slot scheduling and `eon events` for supervising worker fleets from one host. Experimental: workflows and surfaces may change without a deprecation period. CHANGELOG still names each change. | **Full macOS support and notification sounds:** closing Apple Silicon preview gaps (physical Retina, physical Finder and Dock clicks, second display, VoiceOver, macOS notices) and Linux sound playback where compositors mute theme hints. |
 | Scriptable `eon` CLI (`eon session --json`, `eon pane read`/`send`, `eon events`, `eon keys`, `eon update --check`/`--install`, `eon window reload`, `eon import nova`) and embedded `eon --skill`. | **Full desktop re-proof:** installed checks cover headless Sway and a brief COSMIC launch. Full COSMIC proof remains pending. | **Schema-aware config editing ([EON-C44](docs/CONTRACTS.md#eon-c44--configuration-schema-and-named-key-editing)) and verified tutor checks:** named-key editing through Ratconfig and optional verification for `eon tutor`. |
 | Nix installation (`main`, `edge`, and `#no-helix` on `edge` today), plus `eonbase` standalone exact-command terminal (Nix-only). | **Bounded Orca qualification:** native reader observation remains pending ([EON-C8](docs/CONTRACTS.md#eon-c8--durable-tab-and-pane-workspace)). | **1.x stability promise ([EON-C28](docs/CONTRACTS.md#eon-c28--1x-stability)):** applies only once Eon reaches 1.0. |
 
@@ -220,17 +222,24 @@ archive leaves out eonbase, which stays Nix-only. The installer guide lists
 
 **Mac (preview):** The release channel gains the Nix-only Apple Silicon
 preview with v0.2.0. Earlier builds have observations on macOS 15, 26 and 27,
-including a scale-2 HiDPI mode. Those observations apply to their recorded
-builds. Full support and stability guarantees remain outside the preview.
+including a scale-2 HiDPI mode. Hosted Apple Silicon CI builds the native
+package and runs the workspace tests. The macOS proof harness records scale-2
+HiDPI mode and virtual-display captures when Screen Recording is available,
+LaunchServices and Dock lifecycle, keyed input when Accessibility is granted,
+and AppKit IME, caret and GPU device-loss recovery harness checks. All
+observations apply to their recorded builds. Full support and stability
+guarantees remain outside the preview.
 Known issues:
 
 - A detached window keeps running without a notice. Find it with `eon window ls`.
 - CJK text may look uneven on a non-Retina display.
 - With stock macOS fonts, stacked accent marks may not show, and a long notice
   may be cut off at the window edge.
-- Not yet tested: a physical Retina panel, a second display, screen readers
-  such as VoiceOver, how the Dock and app switcher show Eon, Claude Code in the
-  agent popup, and window translucency beyond one rented Mac.
+- Unverified on physical Apple Silicon hardware for v0.2.0: Retina panel visual
+  sharpness, physical Finder and Dock clicks, live VoiceOver reading,
+  multi-display dragging and physical trackpad momentum feel.
+- Also unproved: how the app switcher shows Eon, Claude Code in the agent popup,
+  and window translucency beyond one rented Mac.
 
 On Linux, full Eon sends desktop notifications for agent errors, needs-input
 prompts and finishes outside the viewed pane
