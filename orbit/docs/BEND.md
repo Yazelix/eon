@@ -172,10 +172,10 @@ it.
   interleave runs rather than trusting a long in-process loop.
 - Use the worker's compiler settings ([build.rs](../build.rs)) for measurements
   (`bun bend2/main.ts x.bend -o x.c`, then
-  `clang -std=c11 -O2 x.c -lpthread -lm`), and pin the threads with
-  `+RTS --threads N -RTS`: since 2.0.38 a compiled program reads runtime
-  options only in that bracket (or from `BENDRTS`), and gives the rest to the
-  program as `IO.args` (changelog 2.0.38).
+  `clang -std=c11 -O2 x.c -lpthread -lm`, plus `-Wl,-z,noexecstack` on
+  Linux), and pin the threads with `+RTS --threads N -RTS`: since 2.0.38 a
+  compiled program reads runtime options only in that bracket (or from
+  `BENDRTS`), and gives the rest to the program as `IO.args` (changelog 2.0.38).
 
 ## Effects and the C boundary
 
