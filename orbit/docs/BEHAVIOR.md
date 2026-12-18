@@ -2115,17 +2115,23 @@ identity check is not atomic against a malicious same-UID pathname swap.
 
 The host runs the same loop on Apple Silicon macOS. Its deadlines, the
 synchronized-output watchdog and both negotiation bounds, are instants the
-wait polls until, not timer descriptors; pipes are made close-on-exec with
-`fcntl` where `pipe2` is missing; the management lease reads the peer's UID
-with `getpeereid` and the host's start identity from `proc_pidinfo`; and
-only Linux gets `PR_SET_PDEATHSIG`, elsewhere the worker exits on its closed
-fact pipe and the child on its closed PTY. macOS reports POLLHUP
-for a client's half-close as well as for its full close, so the host tells
-them apart with a zero-length send, which fails only once the client can no
-longer read, and checks a half-closed client every 100 ms. Every OS branch
-behind these lives in the host's platform seam,
-[src/platform.rs](../src/platform.rs).
-[build.rs](../build.rs) passes `-Wl,-z,noexecstack` to clang only on Linux.
+wait polls until, not timer descriptors. Pipes are owned close-on-exec ends
+from `std::io::pipe` on both platforms, with nonblocking mode set through
+rustix in the seam. The management lease reads the management peer's UID with
+`getpeereid` and checks it at lease acquisition, while `LOCAL_PEERPID`
+identifies the interactive client at `Hello` by process ID and start
+identity. The host's own start identity in the live record comes from
+`proc_pidinfo`. Only Linux gets `PR_SET_PDEATHSIG`, and elsewhere the worker
+exits when its fact pipe closes, while closing the PTY hangs up the child.
+macOS reports POLLHUP for a client's half-close as well as for its
+full close, so the host tells them apart with a zero-length send, which fails
+only once the client can no longer read, and checks a half-closed client
+every 100 ms. The OS branches behind these go through the host's platform
+seam, [src/platform.rs](../src/platform.rs), or the shared `eon-process` leaf
+it delegates peer credentials and process-start identities to. The
+[platform-specific mechanics entry](CRATES.md#platform-specific-pty-and-local-runtime-mechanics)
+records the crate decision. [build.rs](../build.rs) passes
+`-Wl,-z,noexecstack` to clang only on Linux.
 
 ORB-C14's accepted native proof is `mac-proof final` at `0e47d26`, on an
 Apple M2 Mac mini with macOS 27.2, every `checks.aarch64-darwin` output

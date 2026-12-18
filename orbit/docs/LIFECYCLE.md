@@ -114,31 +114,24 @@ explicit commands (agent panes, popups, `eon pane new -- <cmd>`,
 
 ### Platform seam and checks
 
-The proof pins `libc` 0.2.189 for the small Unix `openpty`, controlling-terminal,
-poll, resize, and signal boundary. This avoids `portable-pty` 0.9.0's general
-cross-platform abstraction and dependency stack. `rustix` 1.1.4 exposes the
-lower-level PTY calls, but a complete open-PTY path also needs
-`rustix-openpty` 0.2.0. On Linux that alternative adds `rustix-openpty`,
-`rustix`, and `linux-raw-sys` beyond packages already present in Orbit. Orbit
-keeps Cargo unchanged for this proof. `pty-process` 0.5.3 is the narrower
-credible alternative: a focused scratch build passed the canonical checks and
-reduced owned Rust by 44 lines while adding `pty-process`, `rustix`, and
-`linux-raw-sys` to the normal Linux graph. Adopting it remains a separate crate
-decision.
+Orbit's platform seam uses `rustix` 1.1.4 and `std::io::pipe` on x86_64 Linux
+and Apple Silicon macOS. [CRATES.md](CRATES.md#platform-specific-pty-and-local-runtime-mechanics)
+records the crate decision and its alternatives, and the seam itself is
+[src/platform.rs](../src/platform.rs).
 
-One seam, [src/platform.rs](../src/platform.rs), holds the host's Unix calls:
-pipes, polling, termination signals, the PTY and its window size, the worker's
-and child's setup between fork and exec, process-group signals, the
-zero-length send, peer credentials, process-start identities and the
-background count's process-tree reads. The
-mechanisms that use them keep their policy: [src/pty.rs](../src/pty.rs) the
-PTY child, [src/socket.rs](../src/socket.rs) the socket path, permissions and
-peers, and [src/management.rs](../src/management.rs) the managed records. Only
-pipe creation, the death signal of the worker and child, a zero-length send's
-flags, peer credentials, process-start identities and the background count's
-process-tree reads diverge by OS, all inside the seam
-([BEHAVIOR.md](BEHAVIOR.md#macos-evidence)). The Bend worker sees only facts
-and never a `libc` value.
+It holds the host's Unix calls: pipes, polling, termination signals, the PTY
+and its window size, the worker's and child's setup between fork and exec,
+process-group signals, the zero-length send, peer credentials, process-start
+identities and the background count's process-tree reads. The mechanisms that
+use them keep their policy: [src/pty.rs](../src/pty.rs) the PTY child,
+[src/socket.rs](../src/socket.rs) the socket path, permissions and peers, and
+[src/management.rs](../src/management.rs) the managed records. OS branches
+include PTY opening and slave acquisition, Darwin's foreground-group lookup,
+Linux's death signal and dumpable flag, the zero-length send's flags, clocks,
+process-tree reads, peer credentials, process-start identities, and
+device-number and errno access. They stay inside the seam and the shared
+`eon-process` leaf ([BEHAVIOR.md](BEHAVIOR.md#macos-evidence)). The Bend
+worker sees only facts and never a `libc` value.
 
 The subprocess checks in [`tests/lifecycle.rs`](../tests/lifecycle.rs),
 which run unmodified against this server, synchronize on typed responses,
