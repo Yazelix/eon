@@ -289,6 +289,7 @@ fn replacement(root: &Path, inputs: &Inputs) {
         until("resume release", || root.join("release").exists());
     }
     if update::fault("malformed-import")
+        || update::fault("corrupt-checkpoint")
         || update::fault("venus-identity")
         || update::fault("reply-sent")
     {
@@ -302,8 +303,12 @@ fn replacement(root: &Path, inputs: &Inputs) {
         reader
             .frame(HEADER_BYTES + Kind::TargetCheck.bound())
             .unwrap();
+        let checkpoint_start = bytes.len() - reader.bytes.len() - envelope.check.checkpoint.len();
         let position = if update::fault("malformed-import") {
             0
+        } else if update::fault("corrupt-checkpoint") {
+            assert_eq!(&bytes[checkpoint_start..checkpoint_start + 4], b"EONR");
+            checkpoint_start
         } else if update::fault("reply-sent") {
             reply_progress
         } else {
@@ -1218,10 +1223,18 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
         ("exec-return", false, false),
         ("host-version", false, false),
         ("malformed-import", true, false),
+        ("corrupt-checkpoint", true, false),
         ("restore", true, false),
         ("venus-identity", true, true),
     ] {
         let mut fixture = Fixture::start(Some(fault), false, attached);
+        let logs = fixture.root.join("state/eon/logs");
+        let oldest = logs.join(format!("{LIFE}-1-1.log"));
+        for seconds in 1..=20 {
+            File::create(logs.join(format!("{LIFE}-{seconds}-1.log"))).unwrap();
+        }
+        let before_logs = log_files(&logs);
+        assert!(before_logs.contains(&oldest), "{fault}");
         let a = fixture.inspect();
         let host = fixture.live_host(1);
         let program = fixture.pty(1);
@@ -1233,6 +1246,8 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
         if fault != "host-version" {
             fixture.preflight(&request);
         }
+        let pre_log_warning =
+            (fault == "corrupt-checkpoint").then(|| write_unknown_setting_config(&fixture.root));
         let response = fixture.read(fixture.commit(&request));
         if fault == "host-version" || fault == "exec-return" || fault == "restore" {
             let refusal = fixture.refused(&response);
@@ -1255,12 +1270,11 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
         assert!(platform::process(program).unwrap().is_some(), "{fault}");
         if executed {
             fixture.wait();
-            assert!(
-                fs::read_to_string(fixture.root.join("result"))
-                    .unwrap()
-                    .contains("Err("),
-                "{fault}"
-            );
+            let result = fs::read_to_string(fixture.root.join("result")).unwrap();
+            assert!(result.contains("Err("), "{fault}: {result}");
+            if fault == "corrupt-checkpoint" {
+                assert!(result.contains("magic"), "{fault}: {result}");
+            }
             assert_eq!(fixture.live_host(1), host);
             for (pid, start) in [
                 (host.process_id, host.process_start),
@@ -1292,6 +1306,18 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
                 assert!(last.detail.contains("cannot replace the supervisor"));
             }
             fixture.stop();
+        }
+        if fault != "restore" {
+            assert_eq!(log_files(&logs), before_logs, "{fault}");
+            assert!(oldest.is_file(), "{fault}");
+        }
+        if let Some(warning) = pre_log_warning {
+            let stderr = fixture.transcript();
+            assert_eq!(
+                stderr.lines().filter(|line| *line == warning).count(),
+                1,
+                "{fault} stderr:\n{stderr}"
+            );
         }
     }
 }
@@ -1566,4 +1592,71 @@ fn update_drains_a_held_lease_and_leaves_queued_clients_to_their_owner() {
     assert_eq!(b.active_build, request.target_build);
     assert_eq!(fixture.live_host(1), host);
     fixture.stop();
+}
+
+fn log_files(logs: &Path) -> HashSet<PathBuf> {
+    fs::read_dir(logs)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+fn write_unknown_setting_config(root: &Path) -> String {
+    let config = root.join("config.toml");
+    fs::write(
+        &config,
+        "[bar]\nwidgets = []\n[shell]\nzoxide = false\n[terminal]\nfuture_border_width = 2\n",
+    )
+    .unwrap();
+    format!(
+        "eon: ignoring unknown setting terminal.future_border_width in {}",
+        config.display()
+    )
+}
+
+#[test]
+fn update_handoff_prints_each_configuration_warning_once() {
+    use eon_workspace_protocol::v52::{
+        Action, Request, Response, WorkspaceAction, decode_response, encode_request,
+    };
+    let mut fixture = Fixture::start(None, false, false);
+    let logs = fixture.root.join("state/eon/logs");
+    let before = log_files(&logs);
+    let warning = write_unknown_setting_config(&fixture.root);
+    let commit = fixture.read(fixture.commit(&fixture.request(15)));
+    fixture.assert_updated(&commit);
+    let after: Vec<_> = log_files(&logs).difference(&before).cloned().collect();
+    assert_eq!(after.len(), 1, "{after:?}\n{}", fixture.transcript());
+    let assert_once = |stage: &str, stderr: String| {
+        let log = fs::read_to_string(&after[0]).unwrap();
+        assert_eq!(
+            stderr.lines().filter(|line| *line == warning).count(),
+            1,
+            "{stage} stderr:\n{stderr}"
+        );
+        assert_eq!(
+            log.lines().filter(|line| line.ends_with(&warning)).count(),
+            1,
+            "{stage} log:\n{log}"
+        );
+    };
+    assert_once("after handoff", fixture.transcript());
+    let reread = encode_request(&Request {
+        id: "reread".into(),
+        caller: None,
+        action: Action::Workspace(WorkspaceAction::SetTabDirectory {
+            tab: "t1".into(),
+            directory: fixture.root.as_os_str().as_bytes().to_vec(),
+        }),
+    })
+    .unwrap();
+    let response = decode_response(&fixture.read(fixture.send("eon.sock", &reread)));
+    assert!(
+        matches!(response, Ok(Response::Snapshot(_))),
+        "{response:?}\n{}",
+        fixture.transcript()
+    );
+    fixture.stop();
+    assert_once("after reread", fixture.transcript());
 }

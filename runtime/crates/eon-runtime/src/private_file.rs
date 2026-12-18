@@ -27,20 +27,24 @@ pub(crate) fn owned(metadata: &fs::Metadata, kind: Kind) -> bool {
     matches && metadata.uid() == effective_uid() && metadata.mode() & 0o7777 == mode
 }
 
-/// Creates `path` as a new owned mode-0600 file, open to read and append.
-pub(crate) fn create(path: &Path) -> Result<File, String> {
-    OpenOptions::new()
+/// Creates `path` as a new owned mode-0600 file, open to read and append,
+/// preserving the `io::Error` kind for callers that branch on it.
+pub(crate) fn create_io(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
         .read(true)
         .append(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .and_then(|file| {
-            file.set_permissions(fs::Permissions::from_mode(0o600))
-                .map(|()| file)
-        })
-        .map_err(|error| format!("cannot create {}: {error}", path.display()))
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+/// Creates `path` as a new owned mode-0600 file, open to read and append,
+/// formatting errors with the file path.
+pub(crate) fn create(path: &Path) -> Result<File, String> {
+    create_io(path).map_err(|error| format!("cannot create {}: {error}", path.display()))
 }
 
 /// How `PrivateLock::acquire` opens its file.
@@ -380,5 +384,19 @@ mod tests {
         // A FIFO in its place neither blocks the open nor counts as a lock.
         crate::fixtures::make_fifo(&root.join("fifo"));
         assert!(PrivateLock::acquire(&root.join("fifo"), Read, false, now).is_err());
+        // `create_io` preserves `AlreadyExists` on files/links and other error kinds verbatim.
+        assert_eq!(
+            create_io(&lock).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        std::os::unix::fs::symlink(root.join("missing-target"), root.join("dangling")).unwrap();
+        assert_eq!(
+            create_io(&root.join("dangling")).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            create_io(&root.join("absent/file")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 }

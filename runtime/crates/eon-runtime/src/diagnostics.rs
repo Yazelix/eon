@@ -247,13 +247,50 @@ pub(super) fn open_orbit_log(
 }
 
 fn create(directory: &Path, generation: &str) -> Result<Sink, String> {
-    prepare_directory(directory)?;
-    let seconds = SystemTime::now()
+    let start = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let path = directory.join(format!("{generation}-{seconds}-{}.log", process::id()));
-    let file = crate::private_file::create(&path)?;
+    create_at(directory, generation, start)
+}
+
+fn create_at(directory: &Path, generation: &str, start: u64) -> Result<Sink, String> {
+    const REOPENS: u32 = 16;
+    prepare_directory(directory)?;
+    let pid = process::id();
+    let start_sequence = fs::read_dir(directory)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let (written, seconds, entry_pid, sequence) = log_fields(name.to_str()?)?;
+            (written == generation && seconds == start && entry_pid == pid)
+                .then(|| sequence.saturating_add(1))
+        })
+        .max()
+        .unwrap_or(0);
+    let file = (0..REOPENS)
+        .find_map(|attempt| {
+            let sequence = start_sequence.saturating_add(attempt);
+            let name = if sequence == 0 {
+                format!("{generation}-{start}-{pid}.log")
+            } else {
+                format!("{generation}-{start}-{pid}.{sequence}.log")
+            };
+            let path = directory.join(name);
+            match crate::private_file::create_io(&path) {
+                Ok(file) => Some(Ok(file)),
+                Err(error)
+                    if attempt + 1 < REOPENS && error.kind() == io::ErrorKind::AlreadyExists =>
+                {
+                    None
+                }
+                Err(error) => Some(Err(format!("cannot create {}: {error}", path.display()))),
+            }
+        })
+        .expect("at least one attempt")?;
     // The lock marks the log live, so no supervisor's pruning removes it.
     let _ = file.try_lock();
     prune(directory, RETAINED_LOGS);
@@ -294,20 +331,29 @@ fn prune_by<K: Ord>(
 /// Deletes all but the newest `keep` Eon logs, skipping logs a live supervisor holds.
 fn prune(directory: &Path, keep: usize) {
     prune_by(directory, keep, |entry| {
-        let (_, seconds, pid) = log_fields(entry.file_name().to_str()?)?;
-        Some((seconds, pid))
+        let (_, seconds, pid, sequence) = log_fields(entry.file_name().to_str()?)?;
+        Some((seconds, pid, sequence))
     });
 }
 
-/// The generation, start second and PID that an Eon log's name records.
-fn log_fields(name: &str) -> Option<(&str, u64, u32)> {
+/// The generation, start second, PID and same-second reopen sequence that an Eon log's name records.
+fn log_fields(name: &str) -> Option<(&str, u64, u32, u32)> {
     let mut fields = name.strip_suffix(".log")?.rsplitn(3, '-');
-    let pid = fields.next()?.parse().ok()?;
+    let pid_field = fields.next()?;
+    let (pid, sequence) = match pid_field.split_once('.') {
+        Some((pid, sequence)) => (
+            pid.parse().ok()?,
+            (!sequence.starts_with('0') && sequence.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| sequence.parse::<u32>().ok())
+                .flatten()?,
+        ),
+        None => (pid_field.parse().ok()?, 0),
+    };
     let seconds = fields.next()?.parse().ok()?;
     let generation = fields
         .next()
         .filter(|generation| valid_generation(generation))?;
-    Some((generation, seconds, pid))
+    Some((generation, seconds, pid, sequence))
 }
 
 /// The newest of the Eon logs `names` that `generation` wrote, else the newest of all.
@@ -317,7 +363,7 @@ fn newest_log_name<'a>(names: &[&'a str], generation: Option<&str>) -> Option<&'
             .iter()
             .filter_map(|name| Some((log_fields(name)?, *name)))
             .filter(|((written, ..), _)| of.is_none_or(|of| of == *written))
-            .max_by_key(|((_, seconds, pid), _)| (*seconds, *pid))
+            .max_by_key(|((_, seconds, pid, sequence), _)| (*seconds, *pid, *sequence))
             .map(|(_, name)| name)
     };
     generation
@@ -453,7 +499,7 @@ pub(super) fn bench_tracing() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiagnosticLog, LOG_BYTES, create, newest_log_name, prune, tail};
+    use super::{DiagnosticLog, LOG_BYTES, create, create_at, newest_log_name, prune, tail};
     use std::{
         fs::{self, File},
         os::unix::fs::{PermissionsExt, symlink},
@@ -594,5 +640,93 @@ mod tests {
             log.record(&"y".repeat(1000));
         }
         assert!(fs::metadata(&path).unwrap().len() <= LOG_BYTES);
+    }
+
+    #[test]
+    fn same_pid_reopen_in_same_second_preserves_order_and_retention() {
+        const OTHER: &str = "g1-fedcba9876543210fedcba9876543210";
+        let root = crate::test_support::TempDir::new();
+        let logs = root.join("logs");
+        for _ in 0..2 {
+            create_at(&logs, GENERATION, 100)
+                .unwrap()
+                .file
+                .unlock()
+                .unwrap();
+        }
+        let pid = std::process::id();
+        let first = format!("{GENERATION}-100-{pid}.log");
+        let second = format!("{GENERATION}-100-{pid}.1.log");
+        assert!(logs.join(&first).is_file());
+        assert!(logs.join(&second).is_file());
+        assert!(!logs.join(format!("{GENERATION}-101-{pid}.log")).is_file());
+
+        // Pruning the bare log while retaining .1.log must allocate .2.log above it.
+        prune(&logs, 1);
+        assert!(!logs.join(&first).exists());
+        assert!(logs.join(&second).is_file());
+        create_at(&logs, GENERATION, 100)
+            .unwrap()
+            .file
+            .unlock()
+            .unwrap();
+        let third = format!("{GENERATION}-100-{pid}.2.log");
+        assert!(!logs.join(&first).exists());
+        assert!(logs.join(&third).is_file());
+        assert_eq!(
+            newest_log_name(&[second.as_str(), third.as_str()], Some(GENERATION)),
+            Some(third.as_str())
+        );
+
+        // Across supervisors in the same second and next second, a same-second reopen
+        // beats its own pre-exec log without beating a later supervisor in second 100
+        // or any supervisor in second 101.
+        let own_pre = format!("{GENERATION}-100-7.log");
+        let own_reopen = format!("{GENERATION}-100-7.1.log");
+        let later_same_sec = format!("{OTHER}-100-9.log");
+        let next_sec_low_pid = format!("{OTHER}-101-1.log");
+        let invalid_zero = format!("{GENERATION}-100-7.0.log");
+        assert_eq!(newest_log_name(&[invalid_zero.as_str()], None), None);
+        let same_sec_names = [
+            own_pre.as_str(),
+            own_reopen.as_str(),
+            later_same_sec.as_str(),
+            invalid_zero.as_str(),
+        ];
+        assert_eq!(
+            newest_log_name(&same_sec_names, Some(GENERATION)),
+            Some(own_reopen.as_str())
+        );
+        assert_eq!(
+            newest_log_name(&same_sec_names, None),
+            Some(later_same_sec.as_str())
+        );
+        let with_next_sec = [
+            own_pre.as_str(),
+            own_reopen.as_str(),
+            next_sec_low_pid.as_str(),
+        ];
+        assert_eq!(
+            newest_log_name(&with_next_sec, None),
+            Some(next_sec_low_pid.as_str())
+        );
+
+        let prune_dir = root.join("prune-same-second");
+        fs::create_dir_all(&prune_dir).unwrap();
+        for name in [&own_pre, &own_reopen, &later_same_sec, &next_sec_low_pid] {
+            File::create(prune_dir.join(name)).unwrap();
+        }
+        prune(&prune_dir, 3);
+        assert!(!prune_dir.join(&own_pre).exists());
+        assert!(prune_dir.join(&own_reopen).is_file());
+        assert!(prune_dir.join(&later_same_sec).is_file());
+        assert!(prune_dir.join(&next_sec_low_pid).is_file());
+        prune(&prune_dir, 2);
+        assert!(!prune_dir.join(&own_reopen).exists());
+        assert!(prune_dir.join(&later_same_sec).is_file());
+        assert!(prune_dir.join(&next_sec_low_pid).is_file());
+        prune(&prune_dir, 1);
+        assert!(!prune_dir.join(&later_same_sec).exists());
+        assert!(prune_dir.join(&next_sec_low_pid).is_file());
     }
 }

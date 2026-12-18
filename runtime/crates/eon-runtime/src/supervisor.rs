@@ -603,10 +603,21 @@ impl WindowSettings {
         options: &LaunchOptions,
         log: Option<&DiagnosticLog>,
     ) -> Result<Self, String> {
-        let defaults = &inputs.defaults;
         let parsed = managed_environment::ParsedConfig::read(&config)?;
         parsed.warn(log);
-        let display = DisplaySettings::from_parsed(mode, &parsed, inputs, options)?;
+        Self::from_parsed(config, mode, &parsed, inputs, options)
+    }
+
+    /// The settings resolved from an already-parsed configuration, without emitting warnings yet.
+    fn from_parsed(
+        config: PathBuf,
+        mode: LaunchMode,
+        parsed: &managed_environment::ParsedConfig,
+        inputs: &Inputs,
+        options: &LaunchOptions,
+    ) -> Result<Self, String> {
+        let defaults = &inputs.defaults;
+        let display = DisplaySettings::from_parsed(mode, parsed, inputs, options)?;
         let warning_close_last_tab = parsed.warning_close_last_tab(defaults);
         let animate_working_badge = parsed.animate_working_badge(defaults);
         let number_keys = parsed.number_keys(defaults);

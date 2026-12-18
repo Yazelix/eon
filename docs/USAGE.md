@@ -2185,7 +2185,8 @@ arguments. A consumer that closes stdout early leaves the checks' exit status in
   end them.
 - **A window closed on its own:** each Eon or eonbase supervisor keeps a log
   in `$XDG_STATE_HOME/eon/logs` (`~/.local/state/eon/logs` by default), named
-  `GENERATION-SECONDS-PID.log`. It records when the window started and how it
+  `GENERATION-SECONDS-PID.log` (`GENERATION-SECONDS-PID.N.log` when an update
+  reopens the log within the same second). It records when the window started and how it
   exited, with its error output and any crash backtrace, when terminals exit on
   their own (exit code, `128 + signal` with the signal number, Orbit's exit
   status or signal when Orbit exits without publishing a result, or unknown

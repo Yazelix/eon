@@ -227,11 +227,12 @@ names the old key and its replacement.
   the recovered terminals unchanged and open a new focused tab in DIR; if
   creating that tab fails, the recovered terminals stay alive and the launch
   reports the failure on stderr (`eon-a5am3`, EON-C18).
-- A fresh Eon launch and its subsequent Files-pair or `eon tab directory`
-  visits print each configuration warning (an unknown key, an unknown
-  `[bar] widgets` name, or a popup key reserved for focus) once on stderr
-  instead of repeating on launch or on every visit (`eon-zqtpk`, `eon-m1ate`,
-  EON-C9).
+- A fresh Eon launch, an Update handoff, and subsequent Files-pair or
+  `eon tab directory` visits record each configuration warning (an unknown key,
+  an unknown `[bar] widgets` name, or a popup key reserved for focus) once in
+  the supervisor diagnostic log and print it once on stderr instead of
+  repeating on launch, on every visit, or before the replacement diagnostic log
+  opens (`eon-zqtpk`, `eon-m1ate`, `eon-oq5h8`, EON-C9).
 - `eon pane read` of a screen whose bottom rows alone pass 1 MiB prints the
   end of the newest row that does not fit instead of nothing, and counts it
   in `omitted_rows`; scrolling over history whose links or combining marks

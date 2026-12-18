@@ -738,13 +738,30 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         ));
     }
     preflight::check_host_versions(&check.hosts).map_err(|error| invalid(error.detail))?;
+    struct PreLogWarnings<'a>(Option<&'a crate::managed_environment::ParsedConfig>);
+    impl PreLogWarnings<'_> {
+        fn emit(mut self, log: &DiagnosticLog) {
+            if let Some(parsed) = self.0.take() {
+                parsed.warn(Some(log));
+            }
+        }
+    }
+    impl Drop for PreLogWarnings<'_> {
+        fn drop(&mut self) {
+            if let Some(parsed) = self.0.take() {
+                parsed.warn(None);
+            }
+        }
+    }
     let config = configuration_directory().map_err(invalid)?;
-    let settings = WindowSettings::read(
+    let parsed = crate::managed_environment::ParsedConfig::read(&config).map_err(invalid)?;
+    let pre_log_warnings = PreLogWarnings(Some(&parsed));
+    let settings = WindowSettings::from_parsed(
         config,
         LaunchMode::Workspace,
+        &parsed,
         inputs,
         &LaunchOptions::default(),
-        None,
     )
     .map_err(invalid)?;
     let registry =
@@ -843,6 +860,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
     drop(platform::take_inherited(handoff)?);
 
     let log = DiagnosticLog::open(generation, "eon");
+    pre_log_warnings.emit(&log);
     target.log = Some(&log);
     let rows = candidates
         .into_iter()
