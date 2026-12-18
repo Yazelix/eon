@@ -1,0 +1,84 @@
+name: macOS preview feedback
+description: Share how the Apple Silicon macOS preview behaves on your Mac.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Feedback on the Nix-installed Apple Silicon macOS preview (v0.2.0+) is welcome.
+        Physical Mac checks are still open: Retina display sharpness and fonts,
+        physical Finder and Dock clicks, physical trackpad scroll and drag feel,
+        Command+Q and Command+C into another app, VoiceOver, Japanese/CJK input,
+        Claude Code in the agent popup, window translucency, and external or
+        multiple displays. Tell us what worked and what felt rough.
+
+        Before you paste `eon report`, `eon doctor` or other output, remove paths,
+        environment values, terminal content and credentials that should stay
+        private.
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS version
+      placeholder: macOS 15.3 / macOS 26.3
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Apple Silicon Mac
+      placeholder: MacBook Pro M3 Pro, 14-inch
+    validations:
+      required: true
+  - type: dropdown
+    id: display
+    attributes:
+      label: Display setup
+      options:
+        - Built-in Retina display
+        - External HiDPI display
+        - Non-Retina external display
+        - Multiple displays
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install route
+      description: The v0.2.0 macOS preview installs through Nix, not a direct `.dmg` bundle.
+      options:
+        - Nix profile (nix profile add)
+        - Flake input (nix-darwin, Home Manager or another flake)
+        - Other
+    validations:
+      required: false
+  - type: checkboxes
+    id: areas
+    attributes:
+      label: Areas you tried
+      options:
+        - label: Retina display sharpness and fonts
+        - label: Physical Finder and Dock clicks
+        - label: Physical trackpad scroll and drag feel
+        - label: Command+Q and Command+C into another app
+        - label: VoiceOver
+        - label: Japanese/CJK input
+        - label: Claude Code in the agent popup
+        - label: Window translucency
+        - label: External or multiple displays
+    validations:
+      required: false
+  - type: textarea
+    id: feedback
+    attributes:
+      label: What worked and what felt rough
+      description: What looked or felt right, and what broke, lagged or surprised you.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Eon version or eon report (optional)
+      description: Paste the Eon version block of `eon report` or the output of `eon versions` and `eon doctor`, with private details removed.
+      render: text
+    validations:
+      required: false

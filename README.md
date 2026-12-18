@@ -248,7 +248,7 @@ COSMIC and mako currently display them without playing the requested sound, and
 macOS desktop notifications remain open.
 [EON-C7](docs/CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos)
 has the full list of Mac gaps. Intel Macs are out of scope. Mac reports are
-welcome: [open an issue](https://github.com/Yazelix/eon/issues/new).
+welcome: [open the macOS preview feedback form](https://github.com/Yazelix/eon/issues/new?template=macos_preview_feedback.yml).
 
 **Plain SSH:** Eon sets `TERM=eon` inside its terminals. A remote host without
 the `eon` terminfo entry can break programs such as `less`, `vim` and `tmux`

@@ -38,17 +38,18 @@ body:
     id: distribution
     attributes:
       label: Distribution
-      placeholder: NixOS, Fedora, Arch, ...
+      description: Linux distribution or macOS version.
+      placeholder: NixOS, Fedora, Arch, macOS 15, ...
     validations:
       required: false
   - type: input
     id: compositor
     attributes:
       label: Compositor
-      description: The Wayland compositor or desktop, with its version if you know it.
+      description: The Wayland compositor or desktop, with its version if you know it. Linux/Wayland only, optional on macOS.
       placeholder: COSMIC, Sway, GNOME, KDE Plasma, ...
     validations:
-      required: true
+      required: false
   - type: input
     id: gpu
     attributes:
