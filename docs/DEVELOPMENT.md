@@ -819,17 +819,20 @@ the `memory` suite and one-window memory measurements, and `response --pressure`
 and other runs that generate their own load at normal resource caps without a
 quiet-window booking.
 
-For loaded flake and race reproductions that need CPU load or test concurrency
-above the default 800% CPU quota and 8-thread cap, use the fleet `load-repro`
-class (`HEAVY_CLASS=load-repro`, with optional `HEAVY_LOAD_SPINNERS=<N|auto>`
-owned inside the job scope) instead of requesting a quiet window. `load-repro`
-lifts the per-job CPU quota and default test-thread caps while keeping all
-existing memory caps (`MemoryMax`, `MemorySwapMax=0`, `OOMPolicy=kill`) and
-letting other heavy jobs keep running in parallel. Its owned `nice 19` spinners
-pause automatically during a real quiet grant or when host resource pressure
-floors trip (`MemAvailable < 6 GiB`, `io-psi > 40`, or `mem-psi > 10`) and are
-reaped cleanly on exit. Do not combine `load-repro` with quiet exemption
-(`HEAVY_QUIET_EXEMPT=1`), which stays reserved strictly for granted timing runs.
+For loaded flake and race reproductions that need CPU or test concurrency above
+the default 800% CPU quota and 8-thread cap, raise the existing wrapper knobs
+instead of requesting a quiet window. Pass `HEAVY_LOCAL=1` so `heavy.sh` runs
+the job locally under `heavy-local.sh` instead of routing it off-host, and set
+`HEAVY_CPU_QUOTA=<n>%` to set the job scope's `CPUQuota`. Pass
+`--test-threads <n>` directly to `eon-test`, whose sandbox strips `NEXTEST_*`
+and forwards `RUST*`, so `RUST_TEST_THREADS=<n>` reaches only `cargo test` and
+doctests, while `NEXTEST_TEST_THREADS=<n>` applies only to direct
+`cargo nextest` runs outside `eon-test`. For example,
+`HEAVY_LOCAL=1 HEAVY_CPU_QUOTA=1600% RUST_TEST_THREADS=16 heavy.sh nix develop -c eon-test -p <package> --test-threads 16`
+runs locally at a 1600% CPU quota with nextest and doctests capped at 16
+threads. All existing memory caps (`MemoryMax`, `MemorySwapMax=0`,
+`OOMPolicy=kill`) still apply. Do not set `HEAVY_QUIET_EXEMPT=1`, which stays
+reserved strictly for granted timing runs.
 
 ### Output regression gate
 
