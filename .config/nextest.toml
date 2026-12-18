@@ -75,11 +75,6 @@ filter = 'package(/^eon-boat$/) & binary(/^slot$/)'
 test-group = "rota-slots"
 
 # Remove each bead-linked retry exception when its flake is fixed.
-[[profile.default.overrides]]
-platform = 'cfg(target_os = "linux")'
-filter = 'package(=eon) & binary(=workspace_control) & test(=default_alias_fallback_requires_an_inspectable_listing)'
-retries = 1
-flaky-result = "pass" # eon-f957o
 
 [[profile.default.overrides]]
 platform = 'cfg(target_os = "linux")'

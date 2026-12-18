@@ -4172,7 +4172,9 @@ fn snapshot_sessions(snapshot: &Snapshot) -> Vec<String> {
         .collect()
 }
 
-const WAIT: Duration = Duration::from_secs(5);
+// A fixture watchdog with the same budget as presentation admission. Cold
+// supervisors can spend more than five seconds reaching attach readiness (eon-f957o).
+const WAIT: Duration = Duration::from_secs(30);
 
 fn wait_for(path: &Path) {
     if path.file_name().is_some_and(|name| name == "eon.sock") {
@@ -4248,25 +4250,19 @@ fn lone_generation(parent: &Path) -> Result<PathBuf, String> {
 }
 
 fn generation_runtime_for_build(root: &Path, build: &str) -> PathBuf {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(entries) = fs::read_dir(generation_parent(root)) {
-            for entry in entries {
-                let path = entry.unwrap().path();
-                if fs::read(path.join("identity")).is_ok_and(|bytes| {
-                    bytes.get(..6) == Some(b"EONI\x01\x00".as_slice())
-                        && bytes.get(76..111) == Some(build.as_bytes())
-                }) {
-                    return path;
-                }
+    poll_until(&format!("lifetime for active build {build}"), WAIT, |_| {
+        for entry in fs::read_dir(generation_parent(root))? {
+            let path = entry.unwrap().path();
+            if fs::read(path.join("identity")).is_ok_and(|bytes| {
+                bytes.get(..6) == Some(b"EONI\x01\x00".as_slice())
+                    && bytes.get(76..111) == Some(build.as_bytes())
+            }) {
+                return Ok(path);
             }
         }
-        assert!(
-            Instant::now() < deadline,
-            "no lifetime for active build {build}"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+        Err(std::io::Error::from(ErrorKind::NotFound))
+    })
+    .unwrap()
 }
 
 fn overfill_generation_directory(root: &Path) {
