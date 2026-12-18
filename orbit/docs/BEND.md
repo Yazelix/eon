@@ -176,6 +176,12 @@ it.
   Linux), and pin the threads with `+RTS --threads N -RTS`: since 2.0.38 a
   compiled program reads runtime options only in that bracket (or from
   `BENDRTS`), and gives the rest to the program as `IO.args` (changelog 2.0.38).
+  Orbit's worker runs one runtime thread (`+RTS --threads 1 -RTS` in
+  `WORKER_ARGUMENTS`, [src/host.rs](../src/host.rs) lines 54-56) because the
+  policy is sequential ([HOST.md](HOST.md#processes-and-pipes)). Raising the
+  thread count requires re-checking Bend's multi-thread runtime on both
+  `x86_64` and `aarch64` (macOS): pinned 2.0.40 (`624dd9f4`) predates upstream
+  task-ring ordering fix #2079 (`335f239`).
 
 ## Effects and the C boundary
 
