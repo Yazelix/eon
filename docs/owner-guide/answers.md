@@ -1,6 +1,6 @@
 # Hard questions about Eon
 
-Source: `073f03cd2b116ba885e2cffde9fef56793395740`.
+Source: `7acffda4be3e8503e9d992d5ac8a8223ea36fa61`.
 The linked chapters contain optional walkthroughs and evidence. Say “planned”
 where shown.
 
@@ -14,7 +14,7 @@ needs evidence beyond this source checkout before you use it on a call.
 Orbit retains the PTY, process and terminal state across client loss while
 Orbit runs. Orbit loss and reboot are outside that promise.
 [Chapter 1](01-persistent-terminals.md);
-[orbit/docs/CONTRACTS.md:49](../../orbit/docs/CONTRACTS.md).
+[orbit/docs/CONTRACTS.md:50](../../orbit/docs/CONTRACTS.md).
 
 **2. “Why own a renderer?”**
 Venus draws Orbit-authored structured state while Orbit keeps terminal
@@ -22,21 +22,21 @@ authority. We accept responsibility for native text and platform behavior.
 Broader native quality remains unproved. This source uses wgpu/winit, and
 Venus on `edge` hosts its window through Rune on winit.
 [Chapter 2](02-window-and-renderer.md);
-[venus/docs/CONTRACTS.md:230](../../venus/docs/CONTRACTS.md),
-[venus/Cargo.toml:19](../../venus/Cargo.toml).
+[venus/docs/CONTRACTS.md:261](../../venus/docs/CONTRACTS.md),
+[venus/Cargo.toml:37-41](../../venus/Cargo.toml).
 
 **3. “Isn't the supervisor a failure point?”**
 Yes. Same-boot recovery targets surviving Orbit runs, with a synthetic recovered
 layout. Installed Linux supervisor-loss adoption remains pending proof.
 [Chapter 3](03-runtime-supervisor.md);
-[docs/CONTRACTS.md:3595](../CONTRACTS.md).
+[docs/CONTRACTS.md:4369](../CONTRACTS.md).
 
 **4. “What persists in a workspace?”**
 Returning to the same supervisor retains its mapping. Durable session
 registrations store identities and names, not layout or liveness. An old ID
 does not prove recoverable work.
 [Chapter 4](04-workspace-model.md);
-[docs/ARCHITECTURE.md:333](../ARCHITECTURE.md).
+[docs/ARCHITECTURE.md:356](../ARCHITECTURE.md).
 
 **5. “Does a contract ID enforce anything?”**
 The implementation and checks enforce parts of its obligation. For example,
@@ -45,9 +45,9 @@ action. Column creation and three attention-navigation actions still lack CLI
 paths; these are gaps, separate from the view-state exceptions.
 [Chapter 5](05-workspace-protocol.md);
 [cli/parity.rs:1](../../runtime/crates/eon-runtime/src/cli/parity.rs),
-[cli/parity.rs:435](../../runtime/crates/eon-runtime/src/cli/parity.rs),
-[cli/parity.rs:129](../../runtime/crates/eon-runtime/src/cli/parity.rs),
-[docs/AGENT-RULES.md:246](../AGENT-RULES.md).
+[cli/parity.rs:507](../../runtime/crates/eon-runtime/src/cli/parity.rs),
+[cli/parity.rs:154](../../runtime/crates/eon-runtime/src/cli/parity.rs),
+[docs/AGENT-RULES.md:347](../AGENT-RULES.md).
 
 **6. “How do you know an agent needs input?”**
 Runtime normalizes reported states into attention. Stale/unavailable reports
@@ -55,8 +55,8 @@ have labels. A finish signal does not establish task correctness, and background
 observation has limits.
 The Linux helper interpretation remains Candidate, awaiting installed proof.
 [Chapter 6](06-attention-and-sidebar.md);
-[attention.rs:145](../../runtime/crates/eon-runtime/src/attention.rs),
-[docs/USAGE.md:950](../USAGE.md), [docs/CONTRACTS.md:5007](../CONTRACTS.md).
+[attention.rs:205](../../runtime/crates/eon-runtime/src/attention.rs),
+[docs/USAGE.md:1211](../USAGE.md), [docs/CONTRACTS.md:6124](../CONTRACTS.md).
 
 **7. “What does Eon add beyond an agent terminal?”**
 Persistent terminals, typed workspace commands, attention and managed backend
@@ -66,22 +66,22 @@ The same eligibility core serves the standalone rota binary and Eon's host;
 the host supplies naming, configuration and session facts.
 EON-C40 remains Planned, with runtime proof pending.
 [Chapter 7](07-managed-agents.md);
-[decision.rs:28](../../eon/crates/eon-agent/src/decision.rs),
+[decision.rs:63](../../eon/crates/eon-agent/src/decision.rs),
 [cli.rs:8](../../eon/crates/eon-agent/src/cli.rs),
-[orbit/docs/CONTRACTS.md:49](../../orbit/docs/CONTRACTS.md),
+[orbit/docs/CONTRACTS.md:50](../../orbit/docs/CONTRACTS.md),
 [cli/parity.rs:1](../../runtime/crates/eon-runtime/src/cli/parity.rs),
 [attention.rs:1](../../runtime/crates/eon-runtime/src/attention.rs),
-[docs/USAGE.md:113](../USAGE.md), [docs/CONTRACTS.md:6957](../CONTRACTS.md),
-[docs/CONTRACTS.md:6966](../CONTRACTS.md).
+[docs/USAGE.md:168](../USAGE.md), [docs/CONTRACTS.md:8598](../CONTRACTS.md),
+[docs/CONTRACTS.md:8607](../CONTRACTS.md).
 
 **8. “Can updating kill live work?”**
 EON-C41 requires package installation to preserve running work. It remains
 Planned: recorded live-work proof covers Nix profiles; prefix and native macOS
 Install/HTTPS proof remain open. Full in-place Update remains planned.
 [Chapter 8](08-updates-and-live-work.md);
-[docs/CONTRACTS.md:7699](../CONTRACTS.md), [docs/CONTRACTS.md:7522](../CONTRACTS.md),
-[docs/CONTRACTS.md:7854](../CONTRACTS.md), [docs/CONTRACTS.md:7861](../CONTRACTS.md),
-[docs/USAGE.md:1162](../USAGE.md).
+[docs/CONTRACTS.md:9601](../CONTRACTS.md), [docs/CONTRACTS.md:9406](../CONTRACTS.md),
+[docs/CONTRACTS.md:9760](../CONTRACTS.md), [docs/CONTRACTS.md:9767](../CONTRACTS.md),
+[docs/USAGE.md:1438](../USAGE.md).
 
 **9. “Can an agent escape through Eon?”**
 Socket reachability can confer host authority even with content access disabled.
@@ -90,7 +90,7 @@ inherited credentials remain accepted beta risks.
 Admission considers the caller's principal and possible effects before effects;
 the terminal caller field routes requests, rather than granting authority.
 [Chapter 9](09-security-boundaries.md); [SECURITY.md:43](../../SECURITY.md).
-[docs/CONTRACTS.md:2465](../CONTRACTS.md).
+[docs/CONTRACTS.md:3016](../CONTRACTS.md).
 
 **10. “What is supported and proved?”**
 Name the revision, artifact, platform and check. Alpha remains current; beta
@@ -100,8 +100,8 @@ Hosted/local bit-for-bit parity remains unproven. The historical record does
 not identify its independent reviewers; request a change's review ledger.
 [Chapter 10](10-packaging-and-proof.md);
 [docs/CONTRACTS.md:22](../CONTRACTS.md),
-[docs/DISTRIBUTION.md:47](../DISTRIBUTION.md), [SECURITY.md:9](../../SECURITY.md),
-[docs/INSTALLER.md:198](../INSTALLER.md), [Proof and Review](../AGENT-RULES.md#proof-and-review).
+[docs/DISTRIBUTION.md:48](../DISTRIBUTION.md), [SECURITY.md:9](../../SECURITY.md),
+[docs/INSTALLER.md:197](../INSTALLER.md), [Proof and Review](../AGENT-RULES.md#proof-and-review).
 
 **11. “How is this different from Tencent's LoopForge?”**
 
@@ -112,7 +112,7 @@ Its separate planning, implementation and review roles overlap with Eon's
 repository discipline. That overlap supports the value of separated review
 and evidence, an inference from the two documented workflows
 ([LoopForge README:38,67,154-159,193](https://github.com/Tencent/LoopForge/blob/69e4bf093cf26dc72a2b0bc5d7452f86ce96f660/README.md#L38),
-[docs/AGENT-RULES.md:139](../AGENT-RULES.md)).
+[docs/AGENT-RULES.md:208](../AGENT-RULES.md)).
 
 Eon's product is the terminal workspace: persistent terminals, native views
 and reported agent attention. Its project rules require fresh review at each
@@ -121,8 +121,8 @@ These sources establish product and governance choices, not a model-quality
 advantage or proof of independent invention
 ([docs/ARCHITECTURE.md:17](../ARCHITECTURE.md),
 [docs/ARCHITECTURE.md:18](../ARCHITECTURE.md),
-[docs/USAGE.md:928](../USAGE.md), [docs/USAGE.md:957](../USAGE.md),
-[docs/AGENT-RULES.md:139](../AGENT-RULES.md),
+[docs/USAGE.md:1181](../USAGE.md), [docs/USAGE.md:1218](../USAGE.md),
+[docs/AGENT-RULES.md:208](../AGENT-RULES.md),
 [docs/CONTRACTS.md:22](../CONTRACTS.md)).
 
 LoopForge is ahead in integrated delivery-workflow tooling: its documented
