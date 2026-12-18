@@ -1,5 +1,5 @@
 # Corpus: a slot configuration that still names the removed warm snapshot. The file loads,
-# every command warns that the key is ignored, and remote runs start from the pinned image.
+# only the slot commands print the removed-key warning, and remote runs start from the pinned image.
 # `<ROOT>` is replaced with a scratch directory.
 state_file = '<ROOT>/state/anchor'
 log_file = '<ROOT>/log/decisions.jsonl'
