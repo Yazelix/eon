@@ -81,6 +81,13 @@ impl Subscribers {
         }
     }
 
+    /// Whether this stream has active subscribers or a published baseline
+    /// whose bounded replay log future `--after` cursors can resume from.
+    pub(super) fn is_tracking(&self) -> bool {
+        !self.subscribers.is_empty() || self.events.projection().is_some()
+    }
+
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.subscribers.is_empty()
     }
@@ -116,14 +123,18 @@ impl Subscribers {
         window: Option<String>,
         now: Instant,
     ) -> Result<Subscriber, Failure> {
-        // After the turn, which lets subscribers that hung up go first.
-        self.turn(projection, now);
+        let tracking = self.is_tracking();
+        let filter = Filter::resolve(&filter_spec(filter), caller, &projection);
+        if tracking || filter.is_ok() {
+            self.turn(projection, now);
+        }
+        // Hung-up subscribers free their places before the limit takes precedence.
         self.room()?;
+        let filter = filter?;
         let projection = self
             .events
             .projection()
             .expect("a published window has a projection");
-        let filter = Filter::resolve(&filter_spec(filter), caller, projection)?;
         let caller_target = caller.and_then(|session| projection.target(session));
         let subscribed = |seq, snapshot| {
             SubscriptionMessage::Subscribed(Subscribed {
@@ -151,7 +162,7 @@ impl Subscribers {
             moved: now,
             unread: None,
         };
-        let resumed = after.and_then(|after| {
+        let resumed = tracking.then_some(after).flatten().and_then(|after| {
             let events = self.events.resume(&after.stream, after.seq)?;
             Some((after.seq, events))
         });
@@ -199,15 +210,6 @@ impl Subscribers {
         std::mem::take(&mut self.served)
     }
 
-    /// Pauses the stream once no subscriber is left, so the supervisor does
-    /// no work for it until the next subscribes and no `--after` resumes
-    /// across the turns nobody saw.
-    pub(super) fn idle(&mut self) {
-        if self.subscribers.is_empty() {
-            self.events.pause();
-        }
-    }
-
     /// One supervisor loop turn: publishes `projection`, the window now,
     /// queues each subscriber's admitted events or its due gap, then an
     /// `end` for those whose named objects are gone, and writes without
@@ -217,13 +219,19 @@ impl Subscribers {
         // Each event is encoded once, which weighs it for the retained log
         // and serves every subscriber that admits it. One that cannot be
         // encoded weighs nothing and ends those subscribers.
+        let deliver = !self.subscribers.is_empty();
         let mut encoded: Vec<Option<Rc<[u8]>>> = Vec::new();
         let published = self.events.publish(projection, |numbered| {
             let bytes = encode(&event_message(numbered.seq, &numbered.event)).ok();
             let weight = bytes.as_ref().map_or(0, |bytes| bytes.len());
-            encoded.push(bytes);
+            if deliver {
+                encoded.push(bytes);
+            }
             weight
         });
+        if !deliver {
+            return;
+        }
         // `weigh` saw each published event once, in order.
         debug_assert_eq!(encoded.len(), published.len());
         let projection = self
@@ -986,18 +994,9 @@ pub(crate) mod tests {
         let now = Instant::now();
         let window = base();
         let mut subscribers = Subscribers::new(GENERATION);
-        let missing = subscribe(
-            &mut subscribers,
-            &window,
-            eonw::Filter {
-                targets: vec!["p9".into()],
-                ..eonw::Filter::default()
-            },
-            None,
-            now,
-        )
-        .unwrap_err();
+        let missing = subscribe(&mut subscribers, &window, target("p9"), None, now).unwrap_err();
         assert_eq!(missing.code, "unknown-target");
+        assert!(!subscribers.is_tracking());
 
         let peers: Vec<_> = (0..MAX_SUBSCRIBERS)
             .map(|_| {
@@ -1011,15 +1010,10 @@ pub(crate) mod tests {
             })
             .collect::<Result<_, _>>()
             .unwrap();
-        let refused = subscribe(
-            &mut subscribers,
-            &window,
-            eonw::Filter::default(),
-            None,
-            now,
-        )
-        .unwrap_err();
-        assert_eq!(refused.code, "subscriber-limit");
+        for filter in [eonw::Filter::default(), target("p9")] {
+            let refused = subscribe(&mut subscribers, &window, filter, None, now).unwrap_err();
+            assert_eq!(refused.code, "subscriber-limit");
+        }
         // A subscriber that hung up frees its place for the next at once.
         let mut peers: Vec<_> = peers;
         hang_up(peers.pop().unwrap().stream);
@@ -1329,26 +1323,55 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_subscriber_that_hangs_up_leaves_and_the_stream_pauses() {
+    fn disconnecting_last_subscriber_keeps_bounded_replay_and_overflow_falls_back() {
         let now = Instant::now();
-        let window = base();
-        let mut subscribers = Subscribers::new(GENERATION);
-        let peer = subscribe(
-            &mut subscribers,
-            &window,
-            eonw::Filter::default(),
-            None,
-            now,
-        )
-        .unwrap();
+        let (mut window, default) = (base(), eonw::Filter::default());
+        let mut subs = Subscribers::new(GENERATION);
+        let connect = |subs: &mut Subscribers, w: &Projection, after: Option<Resume>| {
+            let mut p = subscribe(subs, w, default.clone(), after, now).unwrap();
+            let SubscriptionMessage::Subscribed(head) = read(&mut p) else {
+                panic!("no SUBSCRIBED");
+            };
+            (p, head)
+        };
+        let check_resume = |subs: &mut Subscribers, w: &Projection, stream: &str, cases| {
+            for (after, expected) in cases {
+                let cursor = Resume {
+                    stream: stream.into(),
+                    seq: after,
+                };
+                let (p, head) = connect(subs, w, Some(cursor));
+                assert_eq!(head.snapshot.is_none(), expected, "after {after}");
+                hang_up(p.stream);
+                subs.turn(w.clone(), now);
+            }
+        };
+        let (peer, initial) = connect(&mut subs, &window, None);
         hang_up(peer.stream);
-        subscribers.turn(window.clone(), now);
-        assert!(subscribers.is_empty());
-        subscribers.idle();
-        assert!(subscribers.events.projection().is_none());
-        // With nobody subscribed, idle keeps it paused.
-        subscribers.idle();
-        assert!(subscribers.events.projection().is_none());
+        subs.turn(window.clone(), now);
+        assert!(subs.is_empty() && subs.is_tracking());
+
+        // Overflow beyond 1024 events with zero subscribers falls back cleanly.
+        for turn in 0..1025 {
+            pane_mut(&mut window, "p4").label = format!("p4  t{turn}");
+            subs.turn(window.clone(), now);
+        }
+        let cases = [(initial.seq, false), (subs.events.seq() - 1024, true)];
+        check_resume(&mut subs, &window, &initial.stream, cases);
+
+        // Overflow beyond 8 MiB with zero subscribers falls back cleanly.
+        let large = large_tabs();
+        let mut flipped = large.clone();
+        crate::events::tests::activate(&mut flipped, "s1", "t2");
+        let mut large_subs = Subscribers::new(GENERATION);
+        let (first, start) = connect(&mut large_subs, &large, None);
+        hang_up(first.stream);
+        large_subs.turn(large.clone(), now);
+        for turn in 0..20 {
+            large_subs.turn(if turn % 2 == 0 { &flipped } else { &large }.clone(), now);
+        }
+        let cases = [(start.seq, false), (large_subs.events.seq() - 5, true)];
+        check_resume(&mut large_subs, &large, &start.stream, cases);
     }
 
     /// A message as the final-sequence tests name it.

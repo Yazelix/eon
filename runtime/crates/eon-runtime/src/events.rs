@@ -1117,10 +1117,9 @@ impl Events {
     }
 
     /// Publishes `next` and numbers the events that turn the last published
-    /// projection into it; the first is the baseline and has none. The
-    /// supervisor publishes every loop turn while it has subscribers. Each
-    /// event is kept at the weight `weigh` gives it, its EONW frame size, and
-    /// the oldest go while more than 1024 are kept or they weigh more than
+    /// projection into it. The first publish sets the baseline and emits none.
+    /// Each event is kept at the weight `weigh` gives it, its EONW frame size,
+    /// and the oldest go while more than 1024 are kept or they weigh more than
     /// 8 MiB.
     pub(super) fn publish(
         &mut self,
@@ -1157,10 +1156,10 @@ impl Events {
         numbered
     }
 
-    /// Stops publishing, as the supervisor does when its last subscriber
-    /// leaves. The turns until the next publish, a new baseline, go
-    /// unobserved, so no cursor from before may resume across them: one
-    /// number is skipped and the retained events dropped.
+    /// Stops publishing, as the supervisor does when the window ends. The
+    /// turns until any later publish go unobserved, so no cursor from before
+    /// may resume across them: one number is skipped and the retained events
+    /// are dropped.
     pub(super) fn pause(&mut self) {
         if self.published.take().is_some() {
             self.seq += 1;
@@ -1177,6 +1176,7 @@ impl Events {
         stream: &str,
         after: u64,
     ) -> Option<impl Iterator<Item = &Numbered>> {
+        self.published.as_ref()?;
         let oldest = self.seq + 1 - self.retained.len() as u64;
         (stream == self.stream && after <= self.seq && after + 1 >= oldest).then(|| {
             self.retained
@@ -2292,10 +2292,11 @@ pub(super) mod tests {
     #[test]
     fn each_event_source_is_its_own_stream() {
         // Two supervisors of one generation, even started together.
-        let (first, second) = (Events::new("g1-0123"), Events::new("g1-0123"));
+        let (mut first, mut second) = (Events::new("g1-0123"), Events::new("g1-0123"));
         assert_ne!(first.stream(), second.stream());
-        let mut first = first;
         first.publish(base(), |_| 0);
+        second.publish(base(), |_| 0);
+        assert!(second.resume(second.stream(), 0).is_some());
         assert!(second.resume(first.stream(), 0).is_none());
     }
 
@@ -2307,10 +2308,11 @@ pub(super) mod tests {
         events.publish(before.clone(), |_| 0);
         events.publish(after.clone(), |_| 0);
         let cursor = events.seq();
-        // The last subscriber leaves; p1 asks and is answered unobserved.
+        // The window ends and the stream pauses, so later changes go unobserved.
         events.pause();
         assert_eq!(events.projection(), None);
         assert!(events.resume(&stream, cursor).is_none());
+        assert!(events.resume(&stream, cursor + 1).is_none());
         // The window ends where it was, so a diff would find nothing.
         assert!(events.publish(after.clone(), |_| 0).is_empty());
         assert!(events.resume(&stream, cursor).is_none());

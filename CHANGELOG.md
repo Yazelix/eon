@@ -80,6 +80,9 @@ names the old key and its replacement.
   (`eon-rel2h`).
 - Boat guest preflight refusals (exit 96) name the failed check in
   `output.log` without printing configuration values or paths (`eon-5yxqj`).
+- `eon events --after` now replays missed events even if every subscriber
+  disconnected. A cursor outside the 1024-event or 8 MiB replay limits still
+  gets a full snapshot (`eon-ox2r3`, EON-C39).
 
 ## v0.2.0 (2026-12-21)
 

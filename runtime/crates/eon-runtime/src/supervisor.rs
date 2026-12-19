@@ -2846,19 +2846,18 @@ impl SupervisorState {
         }
     }
 
-    /// Publishes the changes since it last ran to the subscribers and writes
-    /// to them without waiting; with none, it does nothing (EON-C39). While a Stop is incomplete it
-    /// publishes nothing but still writes, and ends subscribers that hung up
-    /// or went too slow.
+    /// Publishes the changes since it last ran to the replay log and active
+    /// subscribers without waiting. Before the first subscription it does
+    /// nothing (EON-C39). While a Stop is incomplete it publishes nothing but
+    /// still writes, and ends subscribers that hung up or went too slow.
     fn serve_subscribers(&mut self, now: Instant) {
         if self.stopping.is_some() {
             self.subscribers.maintain(now);
-        } else if !self.subscribers.is_empty()
+        } else if self.subscribers.is_tracking()
             && let Some(projection) = self.projection()
         {
             self.subscribers.turn(projection, now);
         }
-        self.subscribers.idle();
     }
 
     /// Follows focus, then polls program status, between control requests
@@ -8504,6 +8503,51 @@ mod tests {
         drop(state);
     }
 
+    /// EON-C39: disconnecting the last reader preserves bounded replay across
+    /// workspace mutations so reconnecting with the saved cursor resumes.
+    #[test]
+    fn last_subscriber_disconnect_resumes_ordered_events_across_gap() {
+        use eon_workspace_protocol::v52::{Resume, SubscriptionMessage};
+        let (root, inputs, mut state, first) = subscribed_window();
+        let (second, messages) = subscribe_window(&mut state, &inputs, &root, "subscribe-2", None);
+        let SubscriptionMessage::Subscribed(initial) = &messages[0] else {
+            panic!("{messages:?}");
+        };
+        crate::subscriptions::tests::hang_up(first);
+        crate::subscriptions::tests::hang_up(second);
+        state.end_turn(Instant::now());
+        assert_eq!(state.subscribers.len(), 0);
+        for (id, name) in [("gap-1", "first"), ("gap-2", "second")] {
+            rename_workspace(&mut state, id, name);
+            state.end_turn(Instant::now());
+        }
+        let cursor = Resume {
+            stream: initial.stream.clone(),
+            seq: initial.seq,
+        };
+        let (_, messages) =
+            subscribe_window(&mut state, &inputs, &root, "resubscribe-1", Some(cursor));
+        let SubscriptionMessage::Subscribed(head) = &messages[0] else {
+            panic!("{messages:?}");
+        };
+        assert_eq!(
+            (head.stream.as_str(), head.seq, head.snapshot.is_none()),
+            (initial.stream.as_str(), initial.seq, true)
+        );
+        let seqs: Vec<_> = messages[1..]
+            .iter()
+            .map(|m| match m {
+                SubscriptionMessage::Event(e) => e.seq,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(seqs, [initial.seq + 1, initial.seq + 2]);
+        assert_eq!(
+            renames(&messages),
+            [Some("first".into()), Some("second".into())]
+        );
+    }
+
     /// A deferred registry action completes on a later turn; the tending
     /// change is published while it waits, then the confirmed rename follows.
     #[test]
@@ -8511,21 +8555,7 @@ mod tests {
         let (root, inputs, mut state, peer) = subscribed_window();
         let control = super::ControlListener::bind(&root.join("eon.sock")).unwrap();
         // Stands in for a change the turn's tending makes.
-        state
-            .workspaces
-            .as_mut()
-            .unwrap()
-            .dispatch(
-                "tend-1",
-                None,
-                Action::Workspace(WorkspaceAction::RenameWorkspace {
-                    workspace: None,
-                    name: "tended".into(),
-                }),
-                |_, _| Ok(Default::default()),
-                |_| Ok(()),
-            )
-            .unwrap();
+        rename_workspace(&mut state, "tend-1", "tended");
         let client = rename_client(&root, peer);
         serve_turn(&control, &mut state, &inputs, &root);
         let (_, held) = client.join().unwrap();
@@ -8536,6 +8566,57 @@ mod tests {
         );
         drop(control);
         drop(state);
+    }
+
+    fn rename_workspace(state: &mut SupervisorState, id: &str, name: &str) {
+        let action = Action::Workspace(WorkspaceAction::RenameWorkspace {
+            workspace: None,
+            name: name.into(),
+        });
+        state
+            .workspaces
+            .as_mut()
+            .unwrap()
+            .dispatch(id, None, action, |_, _| Ok(Default::default()), |_| Ok(()))
+            .unwrap();
+    }
+
+    fn subscribe_window(
+        state: &mut SupervisorState,
+        inputs: &crate::cli::Inputs,
+        root: &Path,
+        id: &str,
+        after: Option<eon_workspace_protocol::v52::Resume>,
+    ) -> (
+        UnixStream,
+        Vec<eon_workspace_protocol::v52::SubscriptionMessage>,
+    ) {
+        let request = super::Request {
+            id: id.into(),
+            caller: None,
+            action: Action::Subscribe {
+                filter: Default::default(),
+                after,
+            },
+        };
+        let Dispatched::Subscribe(subscriber) = super::dispatch(
+            super::Incoming::Request(request),
+            state,
+            inputs,
+            root,
+            root,
+            "g1-00000000000000000000000000000001",
+            None,
+        ) else {
+            panic!("a subscription is served");
+        };
+        state.end_turn(Instant::now());
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        state
+            .subscribers
+            .attach(stream, *subscriber, Instant::now());
+        let messages = subscription_messages(&mut peer);
+        (peer, messages)
     }
 
     /// A pending window with one unfiltered subscriber that has read its
@@ -8556,31 +8637,9 @@ mod tests {
         let registry = workspace.registry().clone();
         let mut state = admission_state(&root, Some(workspace), Vec::new());
         state.registry_worker = Some(crate::session_registry::Worker::start(registry).unwrap());
-        let Dispatched::Subscribe(subscriber) = super::dispatch(
-            super::Incoming::Request(super::Request {
-                id: "subscribe-1".into(),
-                caller: None,
-                action: Action::Subscribe {
-                    filter: Default::default(),
-                    after: None,
-                },
-            }),
-            &mut state,
-            &inputs,
-            &root,
-            &root,
-            "g1-00000000000000000000000000000001",
-            None,
-        ) else {
-            panic!("a subscription is served");
-        };
-        state.end_turn(Instant::now());
-        let (stream, mut peer) = UnixStream::pair().unwrap();
-        state
-            .subscribers
-            .attach(stream, *subscriber, Instant::now());
+        let (peer, messages) = subscribe_window(&mut state, &inputs, &root, "subscribe-1", None);
         assert!(matches!(
-            subscription_messages(&mut peer)[..],
+            messages[..],
             [SubscriptionMessage::Subscribed(_), ..]
         ));
         (root, inputs, state, peer)
