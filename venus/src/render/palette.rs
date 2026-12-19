@@ -135,12 +135,16 @@ palette_fields! {
     quota_icon_codex: QuotaIconCodex = QuotaIconCodex;
     /// Claude quota-provider icon tint.
     quota_icon_claude: QuotaIconClaude = QuotaIconClaude;
-    /// Notice-level resource dots and first quota pace anchor.
+    /// Notice-level resource dots and yellow quota pace anchor.
     load_notice: LoadNotice = AttentionNeedsInput;
-    /// High-level resource dots and middle quota pace anchor.
+    /// High-level resource dots and orange quota pace anchor.
     load_high: LoadHigh = LoadHigh;
-    /// Critical resource dots/outlines and final quota pace anchor.
+    /// Critical resource dots/outlines and red quota pace anchor.
     load_critical: LoadCritical = LoadCritical;
+    /// Deep green quota pace dot with at least 10% of the window to spare.
+    quota_pace_ahead: QuotaPaceAhead = QuotaPaceAhead;
+    /// Lighter green quota dot exactly on pace.
+    quota_pace_on: QuotaPaceOn = QuotaPaceOn;
 }
 macro_rules! calibrated_stops {
     ($($name:ident => ($l:literal, $c:literal, $h:literal, $light:literal, $neutral:literal);)+) => {
@@ -183,6 +187,8 @@ calibrated_stops! {
     QuotaIconClaude => (0.672419625905, 0.130840179137, 38.755907245756, 0.4, false);
     LoadHigh => (0.770159108622, 0.156375850831, 54.819708389055, 0.43, false);
     LoadCritical => (0.670782258360, 0.216543682367, 25.192635240386, 0.43, false);
+    QuotaPaceAhead => (0.699446485475, 0.179901939717, 144.899051489123, 0.40, false);
+    QuotaPaceOn => (0.819058945373, 0.169339307076, 145.149971196888, 0.47, false);
 }
 
 #[derive(Clone, Copy)]
@@ -270,7 +276,8 @@ const PAIRS: &[Pair] = pairs! {
     Surface, 3.0, AttentionFinished => [TerminalFallback, ChromeHighlight, DialogBackground];
     BarPill, 3.0, AttentionIdle => [BarBackground, TabIdle, TabHover, TabSelected];
     Surface, 3.0, AttentionIdle => [TerminalFallback, ChromeHighlight, DialogBackground];
-    Raw, 4.5, AttentionFinished => [TabIdle, BarBackground];
+    Raw, 4.5, QuotaPaceAhead => [TabIdle, BarBackground];
+    Raw, 4.5, QuotaPaceOn => [TabIdle, BarBackground];
     Raw, 4.5, LoadNotice => [TabIdle];
     Raw, 4.5, LoadHigh => [TabIdle];
     Raw, 4.5, LoadCritical => [TabIdle];
@@ -287,9 +294,11 @@ impl Palette {
         }
     }
 
-    /// Window pace thresholds retain their product meaning; load uses the same colors.
-    pub fn quota_pace(&self) -> [(f32, Color); 3] {
+    /// Window pace thresholds retain their product meaning. Adverse anchors also grade load.
+    pub fn quota_pace(&self) -> [(f32, Color); 5] {
         [
+            (-0.10, self.quota_pace_ahead),
+            (0.0, self.quota_pace_on),
             (0.05, self.load_notice),
             (0.10, self.load_high),
             (0.25, self.load_critical),
@@ -941,6 +950,8 @@ mod generated_tests {
             ("load_notice", (255, 196, 87)),
             ("load_high", (255, 150, 70)),
             ("load_critical", (255, 75, 75)),
+            ("quota_pace_ahead", (69, 186, 80)),
+            ("quota_pace_on", (117, 224, 124)),
         ];
         let actual: Vec<_> = dark
             .snapshot()
@@ -969,6 +980,22 @@ mod generated_tests {
         assert_eq!(
             dark.quota_pace(),
             [
+                (
+                    -0.10,
+                    Color {
+                        r: 69,
+                        g: 186,
+                        b: 80
+                    }
+                ),
+                (
+                    0.0,
+                    Color {
+                        r: 117,
+                        g: 224,
+                        b: 124
+                    }
+                ),
                 (
                     0.05,
                     Color {
@@ -1005,6 +1032,19 @@ mod generated_tests {
             let failure = palette.validate().unwrap_err();
             assert!(failure.contains("primary_text"), "{failure}");
             assert!(failure.contains("bar_background"), "{failure}");
+            for green in ["quota_pace_ahead", "quota_pace_on"] {
+                let mut damaged = generate(INPUTS, mode, PAIRS).unwrap();
+                if green == "quota_pace_ahead" {
+                    damaged.quota_pace_ahead = damaged.bar_background;
+                } else {
+                    damaged.quota_pace_on = damaged.bar_background;
+                }
+                let failure = damaged.validate_pace().unwrap_err();
+                assert!(
+                    failure.contains("quota pace"),
+                    "{mode:?} {green}: {failure}"
+                );
+            }
             let impossible = [Pair {
                 foreground: Role::PrimaryText,
                 background: Role::BarBackground,

@@ -802,19 +802,19 @@ in `eon session --json` while Google collection is enabled.
 Each Codex or Claude window shows its remaining percentage; hover lists when
 it resets, in local time, the pace, and whether the reading is old. Missing
 resets stay unknown.
-Chip text stays neutral. A small dot at the right warns when projected quota
-shortfall reaches 5% of its window: yellow, through orange at 10%, to red at
-25%. The neutral capsule outline turns red only at 25% or above. Pace is judged
-only after enough window history has accumulated (at least 10% of the window,
-capped at 4 hours: 30m for 5h, 4h for 7d, and at least 5% used). When a
+Chip text stays neutral. A small dot at the right shows judged quota pace on
+a continuous scale from deep green with at least 10% of the window to spare,
+through lighter green on pace, yellow at 5% projected shortfall, orange at 10%
+and red at 25%. The neutral capsule outline turns red only at 25% or above.
+Pace is judged only after enough window history has accumulated (at least 10%
+of the window, capped at 4 hours: 30m for 5h, 4h for 7d, and at least 5% used). When a
 provider shifts a reset time mid-window, each running Eon window tracks that
 re-anchor in memory across transient reading blips until the window expires; a
 window opened after a reset has already moved does not see the prior reset
 (supervisor-side persistence is tracked in `eon-9mzm5`). An exhausted fresh
 window with a reset (0% remaining) is always judged and keeps at least a yellow
-dot. Judged quota has a green dot when on pace to last until reset and a
-neutral gray dot when projected shortfall is above zero and below 5%. Old,
-reset-less, blocked, unknown, and below-minimum-history readings have none.
+dot. Old, reset-less, blocked, unknown, and below-minimum-history readings
+have none.
 Hover and accessibility explain the grade in words. There is no progress meter.
 Readings say `old` once they are more than an hour old and disappear after 24
 hours. Chips hide one by one under width pressure, the one closest to the tabs

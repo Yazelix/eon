@@ -1729,15 +1729,12 @@ fn push_chip_outline(
 }
 
 fn quota_dot_color(remaining: Option<u8>, pace: Option<f32>) -> Option<SceneColor> {
-    pace.map(|pace| {
-        if pace >= palette::DARK.quota_pace()[0].0 || remaining == Some(0) {
-            quota_pace_color(pace)
-        } else if pace <= 0.0 {
-            palette::DARK.attention_finished
-        } else {
-            palette::DARK.secondary_text
-        }
-    })
+    let floor = if remaining == Some(0) {
+        palette::DARK.quota_pace()[2].0
+    } else {
+        f32::NEG_INFINITY
+    };
+    pace.map(|pace| quota_pace_color(pace.max(floor)))
 }
 
 fn chip_outline_color(critical: bool) -> SceneColor {
@@ -2888,7 +2885,7 @@ impl Renderer {
                 chip_outline_color(
                     quota
                         .pace
-                        .is_some_and(|pace| pace >= palette::DARK.quota_pace()[2].0),
+                        .is_some_and(|pace| pace >= palette::DARK.quota_pace()[4].0),
                 ),
                 self.metrics,
             );
@@ -4909,9 +4906,6 @@ mod tests {
         }
         assert!(contrast_ratio(palette::DARK.primary_text, palette::DARK.tab_idle) >= 4.5);
         assert!(contrast_ratio(palette::DARK.secondary_text, palette::DARK.tab_idle) >= 4.5);
-        for background in [palette::DARK.tab_idle, palette::DARK.bar_background] {
-            assert!(contrast_ratio(palette::DARK.attention_finished, background) >= 4.5);
-        }
         for (shortfall, color) in palette::DARK.quota_pace() {
             assert_eq!(quota_pace_color(shortfall), color);
             assert!(
@@ -4919,20 +4913,39 @@ mod tests {
                 "{shortfall}"
             );
         }
-        // Exhausted quotas near reset stay yellow; a quarter early is full red.
-        assert_eq!(quota_pace_color(-1.0), palette::DARK.load_notice);
+        // Ten percent spare clamps to deep green and a quarter early clamps to red.
+        assert_eq!(quota_pace_color(-1.0), palette::DARK.quota_pace_ahead);
         assert_eq!(quota_pace_color(1.0), palette::DARK.load_critical);
         let rgb = |r, g, b| SceneColor { r, g, b };
-        assert_eq!(quota_pace_color(0.0), palette::DARK.load_notice);
-        assert_eq!(quota_pace_color(0.05), rgb(255, 196, 87));
-        assert_eq!(quota_pace_color(0.10), rgb(255, 150, 70));
-        assert_eq!(quota_pace_color(0.25), rgb(255, 75, 75));
+        for (pace, expected) in [
+            (-0.15, rgb(69, 186, 80)),
+            (-0.10, rgb(69, 186, 80)),
+            (-0.05, rgb(93, 205, 102)),
+            (0.0, rgb(117, 224, 124)),
+            (0.025, rgb(186, 210, 106)),
+            (0.05, rgb(255, 196, 87)),
+            (0.10, rgb(255, 150, 70)),
+            (0.25, rgb(255, 75, 75)),
+        ] {
+            assert_eq!(quota_pace_color(pace), expected, "{pace}");
+        }
         assert_eq!(palette::DARK.load_critical, rgb(255, 75, 75));
-        // More shortfall is never greener, and every shade stays readable on the chip fill.
         let mut previous = quota_pace_color(-1.0);
-        for step in -2500..=2500 {
+        for step in -10000..=10000 {
             let color = quota_pace_color(step as f32 / 10000.0);
-            assert!(color.r >= previous.r && color.g <= previous.g, "{step}");
+            assert!(color.r >= previous.r, "{step}");
+            if step <= 0 {
+                assert!(color.g >= previous.g, "{step}");
+            } else {
+                assert!(color.g <= previous.g, "{step}");
+            }
+            for (channel, prior) in [
+                (color.r, previous.r),
+                (color.g, previous.g),
+                (color.b, previous.b),
+            ] {
+                assert!(channel.abs_diff(prior) <= 1, "{step}");
+            }
             assert!(
                 contrast_ratio(color, palette::DARK.tab_idle) >= 4.5,
                 "{step}"
@@ -4946,15 +4959,25 @@ mod tests {
         for remaining in [Some(1), Some(50), Some(100), None] {
             for (pace, expected) in [
                 (None, None),
-                (Some(-0.25), Some(palette::DARK.attention_finished)),
-                (Some(0.0), Some(palette::DARK.attention_finished)),
-                (Some(0.001), Some(palette::DARK.secondary_text)),
-                (Some(0.049), Some(palette::DARK.secondary_text)),
+                (Some(-0.25), Some(palette::DARK.quota_pace_ahead)),
+                (Some(-0.05), Some(quota_pace_color(-0.05))),
+                (Some(0.0), Some(palette::DARK.quota_pace_on)),
+                (Some(0.001), Some(quota_pace_color(0.001))),
+                (Some(0.025), Some(quota_pace_color(0.025))),
+                (Some(0.049), Some(quota_pace_color(0.049))),
             ] {
                 assert_eq!(quota_dot_color(remaining, pace), expected);
             }
         }
+        for step in 1..50 {
+            let pace = step as f32 / 1000.0;
+            assert_eq!(
+                quota_dot_color(Some(50), Some(pace)),
+                Some(quota_pace_color(pace))
+            );
+        }
         assert_eq!(quota_dot_color(Some(0), None), None, "unjudged quota");
+        // Exhausted quotas near reset stay yellow.
         for pace in [-0.25, 0.0, 0.01, 0.049] {
             assert_eq!(
                 quota_dot_color(Some(0), Some(pace)),
@@ -5060,7 +5083,7 @@ mod tests {
                     Load::Normal,
                     Some(1_009_000),
                     false,
-                    Some(palette::DARK.attention_finished),
+                    Some(palette::DARK.quota_pace_on),
                 ),
                 (
                     Load::Notice,
@@ -9773,7 +9796,7 @@ mod tests {
                         &rectangles,
                         quota.rect,
                         visual,
-                        Some(palette::DARK.attention_finished),
+                        Some(palette::DARK.quota_pace_on),
                     );
                     assert_neutral(
                         renderer
@@ -9933,20 +9956,15 @@ mod tests {
                         50,
                         Some(1_009_000),
                         false,
-                        Some(palette::DARK.attention_finished),
+                        Some(palette::DARK.quota_pace_on),
                     ), // On pace.
                     (
                         50,
                         Some(1_008_000),
                         false,
-                        Some(palette::DARK.attention_finished),
+                        Some(palette::DARK.quota_pace_ahead),
                     ), // Comfortably under pace.
-                    (
-                        50,
-                        Some(1_009_180),
-                        false,
-                        Some(palette::DARK.secondary_text),
-                    ), // Slightly over pace.
+                    (50, Some(1_009_180), false, Some(quota_pace_color(0.02))), // Slightly over pace.
                     (50, Some(1_009_450), false, Some(quota_pace_color(0.05))),
                     (50, Some(1_009_900), false, Some(quota_pace_color(0.10))),
                     (50, Some(1_011_250), false, Some(quota_pace_color(0.25))),
