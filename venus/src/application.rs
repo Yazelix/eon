@@ -8023,8 +8023,12 @@ fn window_title<'a>(scene_title: Option<&'a str>, render_notice: Option<&'a str>
         .unwrap_or("Venus")
 }
 
+/// Writes one line in one write, so the supervisor log never splits it.
 fn report(message: impl std::fmt::Display) {
-    let _ = writeln!(io::stderr().lock(), "venus: {message}");
+    let line = format!("venus: {message}\n");
+    #[cfg(test)]
+    tests::REPORTED.with_borrow_mut(|lines| lines.push(line.clone()));
+    let _ = io::stderr().write_all(line.as_bytes());
 }
 
 /// Writes a diagnostics-only workspace event to `report` and consumes it; returns any other.

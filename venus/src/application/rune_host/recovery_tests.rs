@@ -366,6 +366,62 @@ fn replaced(software: bool) -> (rune::Runtime<Host>, [FrameTarget; 2]) {
 }
 
 #[test]
+fn each_drawn_renderer_records_its_adapter_and_a_discarded_one_does_not() {
+    let records = || crate::application::tests::REPORTED.take().into_iter();
+    let is_gpu = |line: &String| line.starts_with("venus: gpu adapter {");
+    // The first renderer and its device-loss replacement record one line each.
+    let (mut rt, _) = replaced(false);
+    let renderer = &rt.state.app.window.as_ref().unwrap().renderer;
+    let line = gpu_adapter_line(&renderer.adapter_info());
+    let line = format!("venus: gpu adapter {line}\n");
+    let recorded: Vec<_> = records().filter(is_gpu).collect();
+    assert_eq!(recorded, [line.clone(), line]);
+    // A renderer that setup discards, as when the device is lost just after it assembles, records none.
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let mut ui = rune::render::Renderer::new(&device, format);
+    let target = rune::render::Offscreen::with_format(&device, 320, 240, format);
+    let (gpu, surface) = ((&device, &queue), ((320, 240), &target));
+    offscreen_frame(gpu, &mut ui, &mut rt, surface, (0.0, false), |frame| {
+        let lost = Host::renderer_ready_with(frame, |f, size_scale, fonts, look| {
+            drop(hosted_renderer(f, size_scale, fonts, look)?);
+            Err("the Venus GPU device was lost during renderer setup".into())
+        });
+        assert!(lost.is_err());
+    });
+    assert!(rt.state.failed && records().filter(is_gpu).count() == 0);
+}
+
+#[test]
+fn a_first_window_that_fails_initial_grid_admission_records_no_adapter() {
+    let mut host =
+        super::tests::host_before_window(&["unused-orbit.sock"], "stdin-focus-v2", || {});
+    (host.app.initial_scale_pending, host.app.columns) = (true, Some(900));
+    host.fonts = Some(FontSetup::with_directories(&host.app.fonts, None).unwrap());
+    // Geometry that arrives before the window applies as the window installs, past the grid limit.
+    host.apply_geometry(Geometry {
+        size: (320, 240),
+        scale: 2.0,
+        has_output: true,
+    });
+    let mut rt = rune::Runtime::new(host, view, (320.0, 240.0), rune::Env::new(true, 1.0));
+    rt.set_srgb_blend(false);
+    install(&mut rt, wgpu::TextureFormat::Bgra8Unorm);
+    assert!(rt.state.failed && rt.state.app.window.is_none());
+    let failure = rt.state.failure.get().unwrap_or_default();
+    assert!(
+        failure.starts_with("initial terminal dimensions exceed"),
+        "{failure}"
+    );
+    let reported = crate::application::tests::REPORTED.take();
+    assert!(
+        !reported
+            .iter()
+            .any(|line| line.starts_with("venus: gpu adapter"))
+    );
+}
+
+#[test]
 fn every_short_recovery_order_preserves_input_admission() {
     fn permute(word: &mut [Event], index: usize, check: &mut impl FnMut(&[Event])) {
         if index == word.len() {

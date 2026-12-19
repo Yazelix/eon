@@ -47,7 +47,9 @@ pub use managed_environment::{
     update_target_configured,
 };
 pub use quota::{AgyCheck, AgyVersion, agy_version_check};
-pub use report::{CallerBuild, DiagnosticWindow, ReportFacts, diagnostic_window, report_facts};
+pub use report::{
+    CallerBuild, DiagnosticWindow, GpuAdapter, ReportFacts, diagnostic_window, report_facts,
+};
 pub use slots::{SlotClass, SlotPolicy};
 pub use supervisor::configuration_directory;
 pub use workspace::error_json;

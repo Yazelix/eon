@@ -44,7 +44,7 @@ pub(crate) fn run(
 ) -> u8 {
     let diagnostics = doctor::Diagnostics::collect(&arguments[0], invoked, inputs, true);
     let checks = diagnostics.human();
-    let facts = eon_runtime::report_facts(inputs, diagnostics.window);
+    let facts = &diagnostics.facts;
     let install = match &diagnostics.installation.error {
         Some(reason) => Err(reason.as_str()),
         None => Ok(diagnostics.installation.kind),
@@ -55,7 +55,7 @@ pub(crate) fn run(
         linux_distribution(OS_RELEASE)
     };
     let report = assemble(
-        &facts,
+        facts,
         install,
         distribution,
         &diagnostics.compositor,
@@ -105,6 +105,10 @@ fn assemble(
         Ok(warnings) => fenced("text", &warnings.join("\n")),
         Err(reason) => unknown(reason),
     };
+    let gpu = facts.gpu.as_ref().map_or("unknown".into(), |gpu| {
+        let software = if gpu.software { "yes" } else { "no" };
+        format!("{}, software rendering: {software}", gpu.summary())
+    });
     let log = match &facts.log {
         Ok((path, tail)) => fenced("text", &format!("{}\n{tail}", path.display())),
         Err(reason) => unknown(reason),
@@ -125,7 +129,7 @@ fn assemble(
 ### Compositor
 {compositor}
 ### GPU and driver
-not detected yet; please fill in
+{gpu}
 ### Configuration warnings
 {warnings}
 ### Doctor results
@@ -1659,6 +1663,7 @@ mod tests {
             versions: Ok("eon 0.1.0\n".into()),
             window: Ok(None),
             log: Ok((PathBuf::from("/tmp/eon.log"), String::new())),
+            gpu: None,
         };
         let report = assemble(
             &facts,
@@ -1687,6 +1692,7 @@ mod tests {
             versions: Err("no versions".into()),
             window: Ok(None),
             log: Err("no log\nsecond".into()),
+            gpu: None,
         };
         let report = assemble(
             &facts,
@@ -1711,6 +1717,7 @@ mod tests {
             versions: Ok("eon 0.1.0\n".into()),
             window: Ok(None),
             log: Err("no log".into()),
+            gpu: None,
         };
         let report = assemble(
             &facts,

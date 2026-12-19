@@ -1695,6 +1695,8 @@ fn doctor_reports_offline_findings_without_leaking_or_changing_inputs() {
         assert_eq!(doctor_result(&healthy, id)["status"], "PASS", "{id}");
     }
     assert_eq!(doctor_result(&healthy, "gpu")["status"], "WARN");
+    let unknown = "The GPU adapter is unknown.";
+    assert_eq!(doctor_result(&healthy, "gpu")["message"], unknown);
     assert_eq!(doctor_result(&healthy, "terminal")["status"], "WARN");
     assert_eq!(doctor_result(&healthy, "install")["status"], "WARN");
     assert_eq!(doctor_result(&healthy, "update")["status"], "WARN");
@@ -2526,7 +2528,7 @@ fn report_prints_a_redacted_bug_report_without_preparing_anything() {
             format!("### Install route\n{install}\n"),
             format!("### Distribution\n{distribution}\n"),
             format!("### Compositor\n{compositor}\n"),
-            "### GPU and driver\nnot detected yet; please fill in\n".to_owned(),
+            "### GPU and driver\nunknown\n".to_owned(),
             "### Configuration warnings\n```text\neon: ignoring unknown setting \
              terminal.future_border_width in ~/.config/eon/config.toml\n```\n"
                 .to_owned(),
@@ -2821,6 +2823,40 @@ fn report_inside_eon_never_asks_a_supervisor_about_its_caller() {
     assert!(report.contains("orphaned caller log"), "{report}");
     assert!(!report.contains("unrelated live peer log"), "{report}");
     assert!(report.contains("### Window\nnone running\n"), "{report}");
+
+    // After an in-place update only the generation's older log holds its adapter record. The
+    // live peer's record is another window's.
+    let record = |name: &str, device_type: &str, software: bool| {
+        let record = serde_json::json!({"name": name, "device_type": device_type,
+            "backend": "Vulkan", "driver": "", "driver_info": "", "software": software});
+        format!("venus: gpu adapter {record}\n")
+    };
+    let older = logs.join(format!("{caller_generation}-900-1.log"));
+    let intel = record("Intel\u{1b}\n(TGL GT1)", "IntegratedGpu", false);
+    fs::write(&older, intel).unwrap();
+    let peer = record("NVIDIA GeForce RTX 3070", "DiscreteGpu", false);
+    fs::write(logs.join(format!("{current}-2000-1.log")), peer).unwrap();
+    let gpu = doctor_result(&eon(&["doctor", "--json"]), "gpu");
+    assert_eq!(gpu["status"], "PASS", "{gpu}");
+    let pass = "Eon draws on Intel(TGL GT1) (IntegratedGpu, Vulkan).";
+    assert_eq!(gpu["message"], pass);
+    let report = stdout(&eon(&["report"])).to_owned();
+    let section =
+        "### GPU and driver\nIntel(TGL GT1) (IntegratedGpu, Vulkan), software rendering: no\n";
+    assert!(report.contains(section), "{report}");
+    // Device-loss recovery onto a software adapter after the update records into the newest
+    // log, whose record outranks the older log's.
+    let newest = logs.join(format!("{caller_generation}-1000-1.log"));
+    let mut log = fs::OpenOptions::new().append(true).open(newest).unwrap();
+    log.write_all(record("llvmpipe (LLVM 19)", "Cpu", true).as_bytes())
+        .unwrap();
+    let doctor = stdout(&eon(&["doctor"])).to_owned();
+    assert!(doctor.contains("WARN gpu — Eon draws in software on llvmpipe (LLVM 19) (Cpu, Vulkan).\n  Fix  Install or enable the hardware GPU driver for Eon. Software rendering is slower.\n"), "{doctor}");
+    let leaked = doctor.contains(root.to_str().unwrap()) || doctor.contains(".log");
+    assert!(!leaked, "{doctor}");
+    let report = stdout(&eon(&["report"])).to_owned();
+    let software = "(Cpu, Vulkan), software rendering: yes\n";
+    assert!(report.contains(software), "{report}");
     fs::remove_dir_all(root).unwrap();
 }
 

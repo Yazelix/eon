@@ -4,7 +4,7 @@
 
 use super::{
     generation::valid_generation, managed_environment::nonempty_environment_path,
-    supervisor::effective_uid,
+    report::GpuAdapter, supervisor::effective_uid,
 };
 use std::{
     collections::HashSet,
@@ -109,7 +109,8 @@ impl DiagnosticLog {
     }
 
     /// Copies a child's stderr verbatim to the log and to the supervisor's
-    /// stderr until every writer closes it.
+    /// stderr until every writer closes it. The log gets whole lines, so a
+    /// concurrent record never lands inside one.
     pub(super) fn relay(
         self: &Arc<Self>,
         mut stderr: impl Read + Send + 'static,
@@ -119,16 +120,31 @@ impl DiagnosticLog {
             .name("eon-diagnostic-relay".into())
             .spawn(move || {
                 let mut buffer = [0; 8192];
+                let mut pending = Vec::new();
                 loop {
                     match stderr.read(&mut buffer) {
-                        Ok(0) => return,
+                        Ok(0) => break,
                         Ok(count) => {
-                            log.append(&buffer[..count], false);
+                            pending.extend_from_slice(&buffer[..count]);
+                            // A line longer than the buffer goes out in pieces.
+                            let whole = match pending.iter().rposition(|&byte| byte == b'\n') {
+                                Some(end) => end + 1,
+                                None if pending.len() >= buffer.len() => pending.len(),
+                                None => 0,
+                            };
+                            // Log first, so a blocked stderr cannot hold back a whole line.
+                            if whole > 0 {
+                                log.append(&pending[..whole], false);
+                                pending.drain(..whole);
+                            }
                             let _ = io::stderr().write_all(&buffer[..count]);
                         }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                        Err(_) => return,
+                        Err(_) => break,
                     }
+                }
+                if !pending.is_empty() {
+                    log.append(&pending, false);
                 }
             })
     }
@@ -356,19 +372,31 @@ fn log_fields(name: &str) -> Option<(&str, u64, u32, u32)> {
     Some((generation, seconds, pid, sequence))
 }
 
-/// The newest of the Eon logs `names` that `generation` wrote, else the newest of all.
-fn newest_log_name<'a>(names: &[&'a str], generation: Option<&str>) -> Option<&'a str> {
-    let newest = |of: Option<&str>| {
-        names
-            .iter()
-            .filter_map(|name| Some((log_fields(name)?, *name)))
-            .filter(|((written, ..), _)| of.is_none_or(|of| of == *written))
-            .max_by_key(|((_, seconds, pid, sequence), _)| (*seconds, *pid, *sequence))
-            .map(|(_, name)| name)
-    };
-    generation
-        .and_then(|generation| newest(Some(generation)))
-        .or_else(|| newest(None))
+/// The Eon logs `names` that `generation` wrote, newest first. With `fallback`, a generation
+/// that wrote none, or none at all, takes the generation that wrote the newest log.
+fn generation_logs<'a>(
+    names: &[&'a str],
+    generation: Option<&str>,
+    fallback: bool,
+) -> Vec<&'a str> {
+    let mut logs: Vec<_> = names
+        .iter()
+        .filter_map(|name| Some((log_fields(name)?, *name)))
+        .collect();
+    logs.sort_by_key(|((_, seconds, pid, sequence), _)| {
+        std::cmp::Reverse((*seconds, *pid, *sequence))
+    });
+    let wanted = generation
+        .filter(|generation| logs.iter().any(|((written, ..), _)| written == generation))
+        .or_else(|| {
+            logs.first()
+                .filter(|_| fallback)
+                .map(|((written, ..), _)| *written)
+        });
+    logs.into_iter()
+        .filter(|((written, ..), _)| Some(*written) == wanted)
+        .map(|(_, name)| name)
+        .collect()
 }
 
 /// The last `lines` lines of `text`.
@@ -380,12 +408,17 @@ fn tail(text: &str, lines: usize) -> String {
         .collect()
 }
 
-/// The newest supervisor log of `generation`, else the newest of any, with its last
-/// `lines` lines. It reads the log directory without creating or pruning anything.
+/// The newest supervisor log of `generation`, else with `fallback` the newest of any, its last
+/// `lines` lines and the GPU adapter its generation's logs last record. It creates and prunes
+/// nothing, and reads nothing without a `generation` or `fallback`.
 pub(super) fn newest_log(
     generation: Option<&str>,
+    fallback: bool,
     lines: usize,
-) -> Result<(PathBuf, String), String> {
+) -> Result<(PathBuf, String, Option<GpuAdapter>), String> {
+    if generation.is_none() && !fallback {
+        return Err("no calling window".into());
+    }
     let directory = state_directory()
         .map(|state| state.join("logs"))
         .ok_or("neither XDG_STATE_HOME nor HOME is an absolute path")?;
@@ -397,22 +430,33 @@ pub(super) fn newest_log(
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let path = directory.join(
-        newest_log_name(&names, generation)
-            .ok_or_else(|| format!("no supervisor log in {}", directory.display()))?,
-    );
+    let mut logs = generation_logs(&names, generation, fallback)
+        .into_iter()
+        .map(|name| directory.join(name));
+    let path = logs
+        .next()
+        .ok_or_else(|| format!("no supervisor log in {}", directory.display()))?;
+    let text = read_log(&path)?;
+    // After an in-place update the generation's new log has no record: the new supervisor
+    // keeps the running Venus, which records its adapter only when it builds a renderer.
+    let gpu = GpuAdapter::last_in(&text)
+        .or_else(|| logs.find_map(|path| GpuAdapter::last_in(&read_log(&path).ok()?)));
+    Ok((path, tail(&text, lines), gpu))
+}
+
+/// The last `LOG_BYTES` of the log at `path`, which no log outgrows.
+fn read_log(path: &Path) -> Result<String, String> {
     let mut file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path)
+        .open(path)
         .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
     let length = file.metadata().map_or(0, |metadata| metadata.len());
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(length.saturating_sub(LOG_BYTES)))
         .and_then(|_| file.take(LOG_BYTES).read_to_end(&mut bytes))
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let text = tail(&String::from_utf8_lossy(&bytes), lines);
-    Ok((path, text))
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn prune_orbit(directory: &Path, keep: usize) {
@@ -499,14 +543,22 @@ pub(super) fn bench_tracing() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiagnosticLog, LOG_BYTES, create, create_at, newest_log_name, prune, tail};
+    use super::{
+        DiagnosticLog, GpuAdapter, LOG_BYTES, create, create_at, generation_logs, prune, tail,
+    };
     use std::{
         fs::{self, File},
+        io::{self, Read},
         os::unix::fs::{PermissionsExt, symlink},
         path::Path,
+        sync::Arc,
     };
 
     const GENERATION: &str = "g1-0123456789abcdef0123456789abcdef";
+
+    fn newest_log_name<'a>(names: &[&'a str], generation: Option<&str>) -> Option<&'a str> {
+        generation_logs(names, generation, true).first().copied()
+    }
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -597,6 +649,12 @@ mod tests {
         );
         assert_eq!(pick(None), Some(newest.as_str()));
         assert_eq!(newest_log_name(&["notes.log"], None), None);
+        // Without fallback, as for doctor, only the generation's own logs count, newest first.
+        let strict = |generation| generation_logs(&names, generation, false);
+        let own = ["100-9", "100-7", "99-50"].map(|name| format!("{GENERATION}-{name}.log"));
+        assert_eq!(strict(Some(GENERATION)), own);
+        assert!(strict(Some("g1-00000000000000000000000000000000")).is_empty());
+        assert!(strict(None).is_empty());
 
         assert_eq!(tail("a\nb\nc\n", 2), "b\nc\n");
         assert_eq!(tail("a\nb", 5), "a\nb\n");
@@ -640,6 +698,34 @@ mod tests {
             log.record(&"y".repeat(1000));
         }
         assert!(fs::metadata(&path).unwrap().len() <= LOG_BYTES);
+    }
+
+    #[test]
+    fn relayed_lines_stay_whole_when_a_record_arrives_between_reads() {
+        /// Reads `fragments` one at a time, and the supervisor records before each read.
+        struct Fragments(Arc<DiagnosticLog>, std::vec::IntoIter<&'static [u8]>);
+        impl Read for Fragments {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.0.record("supervisor note");
+                let fragment = self.1.next().unwrap_or_default();
+                buffer[..fragment.len()].copy_from_slice(fragment);
+                Ok(fragment.len())
+            }
+        }
+        let root = crate::test_support::TempDir::new();
+        let log = DiagnosticLog::open_in(Ok(root.join("logs")), GENERATION, "eon");
+        let gpu = r#"venus: gpu adapter {"name":"Intel","device_type":"IntegratedGpu","backend":"Vulkan","driver":"","driver_info":"","software":false}"#;
+        let (head, rest) = gpu.as_bytes().split_at(30);
+        let fragments = vec![&[b'x'; 8192][..], head, rest, &b"\nvenus: unended"[..]];
+        let reader = Fragments(Arc::clone(&log), fragments.into_iter());
+        log.relay(reader).unwrap().join().unwrap();
+        let path = fs::read_dir(root.join("logs")).unwrap().next().unwrap();
+        let text = fs::read_to_string(path.unwrap().path()).unwrap();
+        assert!(text.contains(&format!("{gpu}\n")), "{text}");
+        let after = text.split(&"x".repeat(8192)).nth(1).unwrap_or_default();
+        assert!(after.find(" supervisor note") < after.find("venus"));
+        assert!(text.ends_with("supervisor note\nvenus: unended"), "{text}");
+        assert!(GpuAdapter::last_in(&text).is_some_and(|gpu| gpu.summary().starts_with("Intel")));
     }
 
     #[test]

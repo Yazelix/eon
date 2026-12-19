@@ -186,7 +186,9 @@ names its socket. CLI JSON names a session `session` and a terminal
     Results omit file paths, subprocess output, configuration source and
     environment values; `quota` may name agy's version, as three numbers parsed
     from its version report. The display result may include a single-line
-    compositor name from `XDG_CURRENT_DESKTOP`.
+    compositor name from `XDG_CURRENT_DESKTOP`. The gpu result may name, as
+    single-line text, the adapter, device type, backend and driver that Venus
+    last recorded in the window's supervisor log.
 
     Both modes exit 0 if there are no failed checks, 1 if a check fails or
     stdout cannot be written, and 2 for invalid syntax. A closed stdout pipe
@@ -249,6 +251,7 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`;
   `eon --skill`: `eon-ivge0`, whose commit is its revision;
   `eon report`: `eon-8uxif`, whose commit is its revision.
+  The gpu result: `eon-1irbw`, whose commit is its revision.
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
     (`6818aee17b131b4156515c0cf3f0067020558b0f`). It is pre-Bend candidate

@@ -9,6 +9,11 @@ mod retry;
 mod selection;
 mod shortcuts;
 
+std::thread_local! {
+    /// The lines `report` wrote on this thread.
+    pub(super) static REPORTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The probe window's generation, which the Reserved Stop carries.
 pub(super) const GENERATION_G7: &str = "g1-00000000000000000000000000000007";
 

@@ -975,4 +975,18 @@ fn hosted_renderer_emits_gpu_bench_trace_row() {
     info.device_type = wgpu::DeviceType::DiscreteGpu;
     let (_, gpu) = crate::transport::capture_bench_trace(|| trace_gpu(&info));
     assert_eq!(gpu, [("gpu".into(), format!("software=false {info:?}"))]);
+    // The supervisor-log record stays one JSON line whatever the driver reports.
+    (info.name, info.driver) = ("llvm\npipe".into(), String::new());
+    info.device_type = wgpu::DeviceType::Cpu;
+    let line = gpu_adapter_line(&info);
+    let expected = serde_json::json!({"name": "llvm\npipe", "device_type": "Cpu",
+        "backend": "Vulkan", "driver": "", "driver_info": info.driver_info, "software": true});
+    assert!(!line.contains('\n'), "{line}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+        expected
+    );
+    (info.device_type, info.backend) = (wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Metal);
+    let line = gpu_adapter_line(&info);
+    assert!(line.contains(r#""backend":"Metal""#) && line.contains(r#""software":false"#));
 }

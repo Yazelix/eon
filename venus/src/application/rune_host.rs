@@ -2,7 +2,7 @@
 
 use super::clipboard::{self, Outcome, Selection};
 use super::*;
-use crate::render::{RenderTimings, slot_scene};
+use crate::render::{RenderTimings, gpu_adapter_line, slot_scene};
 use crate::rune_candidate::{
     Failure, SlotGeometry, dialog,
     rune_host::{
@@ -1299,6 +1299,7 @@ impl Host {
                 }
             };
             f.rt.state.app.adapter_replaced(gpu, renderer.software);
+            let adapter = gpu_adapter_line(&renderer.adapter_info());
             f.rt.state.frames.timings.borrow_mut().started = false;
             renderer.enable_workspace_slots(icon);
             if headings {
@@ -1321,6 +1322,10 @@ impl Host {
                 rune::text::lend(&mut f.rt.text, || {
                     f.rt.state.create_window(renderer, geometry);
                 });
+            }
+            // A first window that fails initial admission discards its renderer unrecorded.
+            if f.rt.state.app.window.is_some() {
+                report(format_args!("gpu adapter {adapter}"));
             }
         }
         Ok(())

@@ -2163,10 +2163,13 @@ fields.
 
 Run `eon doctor` from the affected Eon terminal or from the desktop shell if
 Eon cannot open. It checks the installation and caller build, configuration,
-terminfo, display, editor, local update route and, when `[bar] widgets`
-selects Google quota, whether agy runs and which version it reports. Each
-WARN or FAIL has a fix line. The GPU result is unknown until Eon can identify the
-adapter Venus uses. Doctor itself runs offline and leaves the setup as it found
+terminfo, display, GPU adapter, editor, local update route and, when
+`[bar] widgets` selects Google quota, whether agy runs and which version it
+reports. Each WARN or FAIL has a fix line. The GPU check names the adapter,
+device type, backend and driver that Venus last recorded in the calling window's
+supervisor log. A hardware adapter passes, a software (CPU) adapter such as
+lavapipe warns, and the result is unknown outside Eon, or when the window has
+no record yet. Doctor itself runs offline and leaves the setup as it found
 it; for the Google check it runs your own `agy --version`. The window reads agy
 from the PATH it started with; doctor checks the agy on this terminal's PATH.
 
@@ -2187,8 +2190,9 @@ arguments. A consumer that closes stdout early leaves the checks' exit status in
 - **A window closed on its own:** each Eon or eonbase supervisor keeps a log
   in `$XDG_STATE_HOME/eon/logs` (`~/.local/state/eon/logs` by default), named
   `GENERATION-SECONDS-PID.log` (`GENERATION-SECONDS-PID.N.log` when an update
-  reopens the log within the same second). It records when the window started and how it
-  exited, with its error output and any crash backtrace, when terminals exit on
+  reopens the log within the same second). It records when the window started
+  and how it exited, with its error output and any crash backtrace, the GPU
+  adapter Venus draws on each time it sets up rendering, when terminals exit on
   their own (exit code, `128 + signal` with the signal number, Orbit's exit
   status or signal when Orbit exits without publishing a result, or unknown
   status when Orbit's exit cannot be observed), and how long each tab close
@@ -2236,14 +2240,15 @@ Run `eon report` from the window that failed, read it, then paste it. It prints
 the bug form's fields as Markdown: `eon versions`, the window from
 `eon window ls --json` without the window's name or busy terminals' names
 (outside Eon, the `w-default` window), the install route, distribution,
-compositor, configuration warnings, Doctor results and the last 40 lines of the newest
+compositor, the GPU and driver from the log's adapter record, configuration
+warnings, Doctor results and the last 40 lines of the newest
 supervisor log, which it names. A part it cannot determine reads `unknown`. It
 shows paths under your home as `~` and removes long environment values (8 bytes
 or more), except `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, the XDG base
 directories under your home (shown as `~` paths) and Eon's `EON_*` identifiers,
 and writes your user name as `[user]`. It reads no terminal content, but the log
 tail may still hold other private text, so read it before you share. Fill in the
-GPU, the exact steps, and the expected and actual results yourself, and attach
+exact steps, and the expected and actual results yourself, and attach
 the whole log when asked. Commands offers it as **Show bug report**.
 
 ### Naming a pane

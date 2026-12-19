@@ -1806,11 +1806,11 @@ impl Renderer {
     }
 
     pub fn frame_adapter(&self) -> String {
-        format!(
-            "software={} {:?}",
-            self.software,
-            self.device.adapter_info()
-        )
+        format!("software={} {:?}", self.software, self.adapter_info())
+    }
+
+    pub(crate) fn adapter_info(&self) -> wgpu::AdapterInfo {
+        self.device.adapter_info()
     }
 
     fn card_stroke_width(&self) -> f32 {
@@ -4365,6 +4365,19 @@ fn trace_gpu(adapter_info: &wgpu::AdapterInfo) {
             adapter_info.device_type == wgpu::DeviceType::Cpu
         ),
     );
+}
+
+/// The one-line JSON adapter record that `eon doctor` and `eon report` read (EON-C1).
+pub(crate) fn gpu_adapter_line(info: &wgpu::AdapterInfo) -> String {
+    serde_json::json!({
+        "name": info.name,
+        "device_type": format!("{:?}", info.device_type),
+        "backend": format!("{:?}", info.backend),
+        "driver": info.driver,
+        "driver_info": info.driver_info,
+        "software": info.device_type == wgpu::DeviceType::Cpu,
+    })
+    .to_string()
 }
 
 fn clear_color(color: SceneColor, background_opacity: f32, srgb_target: bool) -> wgpu::Color {

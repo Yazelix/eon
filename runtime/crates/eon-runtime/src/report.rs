@@ -9,6 +9,7 @@ use super::{
     supervisor::{base_runtime_directory, window_runtime_directory},
     windows::listed_window,
 };
+use serde::Deserialize;
 use std::path::PathBuf;
 
 /// How many lines of the supervisor log the report shows. It stays fixed so that maintainers
@@ -23,9 +24,53 @@ pub struct ReportFacts {
     /// its labels (window name, busy terminals' names): the caller's generation, else the
     /// window's one running generation; none when none is running.
     pub window: Result<Option<String>, String>,
-    /// The newest supervisor log of the caller's window generation, else the newest of any,
-    /// with its last lines.
+    /// The newest supervisor log of the caller's window generation, else for the report the
+    /// newest of any, with its last lines. Doctor reads only the caller's generation.
     pub log: Result<(PathBuf, String), String>,
+    /// The adapter Venus last recorded in that generation's logs.
+    pub gpu: Option<GpuAdapter>,
+}
+
+/// The adapter Venus draws on, as its `venus: gpu adapter` supervisor-log line records it.
+#[derive(Debug, Deserialize)]
+pub struct GpuAdapter {
+    name: String,
+    device_type: String,
+    backend: String,
+    driver: String,
+    driver_info: String,
+    pub software: bool,
+}
+
+impl GpuAdapter {
+    /// The last record in `log` that parses, without the control characters and line breaks
+    /// a driver may put in its strings, so it prints as one line (EON-C1).
+    pub(super) fn last_in(log: &str) -> Option<Self> {
+        let mut gpu: Self = log.lines().rev().find_map(|line| {
+            serde_json::from_str(line.strip_prefix("venus: gpu adapter ")?).ok()
+        })?;
+        for field in [
+            &mut gpu.name,
+            &mut gpu.device_type,
+            &mut gpu.backend,
+            &mut gpu.driver,
+            &mut gpu.driver_info,
+        ] {
+            field.retain(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'));
+        }
+        Some(gpu)
+    }
+
+    /// The adapter on one line, leaving out the driver fields it leaves empty, as Metal does.
+    pub fn summary(&self) -> String {
+        let mut details = format!("{}, {}", self.device_type, self.backend);
+        for (label, value) in [("driver", &self.driver), ("driver info", &self.driver_info)] {
+            if !value.is_empty() {
+                details += &format!(", {label} {value}");
+            }
+        }
+        format!("{} ({details})", self.name)
+    }
 }
 
 pub(super) struct ListedWindow {
@@ -44,6 +89,8 @@ pub struct DiagnosticWindow {
     pub caller_build: CallerBuild,
     caller_generation: Option<String>,
     listed: Result<Option<ListedWindow>, String>,
+    /// The report's facts may come from a window other than the caller's.
+    fallback: bool,
 }
 
 /// Identify the report's window from local records. Wire-level caller validation
@@ -91,6 +138,7 @@ pub fn diagnostic_window(inputs: &Inputs, include_default: bool) -> DiagnosticWi
         caller_build,
         caller_generation,
         listed,
+        fallback: include_default,
     }
 }
 
@@ -104,11 +152,48 @@ pub fn report_facts(inputs: &Inputs, window: DiagnosticWindow) -> ReportFacts {
                 .and_then(Option::as_ref)
                 .map(|window| window.generation.as_str())
         }),
+        window.fallback,
         LOG_LINES,
     );
+    let (log, gpu) = match log {
+        Ok((path, tail, gpu)) => (Ok((path, tail)), gpu),
+        Err(reason) => (Err(reason), None),
+    };
     ReportFacts {
         versions: versions(inputs),
         window: window.listed.map(|window| window.map(|window| window.json)),
         log,
+        gpu,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GpuAdapter;
+
+    #[test]
+    fn the_last_adapter_record_that_parses_wins_and_prints_as_one_line() {
+        let record = |name: &str, device_type: &str, driver: &str, software: bool| {
+            let record = serde_json::json!({"name": name, "device_type": device_type,
+                "backend": "Vulkan", "driver": driver, "driver_info": "Mesa 25.1",
+                "software": software});
+            format!("venus: gpu adapter {record}\n")
+        };
+        let hardware = record("Intel(R) Graphics", "IntegratedGpu", "Intel", false);
+        let software = record("llvmpipe (LLVM 19)", "Cpu", "llvmpipe", true);
+        assert!(GpuAdapter::last_in("12:00 supervisor started\nvenus: lost\n").is_none());
+        let gpu = GpuAdapter::last_in(&hardware).unwrap();
+        let summary =
+            "Intel(R) Graphics (IntegratedGpu, Vulkan, driver Intel, driver info Mesa 25.1)";
+        assert!(!gpu.software && gpu.summary() == summary, "{gpu:?}");
+        // Recovery's later record wins. A cut or malformed line after it does not replace it.
+        let cut = "venus: gpu adapter {\"name\":\"cut\nvenus: gpu adapter []\n";
+        let log = format!("{hardware}12:01 supervisor note\n{software}{cut}");
+        let gpu = GpuAdapter::last_in(&log).unwrap();
+        assert!(gpu.software && gpu.name.starts_with("llvmpipe"), "{gpu:?}");
+        // Driver strings lose control characters and line breaks. Metal's empty fields drop out.
+        let metal = r#"venus: gpu adapter {"name":"Apple\u001b M2\nPASS\u2028","device_type":"IntegratedGpu","backend":"Metal","driver":"","driver_info":"\r","software":false}"#;
+        let gpu = GpuAdapter::last_in(metal).unwrap();
+        assert_eq!(gpu.summary(), "Apple M2PASS (IntegratedGpu, Metal)");
     }
 }

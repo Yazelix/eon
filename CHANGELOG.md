@@ -14,6 +14,10 @@ names the old key and its replacement.
   (`eon-h8i4k`, VEN-C21).
 - Stale Agents sidebar row details on a dark translucent card stay readable at
   4.5:1 contrast over a light window or white desktop (`eon-stdso`, VEN-C30).
+- eon doctor and eon report now name the GPU adapter Venus draws on (adapter
+  name, device type, backend, driver and driver info) from the supervisor log.
+  A software (CPU) adapter is a WARN with a fix line in eon doctor, and a window
+  with no adapter record reads unknown (eon-1irbw).
 - Eon Bar CPU, RAM, disk and GPU percentage chips reserve room for `100%`, so
   full utilization no longer widens a chip or shifts the bar (`eon-oi3qk`,
   VEN-C21).

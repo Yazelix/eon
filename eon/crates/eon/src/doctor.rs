@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use eon_runtime::{AgyCheck, CallerBuild, DiagnosticConfiguration, DiagnosticWindow, Inputs};
+use eon_runtime::{AgyCheck, CallerBuild, DiagnosticConfiguration, Inputs};
 use serde_json::json;
 
 use crate::{
@@ -78,7 +78,7 @@ pub(crate) struct Diagnostics {
     checks: [Check; 8],
     pub installation: LocalInstallation,
     pub configuration_warnings: Result<Vec<String>, String>,
-    pub window: DiagnosticWindow,
+    pub facts: eon_runtime::ReportFacts,
     pub compositor: String,
 }
 
@@ -90,20 +90,16 @@ impl Diagnostics {
             update::local_installations(program, invoked.clone(), config.updates.take());
         let programs = launch::diagnostic_programs(inputs.launch.as_ref().ok());
         let display = Display::current();
+        let caller = &window.caller_build;
+        let install = install_check(&installation, caller, invoked.build.as_deref());
+        let terminal = terminal_check(inputs, caller, programs.infocmp.as_deref());
+        let facts = eon_runtime::report_facts(inputs, window);
         let checks = [
-            install_check(
-                &installation,
-                &window.caller_build,
-                invoked.build.as_deref(),
-            ),
+            install,
             config_check(&config),
-            terminal_check(inputs, &window.caller_build, programs.infocmp.as_deref()),
+            terminal,
             display.check(),
-            Check::warn(
-                "gpu",
-                "Unknown GPU adapter",
-                "Include the GPU and driver when reporting rendering trouble.",
-            ),
+            gpu_check(facts.gpu.as_ref()),
             editor_check(inputs, config.editor_available, programs.helix.as_deref()),
             update_check(&route),
             quota_check(config.google_quota, || {
@@ -114,7 +110,7 @@ impl Diagnostics {
             checks,
             installation,
             configuration_warnings: config.warnings,
-            window,
+            facts,
             compositor: display.description(),
         }
     }
@@ -194,6 +190,23 @@ pub(crate) fn write_stdout(output: &str, status: u8) -> u8 {
             eprintln!("eon: cannot write stdout: {error}");
             1
         }
+    }
+}
+
+/// The adapter Venus last recorded for the calling window. Doctor names no log path (EON-C1).
+fn gpu_check(gpu: Option<&eon_runtime::GpuAdapter>) -> Check {
+    match gpu {
+        Some(gpu) if gpu.software => Check::warn(
+            "gpu",
+            format!("Eon draws in software on {}.", gpu.summary()),
+            "Install or enable the hardware GPU driver for Eon. Software rendering is slower.",
+        ),
+        Some(gpu) => Check::pass("gpu", format!("Eon draws on {}.", gpu.summary())),
+        None => Check::warn(
+            "gpu",
+            "The GPU adapter is unknown.",
+            "Run eon doctor from a terminal in the affected window, or include the GPU and driver when reporting rendering trouble.",
+        ),
     }
 }
 
