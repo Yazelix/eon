@@ -13,6 +13,7 @@ use std::{
 };
 
 fn isolated(program: impl AsRef<OsStr>, home: &Path) -> Command {
+    let program = program.as_ref();
     let mut command = Command::new(program);
     command
         .env_clear()
@@ -28,6 +29,15 @@ fn isolated(program: impl AsRef<OsStr>, home: &Path) -> Command {
         .env("XDG_DATA_HOME", home.join(".local/share"))
         .env("XDG_STATE_HOME", home.join(".local/state"))
         .env("XDG_CACHE_HOME", home.join(".cache"));
+    // Keep terminal socket paths under the Unix limit and separate the two products.
+    let name = Path::new(program).file_name().and_then(OsStr::to_str);
+    if let Some(name @ ("eon" | "eonbase")) = name {
+        let work = home
+            .parent()
+            .and_then(Path::parent)
+            .expect("the demo home is nested under the recorder work directory");
+        command.env("EON_RUNTIME_DIR", work.join(name));
+    }
     command
 }
 
@@ -444,9 +454,11 @@ fn features(r: &mut Recorder) -> Result<()> {
     } = prepare(r)?;
     let zoxide = env::var_os("ZOXIDE_BIN").expect("Nix supplies ZOXIDE_BIN");
     // Seeded before Eon starts: its first folder picker reads this history then.
-    let mut history = isolated(&zoxide, &home);
-    history.arg("add").arg(&demo);
-    r.exec(&mut history)?;
+    for directory in [&demo, &demo.join("docs"), &demo.join("src")] {
+        let mut history = isolated(&zoxide, &home);
+        history.arg("add").arg(directory);
+        r.exec(&mut history)?;
+    }
     let codex = env::split_paths(
         &env::var_os("PATH").ok_or_else(|| Error::Invalid("PATH is missing".into()))?,
     )
@@ -528,7 +540,7 @@ if $count == 1 {
     let eon_command = |args: &[&str]| {
         let mut command = isolated(&eon, &home);
         command
-            .current_dir(&demo)
+            .current_dir(&home)
             .env("PATH", &path)
             .env("CODEX_HOME", &codex_home)
             .env("CLAUDE_CONFIG_DIR", &claude_config)
@@ -577,15 +589,13 @@ if $count == 1 {
             state["active_tab"] == "t1"
         })
     };
-    for directory in ["docs", "src"] {
-        let mut history = isolated(&zoxide, &home);
-        history.arg("add").arg(demo.join(directory));
-        r.exec(&mut history)?;
-    }
     // Clips read better with several tabs, so open demo and docs before the first take.
-    r.type_text("demo", Duration::from_millis(80))?;
+    // Quick search excludes its current directory and all three history entries contain demo.
+    r.type_text("demo$", Duration::from_millis(80))?;
     r.key("Return", Duration::from_millis(300))?;
-    wait_for(r, &eon, &home, "demo tab", active_panes(1))?;
+    wait_for(r, &eon, &home, "demo tab", |state| {
+        active_panes(1)(state) && state["tabs"][0]["directory"].as_str() == demo.to_str()
+    })?;
     r.key("Alt+Shift+t", Duration::from_millis(600))?;
     r.type_text("docs", Duration::from_millis(80))?;
     r.key("Return", Duration::from_millis(300))?;

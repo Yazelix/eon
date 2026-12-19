@@ -1732,6 +1732,8 @@
             recipe = ./demo/record.rs;
             runtimeInputs = [ pkgs.swaybg ];
             environment = {
+              # Capture tools must load libraries from their pinned closure.
+              LD_LIBRARY_PATH = "";
               EON_BIN = "${eonPackage}/bin/eon";
               EONBASE_BIN = "${eonbasePackage}/bin/eonbase";
               ZOXIDE_BIN = "${zoxidePackage}/bin/zoxide";
