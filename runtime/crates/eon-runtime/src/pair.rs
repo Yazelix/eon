@@ -228,11 +228,21 @@ fn read_token(path: &Path, ready: bool) -> Option<(MarkerId, MarkerContent)> {
     options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let file = options.open(path).ok()?;
     let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
     let mut bytes = Vec::new();
     file.take(88).read_to_end(&mut bytes).ok()?;
     let content = parse_ready(&bytes).filter(|c| ready || c.armed_capable)?;
-    meta.is_file()
-        .then_some(((meta.dev(), meta.ino()), content))
+    Some(((meta.dev(), meta.ino()), content))
+}
+
+/// Whether `marker` is an absolute ready marker naming the initial quick
+/// search request, in its armed or retained pre-Update form.
+pub fn initial_quick_search_ready(marker: &Path) -> bool {
+    marker.is_absolute()
+        && read_token(marker, true)
+            .is_some_and(|(_, content)| content.token == INITIAL_REQUEST.as_bytes())
 }
 
 /// Finds the unique pending ticket a tokenless Files Tab search wrote beside `marker`.
@@ -1286,6 +1296,54 @@ mod tests {
     /// Ready marker content a new fzf's start action publishes for `token`.
     fn ready(token: &str) -> String {
         format!("{token}\narmed\n")
+    }
+
+    /// The initial discovery reader accepts the armed marker fzf publishes by
+    /// renaming its pending ticket, plus the retained pre-Update marker, and
+    /// rejects other content, symlinks and non-regular files without reading.
+    #[test]
+    fn initial_ready_follows_the_armed_ticket_and_rejects_others() {
+        let (root, marker, _log, _now) = fixture("terminal-2.quick");
+        quick_search_requested(&marker, INITIAL_REQUEST, None).unwrap();
+        let pending = pending_marker(&marker, INITIAL_REQUEST);
+        assert_eq!(fs::read(&pending).unwrap(), b"initial\narmed\n");
+        assert!(!initial_quick_search_ready(&marker));
+        fs::rename(&pending, &marker).unwrap();
+        assert!(initial_quick_search_ready(&marker));
+        quick_search_settled(&marker).unwrap();
+
+        for (bytes, expected) in [
+            ("initial", true),
+            ("", false),
+            ("later\narmed\n", false),
+            ("1-2-3\narmed\n", false),
+            ("initial\nextra\n", false),
+        ] {
+            fs::write(&marker, bytes).unwrap();
+            assert_eq!(initial_quick_search_ready(&marker), expected, "{bytes:?}");
+        }
+        let victim = root.join("victim");
+        fs::write(&victim, "initial\narmed\n").unwrap();
+        fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink(&victim, &marker).unwrap();
+        assert!(!initial_quick_search_ready(&marker));
+        fs::remove_file(&marker).unwrap();
+        crate::fixtures::make_fifo(&marker);
+        let mut reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&marker)
+            .unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut fifo = fs::OpenOptions::new().write(true).open(&marker).unwrap();
+                fifo.write_all(b"initial\narmed\n").unwrap();
+            });
+        });
+        assert!(!initial_quick_search_ready(&marker));
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"initial\narmed\n");
     }
 
     #[test]

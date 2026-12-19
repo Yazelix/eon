@@ -294,11 +294,37 @@ fn initial_picker_header_claims_once_and_only_with_ready_context() {
         command(eon).args(COMMAND).output().unwrap().status.code(),
         Some(2)
     );
-    fs::write(&ready, "").unwrap();
+    for bytes in ["", "later\narmed\n", "initial\nextra\n"] {
+        fs::write(&ready, bytes).unwrap();
+        let output = command(eon).args(COMMAND).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{bytes:?}: {output:?}");
+    }
+    fs::write(&ready, "initial\narmed\n").unwrap();
+    let armed = command(eon).args(COMMAND).output().unwrap();
+    assert!(armed.status.success(), "{armed:?}");
+    assert_eq!(armed.stdout, COMBINED.as_bytes());
+    assert_eq!(
+        command(eon)
+            .args(COMMAND)
+            .current_dir(root)
+            .env("EON_QUICK_MARKER", "terminal.quick")
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    fs::remove_file(&state).unwrap();
+    let victim_marker = root.join("victim-marker");
+    fs::write(&victim_marker, "initial\narmed\n").unwrap();
+    fs::remove_file(&ready).unwrap();
+    symlink(&victim_marker, &ready).unwrap();
     assert_eq!(
         command(eon).args(COMMAND).output().unwrap().status.code(),
         Some(2)
     );
+    assert!(!state.exists());
+    fs::remove_file(&ready).unwrap();
     fs::write(&ready, "initial").unwrap();
     for output in [
         command(&eonbase).args(COMMAND).output().unwrap(),

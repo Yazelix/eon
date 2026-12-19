@@ -46,6 +46,7 @@ pub use managed_environment::{
     UpdateSettings, configuration_warnings, diagnostic_configuration, update_target,
     update_target_configured,
 };
+pub use pair::initial_quick_search_ready;
 pub use quota::{AgyCheck, AgyVersion, agy_version_check};
 pub use report::{
     CallerBuild, DiagnosticWindow, GpuAdapter, ReportFacts, diagnostic_window, report_facts,

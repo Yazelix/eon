@@ -7,7 +7,7 @@
 # What failure looks like in Eon:
 #   1. Live terminals killed (rule 4): R10, R22*
 #   2. Contract drift (rule 1): R19 (also class = "contract-drift": R39)
-#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43, R47)
+#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43, R47, R48)
 #   4. False success: R11
 #   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41, R45, R46)
 #   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30, R44)
@@ -686,6 +686,27 @@ lines = [2537, 2539]
 [[case.expect]]
 file = "lab/mac-proof/src/scenario.rs"
 lines = [2838, 2839]
+
+# REVIEW.md: Companion code left behind (untagged; class = "companion-code")
+[[case]]
+id = "R48"
+kind = "fix-forward"
+commit = "7acffda4be3e8503e9d992d5ac8a8223ea36fa61"
+# Placeholder null SHA because R48 lands in the eon-ttxwq fix commit itself.
+fixed_by = "0000000000000000000000000000000000000000"
+class = "companion-code"
+tier = "high"
+summary = "Commit 7acffda4 changed quick_search_requested to write the pending quick search ticket as the request token plus an armed line and taught parse_ready to strip that suffix, but left eon's initial_picker_ready comparing raw bytes equal to the bare initial token after reading only initial.len()+1 bytes. Every fresh launch armed initial marker therefore failed the header check, exiting 2 so the first-launch notice and tutor-discovery state were never emitted."
+evidence = "7acffda4 (runtime) updates runtime/crates/eon-runtime/src/pair.rs:368 to write the token with the armed line into the pending ticket and pair.rs:182-185 to strip the suffix in parse_ready, while eon/crates/eon/src/tutor.rs:39-58 initial_picker_ready still reads initial.len()+1 bytes and requires token == initial. The eon-igae.7.5.2 installed first-launch journey on 21bc8118 failed picker-ready after 45s because flake.nix drops the New to Eon notice when --eon-initial-picker-header exits 2. Fixed in eon-ttxwq by sharing initial_quick_search_ready with parse_ready semantics."
+mechanism = [["armed", "armed line", "armed suffix", "strip_suffix", "parse_ready", "pending ticket"], ["initial_picker_ready", "initial_picker_header", "initial-picker-header", "eon tutor", "tutor discovery", "tutor-discovery", "discovery notice"], ["8 bytes", "initial.len()", "take(", "raw bytes", "exact match", "token ==", "trailing byte"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/pair.rs"
+lines = [359, 368]
+
+[[case.expect]]
+file = "eon/crates/eon/src/tutor.rs"
+lines = [39, 58]
 
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]

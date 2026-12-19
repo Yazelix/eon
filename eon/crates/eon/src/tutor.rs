@@ -6,10 +6,8 @@ use serde_json::{Value, json};
 use std::{
     env,
     ffi::OsString,
-    fs,
-    io::{self, Read, Write},
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    io::{self, Write},
+    path::PathBuf,
     process::Command,
     time::Duration,
 };
@@ -23,7 +21,7 @@ pub(crate) fn initial_picker_header() -> u8 {
     };
     if !env::var("EON_FILES_START").is_ok_and(|start| start == "quick")
         || !env::var("EON_QUICK_TOKEN").is_ok_and(|token| token == "initial")
-        || !initial_picker_ready(&marker)
+        || !eon_runtime::initial_quick_search_ready(&marker)
     {
         return 2;
     }
@@ -34,27 +32,6 @@ pub(crate) fn initial_picker_header() -> u8 {
         notice.push_str("New to Eon? Run eon tutor.");
     }
     u8::from(io::stdout().lock().write_all(notice.as_bytes()).is_err())
-}
-
-fn initial_picker_ready(marker: &Path) -> bool {
-    if !marker.is_absolute() {
-        return false;
-    }
-    let Ok(file) = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(marker)
-    else {
-        return false;
-    };
-    let initial = b"initial";
-    let mut token = Vec::new();
-    file.metadata().is_ok_and(|metadata| metadata.is_file())
-        && file
-            .take((initial.len() + 1) as u64)
-            .read_to_end(&mut token)
-            .is_ok()
-        && token == initial
 }
 
 const HELP: &str = "\
@@ -503,6 +480,7 @@ fn execute(args: &[OsString], json: bool) -> Result<io::Result<()>, (u8, bool, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn locked_input_shows_the_cli_step_for_a_bound_chord() {
