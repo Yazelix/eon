@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- The Linux Nix channel stages compatible proprietary NVIDIA Vulkan drivers
+  beside its pinned Mesa drivers, keeping Nix glibc and runtime libraries
+  pinned. `eon doctor` reports driver staging and fallback reasons
+  (`eon-yp6vg.97`, EON-C6).
 - Eon Bar quota dots follow a continuous green-to-red scale based on projected
   pace until reset (`eon-mp94i`, VEN-C21).
 - Stale Agents sidebar row details on a dark translucent card stay readable at

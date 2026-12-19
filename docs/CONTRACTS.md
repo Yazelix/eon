@@ -477,18 +477,34 @@ names its socket. CLI JSON names a session `session` and a terminal
   only variant is `no-helix`, which leaves out Helix.
 - **Important failures:** A channel-specific compatibility graph or hidden
   component substitution is rejected.
+  A staged NVIDIA ICD that does not match the running host driver, or a
+  fallback to the pinned Mesa slice that `eon doctor` does not report, is
+  rejected.
 - **Owner:** Eon distribution composition consuming EON-C2.
 - **Boundary:** From v0.2.0 the Nix-free Linux archive and installer are
   published as GitHub release assets beside the Nix channel. Nix-free delivery
   retains its own proof.
-- **Host inputs:** The direct Linux bundle takes glibc (its loader,
-  libraries, NSS modules and locales), `libgcc_s`, Venus's
-  `libwayland-client` and the Vulkan driver from the host as declared
-  inputs; the Nix channel pins them. Component identities and the graph
-  are unchanged: the bundle ships the same store paths, relinked for the
-  host glibc, with the canonical manifest and lock bytes. The
-  [manual bundle](MANUAL-BUNDLE.md#execution-and-host-boundary) declares
-  the glibc floor.
+- **Host inputs:** The direct Linux bundle takes glibc (its loader, libraries,
+  NSS modules and locales), `libgcc_s`, Venus's `libwayland-client` and the
+  Vulkan driver from the host as declared inputs. The Nix channel pins all of
+  those, with one narrow hardware-matching input. On a non-NixOS Linux host
+  with the proprietary NVIDIA driver, and with no explicit Nix Vulkan
+  override, the Nix channel stages private per-user copies of the host's
+  NVIDIA Vulkan ICD shared libraries, rewrites their RUNPATH to Eon's pinned
+  Nix runtime, and exposes that staged ICD beside Eon's pinned Nix Mesa slice,
+  so the host NVIDIA userspace matches the host kernel module. glibc and its
+  loader, `libgcc_s`, `libwayland-client`, `libxkbcommon`, `libfontconfig`,
+  the Vulkan loader, Mesa and fonts all stay Nix-pinned. Staging is refused
+  when a copied library needs `GLIBC_PRIVATE` or a glibc version newer than
+  the pinned one, and the cache is restaged when the host driver version
+  changes. If staging is refused or fails, or no host NVIDIA driver is
+  present, Venus runs the pinned Nix Mesa slice unchanged. `eon doctor`
+  reports the NVIDIA ICD staging state, the driver version and any fallback
+  reason. Component identities and the graph are unchanged. The direct bundle
+  ships the same store paths, relinked for the host glibc, with the canonical
+  manifest and lock bytes. The
+  [manual bundle](MANUAL-BUNDLE.md#execution-and-host-boundary) declares its
+  glibc floor.
 - **Proof:** Pending re-proof in this repository.
   - **Environment:** Not repeated after consolidation.
   - **Evidence:** Before consolidation, both EON-C5 archives carried the

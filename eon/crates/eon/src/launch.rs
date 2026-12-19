@@ -135,6 +135,8 @@ fn read_facts(locator: &Path, immutable: bool) -> Result<Vec<u8>, String> {
 pub(crate) struct DiagnosticPrograms {
     pub infocmp: Option<PathBuf>,
     pub helix: Option<PathBuf>,
+    pub venus: Option<PathBuf>,
+    pub bundle: bool,
 }
 
 pub(crate) fn diagnostic_programs(launch: Option<&LaunchInputs>) -> DiagnosticPrograms {
@@ -142,6 +144,8 @@ pub(crate) fn diagnostic_programs(launch: Option<&LaunchInputs>) -> DiagnosticPr
         return DiagnosticPrograms {
             infocmp: launch.facts().program("EON_INFOCMP").map(Path::to_path_buf),
             helix: launch.facts().program("EON_HX").map(Path::to_path_buf),
+            venus: launch.facts().program("EON_VENUS").map(Path::to_path_buf),
+            bundle: false,
         };
     }
     std::env::current_exe()
@@ -173,6 +177,8 @@ fn bundle_programs(executable: &Path) -> Option<DiagnosticPrograms> {
     Some(DiagnosticPrograms {
         infocmp: probe("infocmp"),
         helix: probe("hx"),
+        venus: None,
+        bundle: true,
     })
 }
 

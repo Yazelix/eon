@@ -16,10 +16,10 @@
 #
 # Each substitute ships a rebuild of a closure path under that path's name, for a
 # library the floor would otherwise reject.
-{ pkgs, eonPackage, installer, wrappers, wrapperArgs, fallbacks, venusDrivers }:
+{ pkgs, eonPackage, installer, wrappers, wrapperArgs, fallbacks, venusDrivers, nvidiaIcdStager }:
 let
   inherit (pkgs) lib;
-  excluded = [ pkgs.glibc venusDrivers pkgs.wayland ];
+  excluded = [ pkgs.glibc venusDrivers pkgs.wayland nvidiaIcdStager ];
   glibcFloor = "2.39";
   substitutes = [
     {
@@ -247,6 +247,7 @@ in
       run "$root" "$root${eonPackage}/bin/eon" doctor --json
       jq -e '.checks | any(.id == "terminal" and .status == "PASS")
         and any(.id == "editor" and .status == "PASS")' actual >/dev/null
+      jq -e '.nvidia_icd.state == "bundle-host" and .nvidia_icd.fallback_reason == null' actual >/dev/null
       for command in nu bash eon-nu eon-bash; do
         run "$root" "$command" --version
         reference "$command" --version

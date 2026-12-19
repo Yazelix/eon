@@ -262,6 +262,44 @@ The Nix channel follows these boundaries:
 - Direct distribution follows the separately approved graduation gates;
   package matrices remain out of scope.
 
+### Nix channel NVIDIA driver cache
+
+On x86_64 Linux outside NixOS, Venus stages the proprietary NVIDIA Vulkan
+driver when `/dev/nvidiactl` and a host NVIDIA ICD manifest are present.
+An explicit Nix-store override in `VK_DRIVER_FILES`, `VK_ICD_FILENAMES` or
+`VK_ADD_DRIVER_FILES` preserves the requested driver selection. On NixOS
+(`/run/opengl-driver` or `/etc/NIXOS` present), Venus uses the existing
+Nix driver setup.
+
+The launcher copies the NVIDIA graphics libraries into
+`${XDG_CACHE_HOME:-$HOME/.cache}/eon/nvidia-icd/`, which must be owned by the
+current user, have mode 0700, and be a real directory. Its `eon/` parent
+must meet the same requirements. The cache base may be a symlink to a
+user-owned directory and may be group-writable, but must not be world-writable.
+The launcher checks ELF version needs against the pinned Nix glibc, rejects
+GLIBC_PRIVATE and newer glibc requirements, and rewrites the copies' RUNPATH
+to the pinned Nix libraries and the cache. The source driver must match the
+running kernel module. The driver version, source file identities and Nix runtime
+paths identify each cache generation. A private temporary directory becomes
+visible only after an atomic rename. Concurrent launches can share that
+generation. The launcher prunes unused generations on a new commit and
+preserves generations mapped by running processes or leased by launching
+windows.
+
+The staged NVIDIA ICD joins the pinned Nix Mesa ICDs through `VK_DRIVER_FILES`.
+Venus restores the original library and Vulkan environment for external
+commands. If staging fails, Venus uses the pinned Mesa slice. glibc, the dynamic
+loader, every generic runtime library and packaged fonts remain pinned to Nix.
+Neither the Nix-free bundle nor Apple Silicon macOS uses this cache.
+
+`eon doctor` and `eon doctor --json` show the NVIDIA ICD state, driver
+version and fallback reason. The JSON `nvidia_icd` object contains
+`state`, `driver_version` and `fallback_reason`. States are
+`staged`, `not-applicable`, `fallback`, `bundle-host` and `native`.
+The doctor reads the cache and host prerequisites without creating a
+cache generation. Before the first launch, a missing cache is reported
+as `cache_not_staged` if the driver otherwise passes its staging checks.
+
 ### Distribution graduation
 
 Direct-distribution work requires a separate user decision after:

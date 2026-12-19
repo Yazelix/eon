@@ -80,6 +80,7 @@ pub(crate) struct Diagnostics {
     pub configuration_warnings: Result<Vec<String>, String>,
     pub facts: eon_runtime::ReportFacts,
     pub compositor: String,
+    nvidia_icd: serde_json::Value,
 }
 
 impl Diagnostics {
@@ -94,12 +95,13 @@ impl Diagnostics {
         let install = install_check(&installation, caller, invoked.build.as_deref());
         let terminal = terminal_check(inputs, caller, programs.infocmp.as_deref());
         let facts = eon_runtime::report_facts(inputs, window);
+        let nvidia_icd = nvidia_icd(&programs);
         let checks = [
             install,
             config_check(&config),
             terminal,
             display.check(),
-            gpu_check(facts.gpu.as_ref()),
+            nvidia_gpu_check(gpu_check(facts.gpu.as_ref()), &nvidia_icd),
             editor_check(inputs, config.editor_available, programs.helix.as_deref()),
             update_check(&route),
             quota_check(config.google_quota, || {
@@ -112,6 +114,7 @@ impl Diagnostics {
             configuration_warnings: config.warnings,
             facts,
             compositor: display.description(),
+            nvidia_icd,
         }
     }
 
@@ -147,12 +150,67 @@ impl Diagnostics {
                 })
             })
             .collect::<Vec<_>>();
-        format!("{}\n", json!({"schema_version": 1, "checks": checks}))
+        format!(
+            "{}\n",
+            json!({"schema_version": 1, "checks": checks, "nvidia_icd": self.nvidia_icd})
+        )
     }
 
     fn exit_status(&self) -> u8 {
         u8::from(self.checks.iter().any(|check| check.status == Status::Fail))
     }
+}
+
+fn nvidia_icd(programs: &launch::DiagnosticPrograms) -> serde_json::Value {
+    let driver = || {
+        if cfg!(target_os = "linux") {
+            fs::read_to_string("/sys/module/nvidia/version")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        } else {
+            None
+        }
+    };
+    let result = |state, reason| {
+        json!({
+            "state": state, "driver_version": driver(), "fallback_reason": reason
+        })
+    };
+    if cfg!(target_os = "macos") {
+        return result("native", None::<&str>);
+    }
+    if programs.bundle {
+        return result("bundle-host", None);
+    }
+    let Some(venus) = &programs.venus else {
+        return result("not-applicable", Some("unmanaged_launch"));
+    };
+    let mut command = Command::new(venus);
+    command.arg("--eon-nvidia-diagnose");
+    if let Ok(output) = update::bounded(command, LOCAL_PROBE_LIMIT)
+        && output.status.success()
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        && matches!(
+            value["state"].as_str(),
+            Some("staged" | "not-applicable" | "fallback")
+        )
+        && (value["driver_version"].is_null()
+            || value["driver_version"].as_str().is_some_and(|v| {
+                !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            }))
+        && (value["fallback_reason"].is_null()
+            || value["fallback_reason"].as_str().is_some_and(|v| {
+                !v.is_empty() && v.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            }))
+    {
+        return json!({
+            "state": value["state"],
+            "driver_version": value["driver_version"],
+            "fallback_reason": value["fallback_reason"],
+        });
+    }
+    result("fallback", Some("stager_unavailable"))
 }
 
 pub(crate) fn run(arguments: &[OsString], invoked: Build, inputs: &Inputs) -> u8 {
@@ -208,6 +266,39 @@ fn gpu_check(gpu: Option<&eon_runtime::GpuAdapter>) -> Check {
             "Run eon doctor from a terminal in the affected window, or include the GPU and driver when reporting rendering trouble.",
         ),
     }
+}
+
+fn nvidia_gpu_check(mut check: Check, icd: &serde_json::Value) -> Check {
+    let state = icd["state"].as_str().unwrap_or("fallback");
+    let driver = icd["driver_version"].as_str().unwrap_or("none");
+    let reason = icd["fallback_reason"].as_str().unwrap_or("none");
+    if reason == "unmanaged_launch" || (driver == "none" && state != "fallback") {
+        return check;
+    }
+    check.message.push_str(&format!(
+        " NVIDIA ICD {state}, driver {driver}, fallback {reason}."
+    ));
+    if state == "fallback" {
+        check.status = Status::Warn;
+        check.fix = Some(match reason {
+            "driver_version_mismatch" | "driver_changed" => {
+                "Reboot after the NVIDIA driver update or restore matching host driver libraries."
+            }
+            "unsafe_cache_dir" => {
+                "Verify cache directory ownership and symlinks, then use chmod 700 on ${XDG_CACHE_HOME:-$HOME/.cache}/eon and its nvidia-icd directory. The cache base must be owned by you and must not be world-writable."
+            }
+            "invalid_cache" => "Restart the window to recover its damaged NVIDIA cache generation.",
+            "glibc_private_needed" | "glibc_version_above_nix" => {
+                "Use a host NVIDIA driver compatible with Eon's pinned Nix glibc."
+            }
+            "cache_not_staged" => "Open a new Eon window to stage the compatible NVIDIA driver.",
+            "patchelf_failed" => {
+                "Check the host NVIDIA driver, then remove the failure-* marker for this driver under ${XDG_CACHE_HOME:-$HOME/.cache}/eon/nvidia-icd/ and retry Eon."
+            }
+            _ => "Check the host NVIDIA driver and cache, then retry Eon.",
+        });
+    }
+    check
 }
 
 fn broken_provenance(installation: &LocalInstallation) -> bool {
@@ -600,6 +691,18 @@ fn update_check(route: &LocalUpdate) -> Check {
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn cached_patchelf_refusal_names_marker_to_clear() {
+        let check = nvidia_gpu_check(
+            gpu_check(None),
+            &json!({"state":"fallback", "driver_version":"123.4", "fallback_reason":"patchelf_failed"}),
+        );
+        assert_eq!(check.status.label(), "WARN");
+        let fix = check.fix.unwrap();
+        assert!(fix.contains("failure-*"));
+        assert!(fix.contains("${XDG_CACHE_HOME:-$HOME/.cache}/eon/nvidia-icd/"));
+    }
 
     #[test]
     fn helix_distinguishes_failed_versions_from_inconclusive_waits() {

@@ -708,6 +708,57 @@
               XDG_DATA_DIRS = [ "${venusVulkanDrivers.drivers}/share" ];
             };
           };
+          # The driver adapter is a Nix-only distribution input. The bundle
+          # relinker removes this entire closure along with the Mesa slice.
+          nvidiaDriverRuntime = [
+            pkgs.glibc pkgs.stdenv.cc.cc pkgs.wayland pkgs.libdrm
+            pkgs.libx11 pkgs.libxext pkgs.libxcb pkgs.libxau pkgs.libxdmcp
+            pkgs.libglvnd pkgs.libgbm
+          ];
+          nvidiaDriverRunpath = lib.makeLibraryPath nvidiaDriverRuntime;
+          nvidiaIcdStager = pkgs.runCommand "eon-nvidia-icd-stager" {
+            nativeBuildInputs = [ pkgs.makeWrapper pkgs.removeReferencesTo ];
+            disallowedRequisites = [ pkgs.binutils pkgs.binutils-unwrapped ];
+          } ''
+            install -Dm555 ${eonRust}/bin/eon-nvidia-icd "$out/libexec/eon-nvidia-icd"
+            # readelf always runs in the C locale. Keep its executable and
+            # libraries without adding the full binutils toolchain to Eon.
+            install -Dm755 ${pkgs.binutils-unwrapped}/bin/readelf "$out/libexec/readelf"
+            remove-references-to -t ${pkgs.binutils-unwrapped} "$out/libexec/readelf"
+            ln -s ${lib.getLib pkgs.libglvnd}/lib "$out/glvnd"
+            makeWrapper "$out/libexec/eon-nvidia-icd" "$out/bin/eon-nvidia-icd" \
+              --append-flags ${lib.escapeShellArg (lib.escapeShellArgs [
+                nvidiaDriverRunpath pkgs.glibc.version
+                "${pkgs.patchelf}/bin/patchelf"
+                "${placeholder "out"}/libexec/readelf"
+              ])}
+          '';
+          venusNvidiaCapture = lib.concatMapStringsSep "\n" (name: ''
+            if [[ ''${${name}+x} ]]; then
+              export EON_VENUS_SAVED_${name}="+''${${name}}"
+            else
+              export EON_VENUS_SAVED_${name}=-
+            fi
+          '') [ "LD_LIBRARY_PATH" "XDG_DATA_DIRS" "VK_DRIVER_FILES" ];
+          venusNvidiaLaunch = ''
+            if [[ "$#" == 1 && "$1" == --eon-nvidia-diagnose ]]; then
+              exec ${nvidiaIcdStager}/bin/eon-nvidia-icd diagnose /
+            fi
+            if ! nvidia_cache=$(${nvidiaIcdStager}/bin/eon-nvidia-icd prepare / "$$"); then
+              echo 'venus: nvidia icd {"state":"fallback","fallback_reason":"stager_unavailable"}' >&2
+              nvidia_cache=-
+            fi
+            if [[ -n "$nvidia_cache" ]]; then
+              # Do not rediscover the uncached host ICD through the loader's
+              # system directories. Both cache and pinned Mesa ICDs are visible.
+              export VK_DRIVER_FILES=${lib.escapeShellArg (lib.concatMapStringsSep ":" (name: "${venusVulkanDrivers.drivers}/share/vulkan/icd.d/${name}_icd.x86_64.json") venusVulkanDrivers.driverNames)}
+              if [[ "$nvidia_cache" != - ]]; then
+                export LD_LIBRARY_PATH="$nvidia_cache:${nvidiaIcdStager}/glvnd:$LD_LIBRARY_PATH"
+                export VK_DRIVER_FILES="$nvidia_cache/share/vulkan/icd.d/nvidia_icd.json:$VK_DRIVER_FILES"
+              fi
+            fi
+            unset nvidia_cache
+          '';
           venusPackage =
             buildWorkspacePackage ({
               pname = workspacePackages.venus;
@@ -738,7 +789,10 @@
                 install -Dm444 ${./venus/THIRD_PARTY_NOTICES.md} "$out/share/licenses/venus/THIRD_PARTY_NOTICES.md"
               '';
               postFixup = ''
-                wrapProgram "$out/bin/eon-venus" ${wrapperArgs venusEnvironment}
+                wrapProgram "$out/bin/eon-venus" \
+                  ${lib.optionalString (system == "x86_64-linux") "--run ${lib.escapeShellArg venusNvidiaCapture}"} \
+                  ${wrapperArgs venusEnvironment} \
+                  ${lib.optionalString (system == "x86_64-linux") "--run ${lib.escapeShellArg venusNvidiaLaunch}"}
               '';
             }
             // venusFontEnvironment
@@ -1844,6 +1898,7 @@
           bundleRelink = import ./nix/bundle-relink.nix {
             inherit pkgs eonPackage wrapperArgs;
             venusDrivers = venusVulkanDrivers.drivers;
+            inherit nvidiaIcdStager;
             installer = installerPackage;
             wrappers = [
               {
@@ -2148,7 +2203,7 @@
           } // lib.optionalAttrs pkgs.stdenv.isLinux {
             eon-update-launch-environment = updateLaunchEnvironmentCheck;
             eon-tests = eonTests;
-            venus-vulkan-drivers = import ./nix/venus-vulkan-drivers-check.nix { inherit pkgs venusVulkanDrivers venusPackage; };
+            venus-vulkan-drivers = import ./nix/venus-vulkan-drivers-check.nix { inherit pkgs venusVulkanDrivers venusPackage nvidiaIcdStager; };
             bundle-relink = bundleRelink.tree;
             bundle-launch = bundleRelink.launch;
           } // orbitChecks;

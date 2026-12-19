@@ -54,6 +54,31 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### NVIDIA ICD cache hashing (`eon-yp6vg.97`)
+
+The Linux stager hashes its cache key with the already locked `sha2 0.10.9`.
+`Cargo.lock` adds one edge from Eon to `sha2` and changes no package identity,
+version or checksum. Compared with the preceding accepted audit contexts,
+only the canonical lock data differs for Eon, Orbit and Venus. The runtime,
+native feature and audited package sets are unchanged. Each selected
+host-only identity remains absent from the runtime tree, and each unselected
+identity remains absent from both normal/build trees and the actual producer
+compilation logs. The exception counts remain 12 host / 3 unselected for Eon,
+6 / 1 for Orbit, and 20 / 10 for Venus.
+
+- Eon observation: `/nix/store/n46hpw4hpiwzvjsfphi3mmp3b0hkp27v-eon-cargo-notices-0.1.29/audit`.
+- Orbit observation: `/nix/store/0n8v16kkzgww63s66mvlycbkprj87rrz-orbit-cargo-notices-0.1.0/audit`.
+- Venus observation: `/nix/store/60gvvj1f02rzd1fps2qb4h278hr42j2f-venus-cargo-notices-0.1.0/audit`.
+- Target: `x86_64-unknown-linux-gnu`, default features, no added root features.
+- Actual producer flags: `--target x86_64-unknown-linux-gnu --offline --profile release --package` for the respective root.
+
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/08kqk6bg612zqs0lbk515g635xaq1a7s-eon-archive-notice-input.json`
+produced a proposal JSON-equal to the renewed exceptions. Only the three
+workspace graph hashes change: Eon `4e51a46a` to `a3399bee`, Orbit `2bb9b5e7`
+to `c4c141cc`, and Venus `17a13711` to `25bc0b88`. All exception identities,
+reasons and evidence anchors remain identical. There is no new license decision.
+
 ### Rune fork-only harness drop pin bump `156ec07c` (eon-yk31b.4.2)
 
 For `eon-yk31b.4.2` over `78848e31`, `Cargo.toml`, `venus/Cargo.toml`,

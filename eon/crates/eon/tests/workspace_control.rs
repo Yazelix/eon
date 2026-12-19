@@ -1670,6 +1670,22 @@ fn doctor_reports_offline_findings_without_leaking_or_changing_inputs() {
     assert_eq!(healthy.status.code(), Some(0), "{healthy:?}");
     assert!(healthy.stderr.is_empty(), "{healthy:?}");
     let value: serde_json::Value = serde_json::from_slice(&healthy.stdout).unwrap();
+    assert_eq!(
+        value["nvidia_icd"]["state"],
+        if cfg!(target_os = "macos") {
+            "native"
+        } else {
+            "not-applicable"
+        }
+    );
+    assert_eq!(
+        value["nvidia_icd"]["fallback_reason"],
+        if cfg!(target_os = "macos") {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!("unmanaged_launch")
+        }
+    );
     let mut ids: Vec<_> = value["checks"]
         .as_array()
         .unwrap()

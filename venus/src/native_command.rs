@@ -4,6 +4,7 @@ use eon_workspace_protocol::launch::{NEW_WINDOW_PREFIX, new_window_environment, 
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
+    os::unix::ffi::{OsStrExt, OsStringExt},
     path::PathBuf,
     process::Command,
 };
@@ -37,17 +38,74 @@ impl WindowCommand {
     }
 }
 
-/// Browser/desktop children must not inherit Eon's private native launch snapshot.
+/// Browser/desktop children use the environment before Venus's distribution wrapper.
 pub fn external_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     remove_inherited(&mut command, NEW_WINDOW_PREFIX);
+    restore_venus_environment(&mut command, std::env::vars_os());
     command
+}
+
+fn restore_venus_environment(
+    command: &mut Command,
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+) {
+    for (name, value) in environment {
+        let Some(variable) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("EON_VENUS_SAVED_"))
+        else {
+            continue;
+        };
+        if matches!(
+            variable,
+            "LD_LIBRARY_PATH" | "XDG_DATA_DIRS" | "VK_DRIVER_FILES"
+        ) {
+            match value.as_bytes() {
+                b"-" => {
+                    command.env_remove(variable);
+                }
+                [b'+', original @ ..] => {
+                    command.env(variable, OsString::from_vec(original.to_vec()));
+                }
+                _ => (),
+            }
+        }
+        command.env_remove(name);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    #[test]
+    fn external_children_restore_the_original_driver_environment() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .env("LD_LIBRARY_PATH", "/staged")
+            .env("VK_DRIVER_FILES", "/pinned")
+            .env("XDG_DATA_DIRS", "/pinned/share");
+        restore_venus_environment(
+            &mut command,
+            [
+                (
+                    "EON_VENUS_SAVED_LD_LIBRARY_PATH".into(),
+                    "+/host/lib".into(),
+                ),
+                ("EON_VENUS_SAVED_VK_DRIVER_FILES".into(), "-".into()),
+                ("EON_VENUS_SAVED_XDG_DATA_DIRS".into(), "+".into()),
+            ],
+        );
+        let env: BTreeMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            env[OsStr::new("LD_LIBRARY_PATH")],
+            Some(OsStr::new("/host/lib"))
+        );
+        assert_eq!(env[OsStr::new("VK_DRIVER_FILES")], None);
+        assert_eq!(env[OsStr::new("XDG_DATA_DIRS")], Some(OsStr::new("")));
+        assert_eq!(env[OsStr::new("EON_VENUS_SAVED_VK_DRIVER_FILES")], None);
+    }
 
     #[test]
     fn native_window_uses_baseline_handoff() {

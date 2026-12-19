@@ -1,5 +1,6 @@
 [package]
 name = "eon"
+default-run = "eon"
 version = "0.1.29"
 edition = "2024"
 rust-version = "1.95"
@@ -25,6 +26,7 @@ orbit-protocol = { path = "../../../orbit/crates/protocol" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eon-boat = { path = "../eon-boat" }
+sha2 = { version = "=0.10.9", default-features = false }
 rota = { package = "rota-cli", path = "../eon-agent", version = "=0.1.0" }
 
 [lints.rust]
