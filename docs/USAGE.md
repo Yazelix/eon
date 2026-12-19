@@ -1975,6 +1975,9 @@ the shell after an attempt that may have run the command.
 
 ### Agents in Eon
 
+Agent authors can add OSC 7501 reporting and the eon CLI to an agent with
+[Agent support](AGENT-SUPPORT.md).
+
 Eon packages an `eon` skill that teaches agents the CLI, how to find their own
 pane or popup through `eon session --json`'s `caller`, and how to leave your
 focus alone. An agent in an Eon terminal reads it with `eon --skill`, which

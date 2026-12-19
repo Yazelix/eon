@@ -316,6 +316,7 @@ Nova stays fully supported while Eon moves toward beta.
 ## Guides
 
 - [Using Eon](docs/USAGE.md): session controls, commands, Anima, eonbase and troubleshooting.
+- [Agent support](docs/AGENT-SUPPORT.md): add OSC 7501 status reporting and the eon CLI to your agent.
 - [Configuration](docs/CONFIGURATION.md): terminal, shell, popups, agent quota and managed tools.
 - [Distribution](docs/DISTRIBUTION.md): Nix composition, the binary cache and release policy.
 - [Linux installer](docs/INSTALLER.md) and [manual Linux bundle](docs/MANUAL-BUNDLE.md): the Nix-free install, its trust checks, rollback and removal.
