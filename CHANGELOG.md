@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- The macOS application menu uses Eon as its name when launched from the CLI
+  as well as from Eon.app (`eon-lm3oo`).
 - The Linux Nix channel stages compatible proprietary NVIDIA Vulkan drivers
   beside its pinned Mesa drivers, keeping Nix glibc and runtime libraries
   pinned. `eon doctor` reports driver staging and fallback reasons

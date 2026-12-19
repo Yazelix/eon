@@ -123,7 +123,7 @@ const STEPS: &[Spec] = &[
         requires: &["session"],
         proves: "Isolated dereferenced Eon.app copy (unique bundle ID, private-env wrapper): \
                  no-arg LaunchServices (`open -a`) cold launch as one Regular Dock app running \
-                 bundled Contents/MacOS/.eon-venus-wrapped under a kernel-pinned supervisor, \
+                 bundled Contents/MacOS/.eon-venus-wrapped named Eon under a kernel-pinned supervisor, \
                  reopen (behind Finder, hidden; minimized with keys) without new supervisor or \
                  terminals, Venus-loss (`SIGKILL`) crash-relaunch without keys (or keyed \
                  Alt+Shift+D Detach with keys) + no-arg relaunch over surviving terminals, and \
@@ -165,7 +165,7 @@ const STEPS: &[Spec] = &[
         requires: &["launch"],
         proves: "`eon versions` names aarch64-darwin for Eon and every component, \
                  `eon config dir` is the private configuration root, and `running.this.client` \
-                 is `shipping`",
+                 is `shipping`, and AppKit reports the CLI presenter's name as Eon",
         window: true,
         timeout: MINUTE,
         body: identity,
@@ -2285,6 +2285,9 @@ fn check_bundled_venus(id: &mac::AppIdentity, bundle: &Path, want: &str, pid: u3
     if id.bundle_id.as_deref() != Some(want) {
         return Retry(format!("Venus {pid} bundle {:?} != {want:?}", id.bundle_id));
     }
+    if id.name.as_deref() != Some("Eon") {
+        return Retry(format!("Venus {pid} application name {:?} != Eon", id.name));
+    }
     if id.peers != [pid] {
         return Retry(format!("Dock peers {want}: {:?} != [{pid}]", id.peers));
     }
@@ -3423,6 +3426,14 @@ fn translucency(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Ou
 }
 
 fn identity(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outcome {
+    let pid = scenario
+        .venus(log, deadline)?
+        .ok_or_else(|| Failure::Check("no live Venus for application name check".into()))?;
+    let app = mac::app_identity(pid).map_err(Failure::Check)?;
+    check(app.name.as_deref() == Some("Eon"), || {
+        format!("Venus {pid} application name {:?} != Eon", app.name)
+    })?;
+    log.line(&format!("mac-proof: Venus {pid} application name Eon"));
     let report = succeed(log, &mut scenario.eon(&["versions"]), deadline, true)?;
     versions_name(&String::from_utf8_lossy(&report), "aarch64-darwin").map_err(Failure::Check)?;
     let path = succeed(log, &mut scenario.eon(&["config", "dir"]), deadline, true)?;
@@ -5505,6 +5516,7 @@ mod tests {
         let chk = |exe: Option<&PathBuf>, id: Option<&str>, peers: &[u32], reg: bool| {
             let aid = mac::AppIdentity {
                 bundle_id: id.map(str::to_owned),
+                name: Some("Eon".into()),
                 executable: exe.cloned(),
                 peers: peers.to_vec(),
                 regular_dock_app: reg,

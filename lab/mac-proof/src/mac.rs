@@ -6,6 +6,7 @@
 /// Running app identity for a PID as reported by AppKit.
 pub struct AppIdentity {
     pub bundle_id: Option<String>,
+    pub name: Option<String>,
     pub executable: Option<std::path::PathBuf>,
     pub peers: Vec<u32>,
     pub regular_dock_app: bool,
@@ -443,6 +444,7 @@ mod native {
         });
         Ok(AppIdentity {
             bundle_id: bid.map(|id| id.to_string()),
+            name: app.localizedName().map(|name| name.to_string()),
             executable,
             peers,
             regular_dock_app: app.activationPolicy() == NSApplicationActivationPolicy::Regular,

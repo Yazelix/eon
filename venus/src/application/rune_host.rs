@@ -2177,6 +2177,9 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
     }
     #[cfg(target_os = "linux")]
     rune::tooling::set_app_id(Box::leak(arguments.application_id.clone().into_boxed_str()));
+    #[cfg(target_os = "macos")]
+    objc2_foundation::NSProcessInfo::processInfo()
+        .setProcessName(&objc2_foundation::NSString::from_str("Eon"));
     let handle: Arc<OnceLock<AppHandle<Host>>> = Arc::default();
     let events = {
         let handle = Arc::clone(&handle);

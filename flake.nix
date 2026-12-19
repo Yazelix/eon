@@ -793,6 +793,14 @@
                   ${lib.optionalString (system == "x86_64-linux") "--run ${lib.escapeShellArg venusNvidiaCapture}"} \
                   ${wrapperArgs venusEnvironment} \
                   ${lib.optionalString (system == "x86_64-linux") "--run ${lib.escapeShellArg venusNvidiaLaunch}"}
+              '' + lib.optionalString pkgs.stdenv.isDarwin ''
+                # AppKit uses the executable's basename for an unbundled app.
+                # Keep the old native binary path for the app bundle and proof tools.
+                mkdir -p "$out/libexec"
+                mv "$out/bin/.eon-venus-wrapped" "$out/libexec/Eon"
+                ln -s ../libexec/Eon "$out/bin/.eon-venus-wrapped"
+                substituteInPlace "$out/bin/eon-venus" \
+                  --replace-fail "$out/bin/.eon-venus-wrapped" "$out/libexec/Eon"
               '';
             }
             // venusFontEnvironment
