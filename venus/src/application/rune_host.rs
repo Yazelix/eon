@@ -598,6 +598,11 @@ impl Host {
         if self.check_failure() {
             return false;
         }
+        // A Rune dialog saves the focus it returns when it closes, so blur a heading before it
+        // mounts.
+        if self.app.rune_dialog_open() {
+            self.sync_heading_focus(tx);
+        }
         if self.frames.animating.get()
             && !self
                 .app
@@ -747,7 +752,10 @@ impl Host {
                 {
                     report(format!("cannot drag window: {error}"));
                 }
+                // A heading still holding Rune focus blurs first on this Tx, so let the
+                // modal focus its first row rather than override that blur.
                 if self.app.window_menu.open
+                    && self.heading_focus.is_none()
                     && (!was_open || self.app.window_menu.highlighted != highlighted)
                 {
                     tx.focus(self.menu_focus_key(), false);
@@ -1625,16 +1633,18 @@ impl Host {
     }
 
     /// Moves Rune's accessibility focus to the heading Venus's focus is on, once an attested
-    /// frame holds that control, and off any other heading meanwhile. A dialog Rune draws keeps
-    /// Rune's focus in its modal; behind one Venus paints (the Attention inbox) the heading blurs
-    /// once the built tree is modal and restores once the next tree is not.
+    /// frame holds that control, and off any other heading meanwhile. A Rune dialog keeps Rune's
+    /// focus in its modal and saves no heading to restore, so a heading blurs as that dialog
+    /// mounts. Behind one Venus paints (the Attention inbox) the heading blurs once the built
+    /// tree is modal and restores once the next tree is not.
     fn sync_heading_focus(&mut self, tx: &mut Tx) {
         let (built_modal, next_modal) = a11y::modal(self);
-        let venus_dialog = !self.app.rune_dialog_open() && next_modal;
+        let rune_dialog = self.app.rune_dialog_open();
+        let venus_dialog = !rune_dialog && next_modal;
         if venus_dialog && !built_modal {
             return;
         }
-        let focus = (!venus_dialog)
+        let focus = (!rune_dialog && !venus_dialog)
             .then(|| self.app.focused_heading())
             .flatten()
             .filter(|target| self.heading_attested(target))

@@ -1579,6 +1579,174 @@ fn heading_focus_follows_the_shown_tree_across_the_inbox() {
     assert_eq!(reader.focus_key().as_deref(), Some(close.as_str()));
 }
 
+/// A Rune modal unmount must not restore a stale heading focus as a focus action: the confirmed
+/// Stack close keeps its pending request and focus on the terminal, and Runtime's updated answer
+/// re-opens the changed prompt (EON-C8).
+#[test]
+fn a_rune_modal_unmount_keeps_a_pending_stack_close_and_terminal_focus() {
+    use super::super::tests::chrome::close_scope;
+    use crate::{HeadingAction, WorkspaceFocus};
+
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.rt.state.app.bar_items.clear();
+    rig.rt.state.window_event(WindowEvent::Focused(true));
+    let (transport, queued) = WorkspaceTransport::capture();
+    rig.rt.state.app.workspace_transport = Some(transport);
+    rig.rt
+        .state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(
+            heading_snapshot(2, 1, false, false),
+        )));
+    rig.rt
+        .state
+        .app
+        .set_workspace_focus(WorkspaceFocus::HeadingAction(HeadingAction::CloseStack(0)));
+    rig.frames(4);
+    assert!(rig.attested(), "the Stack 1 close heading did not attest");
+    let heading = HeadingTarget::Heading(HeadingAction::CloseStack(0)).key();
+    assert_eq!(ax_focus(&rig.rt).as_deref(), Some(heading.as_str()));
+
+    // Return asks Runtime first, whose answer opens Close Stack 1?.
+    dialog_enter(&mut rig.rt.state.app);
+    let first = queued.try_recv().expect("heading request").1.unwrap();
+    let scope = close_scope("p1");
+    rig.rt
+        .state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Confirm(scope.clone())));
+    rig.rt.state.app.handle_workspace(WorkspaceEvent::Answered {
+        ticket: first,
+        accepted: false,
+        popup: None,
+    });
+    rig.frames(3);
+    let app = &mut rig.rt.state.app;
+    let prompt = app.close_prompt.as_mut().expect("Close Stack 1? prompt");
+    assert!(matches!(
+        &prompt.target,
+        PromptTarget::CloseColumn { changed: false, .. }
+    ));
+    let backdate = CONFIRM_DELAY + Duration::from_millis(1);
+    let shown = prompt.shown.as_mut().expect("prompt not presented");
+    shown.at = shown.at.checked_sub(backdate).unwrap();
+    let turn = shown.turn;
+    app.turns = turn.wrapping_add(2);
+
+    // Confirm with Return: send_close moves focus to Terminal and requests the consented close.
+    dialog_enter(&mut rig.rt.state.app);
+    let ticket = queued.try_recv().expect("confirmed request").1.unwrap();
+    rig.frames(2);
+    assert!(
+        rig.rt.state.app.pending_close.is_some(),
+        "pending close lost"
+    );
+    assert_eq!(rig.rt.state.app.workspace_focus, WorkspaceFocus::Terminal);
+    assert!(rig.rt.state.app.focused_heading().is_none());
+    assert_ne!(ax_focus(&rig.rt), Some(heading.clone()));
+
+    // Runtime's updated Confirm + Answered re-open the prompt as changed with a new terminal.
+    let mut updated = scope.clone();
+    updated.terminals.extend(close_scope("p2").terminals);
+    rig.rt
+        .state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Confirm(updated.clone())));
+    rig.rt.state.app.handle_workspace(WorkspaceEvent::Answered {
+        ticket,
+        accepted: false,
+        popup: None,
+    });
+    let target = rig.rt.state.app.close_prompt.as_ref().map(|p| &p.target);
+    assert!(matches!(
+        target,
+        Some(PromptTarget::CloseColumn { changed: true, scope })
+            if scope.terminals == updated.terminals
+    ));
+    rig.frames(3);
+    let app = &rig.rt.state.app;
+    let dialog = app.dialog_scene().expect("changed prompt dialog");
+    let kind = dialog.kind();
+    assert!(matches!(
+        kind,
+        DialogKind::CloseStack {
+            terminals: 2,
+            changed: true,
+            ..
+        }
+    ));
+    assert!(kind.subtitle().contains("This Stack changed."));
+    assert!(kind.subtitle().contains("stops 2 terminals."));
+    assert_eq!(dialog.groups[0].rows[1].action, "p2  shell");
+
+    // Genuine AT focus still moves Venus's focus to the heading outside a modal unmount.
+    escape(&mut rig.rt.state.app);
+    rig.frames(4);
+    assert!(rig.attested());
+    assert!(
+        rig.rt
+            .accessibility_action(&heading, accesskit::Action::Focus, None)
+    );
+    rig.frame();
+    assert_eq!(
+        rig.rt.state.app.workspace_focus,
+        WorkspaceFocus::HeadingAction(HeadingAction::CloseStack(0))
+    );
+}
+
+/// Opening the Window menu from a focused heading must blur first, focus its first row and
+/// save no heading to restore, so dismissing it leaves focus and pending work alone.
+#[test]
+fn window_menu_open_from_a_focused_heading_blurs_it_before_focusing_the_menu() {
+    use crate::{PaneHeaderAction, WorkspaceFocus};
+
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.rt.state.app.eon_icon = Some(Arc::from(vec![0_u8; 16 * 16 * 4]));
+    rig.rt.state.window_event(WindowEvent::Focused(true));
+    let focus = WorkspaceFocus::PaneAction(PaneHeaderAction::Close);
+    rig.rt.state.app.set_workspace_focus(focus);
+    rig.frames(4);
+    let heading = HeadingTarget::PaneAction("p1".into(), PaneHeaderAction::Close).key();
+    assert_eq!(ax_focus(&rig.rt).as_deref(), Some(heading.as_str()));
+
+    let scene = rig.rt.state.app.workspace_scene().unwrap();
+    let rect = scene
+        .window_menu
+        .as_ref()
+        .expect("window menu control")
+        .rect;
+    let point = PhysicalPosition::new(f64::from(centre(rect).0), f64::from(centre(rect).1));
+    rig.rt.state.app.cursor = point;
+    for state in [ElementState::Pressed, ElementState::Released] {
+        let mouse = WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+        rig.rt
+            .update(|host, tx| assert!(host.native_event(&mouse, || Ok(()), tx)));
+    }
+    assert!(rig.rt.state.app.window_menu.open);
+    rig.frames(2);
+    assert_eq!(ax_focus(&rig.rt).as_deref(), Some("window-menu-detach"));
+    assert_eq!(rig.rt.state.app.workspace_focus, WorkspaceFocus::Terminal);
+    assert!(rig.rt.state.app.focused_heading().is_none());
+
+    // Dismissing the menu must not restore the stale heading or wipe pending state.
+    escape(&mut rig.rt.state.app);
+    assert!(!rig.rt.state.app.window_menu.open);
+    rig.rt.state.app.pending_close = Some(PendingClose {
+        pane: "p1".into(),
+        ticket: 7,
+        consented: false,
+        answer: None,
+    });
+    rig.frames(3);
+    assert!(rig.rt.state.app.pending_close.is_some());
+    assert_eq!(rig.rt.state.app.workspace_focus, WorkspaceFocus::Terminal);
+    assert!(ax_focus(&rig.rt).is_none());
+}
+
 #[test]
 fn a_workspace_wake_projects_the_last_snapshot_and_recovers_focus_in_one_build() {
     let mut host = busy_host(|| {});
