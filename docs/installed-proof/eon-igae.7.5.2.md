@@ -48,4 +48,4 @@
 
 ### `7.5.2-E` — `EON-C16`+`VEN-C17` App ID & RC item 10 desktop launcher grouping
 - **Status:** `out-of-epic` (**Preflight P5** — real Linux desktop required).
-- **Procedure:** On headless Sway, verify `app_id == "eon"`/`"eonbase"`, `$CANDIDATE/share/applications/eon.desktop` present (`eon-rune-preview.desktop` absent), and Nix `packages`/`apps` names vs `README.md`/`docs/DISTRIBUTION.md`; cite native Darwin `com.yazelix.eon` without widening Linux claim. **Grouping check (P5):** On GNOME/KDE/COSMIC, verify whether `StartupWMClass=eon-venus` vs Wayland `app_id=eon` groups cleanly; any `.desktop` fix or narrowed claim needs approval (lead routes it).
+- **Procedure:** On headless Sway, verify `app_id == "eon"`/`"eonbase"`, `$CANDIDATE/share/applications/eon.desktop` present (`eon-rune-preview.desktop` absent), and Nix `packages`/`apps` names vs `README.md`/`docs/DISTRIBUTION.md`. Cite native Darwin `com.yazelix.eon` without widening Linux claim. **Grouping check (P5):** On GNOME/KDE/COSMIC, confirm launcher grouping with `StartupWMClass=eon` (fixed in `eon-a6d19`) matching Wayland `app_id=eon`. Any narrowed claim needs approval (lead routes it).

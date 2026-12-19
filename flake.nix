@@ -905,7 +905,8 @@
 
           desktopItem = pkgs.makeDesktopItem {
             name = "eon";
-            startupWMClass = "eon-venus";
+            # Matches the Wayland app_id (EON-C16, VEN-C17) and the desktop entry filename stem.
+            startupWMClass = "eon";
             desktopName = "Open Eon";
             comment = "Open an Eon window with persistent terminals";
             exec = "eon";
@@ -1650,6 +1651,8 @@
               test ! -e ${package}/share/applications/eon-rune-preview.desktop || fail "preview desktop entry remains"
               grep -qxF 'Name=Open Eon' ${package}/share/applications/eon.desktop \
                 || fail "eon.desktop is not the Open Eon entry"
+              grep -qxF 'StartupWMClass=eon' ${package}/share/applications/eon.desktop \
+                || fail "eon.desktop StartupWMClass is not eon"
             '' + lib.optionalString pkgs.stdenv.isDarwin ''
               test ${package}/Applications/Eon.app/Contents/Resources/bin/eon \
                 -ef ${package}/bin/eon || fail "Eon.app does not launch the checked eon"

@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Linux `eon.desktop` sets `StartupWMClass=eon` to match the native Wayland
+  `app_id` (`eon-a6d19`).
 - The macOS application menu uses Eon as its name when launched from the CLI
   as well as from Eon.app (`eon-lm3oo`).
 - The Linux Nix channel stages compatible proprietary NVIDIA Vulkan drivers
