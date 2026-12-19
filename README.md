@@ -335,6 +335,26 @@ of the flake. They build no package and run no Rust suite, which stay on
 `edge`. Run them locally first, as [Checks](docs/DEVELOPMENT.md#checks)
 describes.
 
+## Acknowledgments
+
+Eon builds on other people's open-source work, and we want to thank them here.
+
+[Ghostty](https://ghostty.org) and
+[libghostty](https://github.com/ghostty-org/ghostty) give Orbit its terminal
+parsing, terminal state and scrollback. The `libghostty-vt` Rust bindings in
+[libghostty-rs](https://github.com/Uzaaft/libghostty-rs) let Orbit use
+libghostty directly. Thank you to Mitchell Hashimoto and the Ghostty
+contributors, and to Uzair Aftab and Leah Amelia Chen for the bindings.
+
+Venus hosts its native GPU-rendered window through Eon's fork of
+[Rune](https://github.com/anomalyco/rune), and renders every frame with
+[wgpu](https://github.com/gfx-rs/wgpu). The window comes from
+[winit](https://github.com/rust-windowing/winit), text is laid out and drawn
+with [glyphon](https://github.com/grovesNL/glyphon), and the accessibility
+tree is built with [accesskit](https://github.com/AccessKit/accesskit). Thank
+you to Anomaly and the Rune contributors, to the gfx-rs maintainers and
+contributors, and to the people behind those crates.
+
 ---
 
 ![Glowing violet three-fold Eon loop](assets/eon.png)
