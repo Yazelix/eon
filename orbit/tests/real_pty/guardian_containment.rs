@@ -364,7 +364,23 @@ pub fn run() {
     // the child, and a termination signal during that wait stops it at once,
     // with nothing to stop yet.
     let (stalled, _) = silent_worker("");
-    assert_stalled(&stalled);
+    let message = String::from_utf8_lossy(&stalled.stderr);
+    let mut timings = message
+        .lines()
+        .filter_map(|line| line.strip_prefix("orbit: slow startup stage bounds took "));
+    let (elapsed, terminal) = timings
+        .next()
+        .expect("the slow bounds exchange was not logged")
+        .split_once(" ms for socket ")
+        .expect("the diagnostic names elapsed time and terminal");
+    assert!(elapsed.parse::<u64>().unwrap() >= 1000, "{message}");
+    assert!(terminal.ends_with("/orbit.sock"), "{message}");
+    assert!(timings.next().is_none(), "{message}");
+    assert_eq!(stalled.code(), Some(1));
+    assert!(
+        message.ends_with("orbit: worker stalled: no answer within 2 s\n"),
+        "{message}"
+    );
     let (terminated, ran) = silent_worker("kill -TERM $PPID");
     terminated.assert_silent(0);
     assert!(

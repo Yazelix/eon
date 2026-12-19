@@ -68,6 +68,7 @@ const CHILD_POLL: Duration = Duration::from_millis(100);
 const MAX_EXIT_PTY_READS: usize = 4;
 /// How often a half-closed client is checked for a full close.
 const CLIENT_PROBE_MS: u32 = 100;
+const SLOW_STARTUP_STAGE: Duration = Duration::from_secs(1);
 
 fn protocol() -> io::Error {
     errno(libc::EPROTO)
@@ -550,27 +551,29 @@ fn read_pty_turn<S>(
 
 impl Host {
     /// Opens the listener and spawns the child; peers may connect at once.
-    fn open(bounds: Bounds, serve: Serve) -> io::Result<Self> {
+    fn open(bounds: Bounds, serve: Serve, run: &str) -> io::Result<Self> {
         let listener = Listener::open(&serve.socket)?;
         let prepared = serve
             .management
             .map(|launch| launch.prepare(&serve.socket))
             .transpose()?;
         bench_trace("pty_spawn_start", "");
-        let orbit = Orbit::spawn(
-            &serve.command,
-            serve.palette,
-            serve.default_colors,
-            80,
-            24,
-            serve.resume_stops,
-        )?;
-        bench_trace("pty_spawned", "");
+        let orbit = startup_stage(run, "PTY spawn", "pty_spawned", || {
+            Orbit::spawn(
+                &serve.command,
+                serve.palette,
+                serve.default_colors,
+                80,
+                24,
+                serve.resume_stops,
+            )
+        })?;
         // Ready: the live record names both sockets and this process.
-        let management = prepared
-            .map(|prepared| prepared.publish(&serve.socket))
-            .transpose()?;
-        bench_trace("ready_published", "");
+        let management = startup_stage(run, "Ready", "ready_published", || {
+            prepared
+                .map(|prepared| prepared.publish(&serve.socket))
+                .transpose()
+        })?;
         Ok(Self {
             bounds,
             worker: None,
@@ -2101,6 +2104,44 @@ fn run_name(serve: &Serve) -> String {
     }
 }
 
+fn startup_stage<T>(
+    run: &str,
+    stage: &str,
+    event: &str,
+    work: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let start = Instant::now();
+    let result = work();
+    report_startup_stage(
+        run,
+        stage,
+        start.elapsed(),
+        result.is_ok() && bench_tracing(),
+        io::stderr(),
+        || bench_trace(event, ""),
+    );
+    result
+}
+
+fn report_startup_stage(
+    run: &str,
+    stage: &str,
+    elapsed: Duration,
+    tracing: bool,
+    mut log: impl Write,
+    trace: impl FnOnce(),
+) {
+    if tracing {
+        trace();
+    } else if elapsed > SLOW_STARTUP_STAGE {
+        let _ = writeln!(
+            log,
+            "orbit: slow startup stage {stage} took {} ms for {run}",
+            elapsed.as_millis()
+        );
+    }
+}
+
 fn reap_worker(
     w: &mut Child,
     budget: Option<Duration>,
@@ -2123,12 +2164,11 @@ pub fn run(worker: &Path, arguments: &[OsString]) -> io::Result<u32> {
     platform::clear_termination();
     platform::on_termination()?;
     bench_trace("worker_spawn_start", "");
-    let mut bend = Bend::spawn(worker, &WORKER_ARGUMENTS)?;
-    bench_trace("worker_spawned", "");
-    let opened = bend.bounds().and_then(|bounds| {
-        bench_trace("worker_bounds", "");
-        Host::open(bounds, serve)
-    });
+    let mut bend = startup_stage(&run, "Bend spawn", "worker_spawned", || {
+        Bend::spawn(worker, &WORKER_ARGUMENTS)
+    })?;
+    let opened = startup_stage(&run, "bounds", "worker_bounds", || bend.bounds())
+        .and_then(|bounds| Host::open(bounds, serve, &run));
     let mut host = match opened {
         Ok(host) => host,
         Err(error) => {
@@ -2289,6 +2329,35 @@ mod tests {
     };
     use crate::test_support::{FORK_AND_SOCKET_TEST, TestDir};
 
+    #[test]
+    fn startup_stage_diagnostics_are_slow_only_and_exclusive_with_trace() {
+        let run = "session terminal-7, run run-1";
+        for (elapsed, tracing, expected_log) in [
+            (999, false, ""),
+            (1000, false, ""),
+            (
+                1250,
+                false,
+                "orbit: slow startup stage bounds took 1250 ms for session terminal-7, run run-1\n",
+            ),
+            (999, true, ""),
+            (1250, true, ""),
+        ] {
+            let mut log = Vec::new();
+            let mut traces = 0;
+            report_startup_stage(
+                run,
+                "bounds",
+                Duration::from_millis(elapsed),
+                tracing,
+                &mut log,
+                || traces += 1,
+            );
+            assert_eq!(log, expected_log.as_bytes());
+            assert_eq!(traces, usize::from(tracing));
+        }
+    }
+
     fn open_test_host(directory: &TestDir, output_bytes: u32) -> Host {
         let bounds = Bounds {
             finish_ms: 1000,
@@ -2305,7 +2374,8 @@ mod tests {
             resume_stops: false,
             command: vec!["true".into()],
         };
-        let mut host = Host::open(bounds, serve).unwrap();
+        let run = run_name(&serve);
+        let mut host = Host::open(bounds, serve, &run).unwrap();
         assert!(host.orbit.child.take().unwrap().wait().unwrap().success());
         host
     }
@@ -3243,7 +3313,8 @@ mod tests {
             resume_stops: false,
             command: vec!["true".into()],
         };
-        let mut host = Host::open(bounds, serve).unwrap();
+        let run = run_name(&serve);
+        let mut host = Host::open(bounds, serve, &run).unwrap();
         assert!(host.orbit.child.take().unwrap().wait().unwrap().success());
         host.pty_open = false;
         host.child_exited = true;
