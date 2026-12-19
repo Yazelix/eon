@@ -76,6 +76,8 @@ names the old key and its replacement.
 - For non-UTF-8 paths, `eon config path` and `eon config dir` now print the
   raw native bytes. `eon config check --json` returns those bytes losslessly
   as an array in the `path` field (`eon-bcve3`).
+- `eon versions` and `eon report` omit Ratconfig because Eon does not ship it
+  (`eon-rel2h`).
 
 ## v0.2.0 (2026-12-21)
 

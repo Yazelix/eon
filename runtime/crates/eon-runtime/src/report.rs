@@ -18,7 +18,7 @@ const LOG_LINES: usize = 40;
 
 /// What `eon report` prints of this runtime: each fact, or why it is unknown.
 pub struct ReportFacts {
-    /// `eon versions`'s output.
+    /// Output of `eon versions`, including only shipped components.
     pub versions: Result<String, String>,
     /// The caller's window, `default` outside Eon, as one `eon window ls --json` object without
     /// its labels (window name, busy terminals' names): the caller's generation, else the

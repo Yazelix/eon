@@ -134,8 +134,7 @@ pub fn target() -> Option<&'static str> {
 }
 
 /// Reports the product and the components this build's target carries: first the whole
-/// graph, then the same without the composed tools in `omitted`, which a product
-/// package may leave out.
+/// graph, then only shipped components after package omissions.
 pub fn version_reports(input: &str, omitted: &[&str]) -> Result<(String, String), Error> {
     let target = target().ok_or_else(|| Error("unsupported build target".into()))?;
     target_reports(input, target, omitted)
@@ -199,7 +198,10 @@ fn target_reports(input: &str, target: &str, omitted: &[&str]) -> Result<(String
         );
         lines.join("\n")
     };
-    Ok((report(&[]), report(omitted)))
+    // Ratconfig is pinned but ships neither a binary nor a linked library.
+    let mut unshipped = omitted.to_vec();
+    unshipped.push("ratconfig");
+    Ok((report(&[]), report(&unshipped)))
 }
 
 fn parse(input: &str) -> Result<Manifest, Error> {
@@ -585,9 +587,15 @@ mod tests {
 
         let mut reports = Vec::new();
         for target in targets.iter().map(|target| target.as_str().unwrap()) {
-            // Nothing left out: both reports are the whole graph.
             let (report, composed) = target_reports(&input, target, &[]).unwrap();
-            assert_eq!(report, composed);
+            assert!(report.contains("\nratconfig "));
+            assert_eq!(
+                composed.lines().collect::<Vec<_>>(),
+                report
+                    .lines()
+                    .filter(|line| !line.starts_with("ratconfig "))
+                    .collect::<Vec<_>>()
+            );
             let mut lines = report.lines();
             assert_eq!(
                 lines.next().unwrap(),
@@ -635,7 +643,7 @@ mod tests {
             without_helix.lines().collect::<Vec<_>>(),
             reports[0]
                 .lines()
-                .filter(|line| *line != helix[0])
+                .filter(|line| *line != helix[0] && !line.starts_with("ratconfig "))
                 .collect::<Vec<_>>()
         );
         for id in ["orbit", "eon-runtime", "nope"] {

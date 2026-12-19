@@ -189,7 +189,7 @@ eon window stop ID       # end one window's terminals
 ```
 
 `eon --help` lists common commands. Run `eon -h all` for the full index.
-`eon versions` reports the pinned component graph.
+`eon versions` lists the components shipped with this build and their revisions.
 
 ## Status and limits
 

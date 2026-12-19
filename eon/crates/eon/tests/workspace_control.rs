@@ -8157,6 +8157,9 @@ fn a_build_without_helix_omits_it_from_versions_and_defaults_and_refuses_its_nam
             .collect::<Vec<_>>()
     );
 
+    assert!(!full.contains("ratconfig"), "{full}");
+    assert!(!without.contains("ratconfig"), "{without}");
+
     // `[editor] command` has no default.
     assert!(run(true, &["config", "defaults"]).contains("\n[editor]\ncommand = [\"hx\"] #"));
     assert!(run(false, &["config", "defaults"]).contains(
