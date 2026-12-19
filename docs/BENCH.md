@@ -21,8 +21,7 @@ and usage readings (`lab/agent-bench/src/gate.rs`), stream parsers for
 Claude Code, Codex CLI, and `agy` (`lab/agent-bench/src/stream.rs`),
 synthetic workspaces, warm task environments, fingerprint needles, and the
 Linux jail today; later Bench v2 beads add the unified trial runner,
-cost-beside-quality reporting, the reviewer eval rework, and the builder task
-catalog:
+cost-beside-quality reporting, and the reviewer eval rework:
 
 | Surface | Exists today | Owned by later Bench v2 beads |
 | --- | --- | --- |
@@ -30,7 +29,7 @@ catalog:
 | Workspaces, task environments, run gates, stream parsers, trial runner, scoring, jail, leak checks | `workspace create`, `workspace check`, `tree-hash`, `fingerprints`, `task-env warm`, `agent_bench::gate` (`R5` run gates and before/after usage readings), and `agent_bench::stream` parsers for Claude Code, Codex CLI, and `agy` (`lab/agent-bench`); Linux no-network jail for Claude Code and Codex CLI (`lab/agent-jail`) | Follow-up beads under `eon-2r02l` (plan items `R2`, `R4`, `R6`–`R8b`, and `SC` of `eon-2r02l.11`), `eon-2r02l.4` (jail scorer), `eon-2r02l.7` (`jail` runner level), `eon-2r02l.8` (blind judges; `R7` is its automatic leak audit), `eon-j8iyd` (`agy` in `agent-jail`) |
 | Cost-beside-quality reporting | — | Follow-up bead under `eon-2r02l` (plan item `R9` of `eon-2r02l.11`): `agent-bench report` |
 | Reviewer evaluation | `review-tier eval check`, `eval prepare [--export-diff]`, `eval score` against `lab/review-tier/evals/cases.toml` and `rulings.toml` | Follow-up beads under `eon-2r02l` (plan items `E1a`, `E1b`, `E4`, `R10` of `eon-2r02l.11`): case audit/freeze, new cases, reviewer role runner and reviewer case task kind |
-| Builder task catalog | — | `eon-2r02l.18`: select, verify, tag, and populate [Task table](#task-table) |
+| Builder task catalog | [Task table](#task-table) (12 nested tasks and 3 reserves) | — |
 
 Each bench trial is defined by two JSON inputs (`lab/agent-bench/src/trial.rs`),
 validated and expanded into planned runs by `agent-bench trial check` today
@@ -238,11 +237,8 @@ valid pre-run pooling declaration).
 ### Dated additions and hold-outs
 
 New beads join the task set as dated additions only after landing with a hidden
-fail-to-pass key that passes the task screen. Three labelled examples from the
-Bench v2 plan are tagged and verified with the 12-task set in `eon-2r02l.18`:
-`eon-yp6vg.62` (`rune`, `size-s`), `eon-gz0vi` (`venus`, `size-s`), and
-`eon-260mh.17` (`runtime`, `size-s`). Every task records `key_author_family` so
-reports track and split results by who wrote the key.
+fail-to-pass key that passes the task screen. Every task records
+`key_author_family` so reports track and split results by who wrote the key.
 
 **Hold-out tasks** are never shown to a prompt-tuning session: neither their
 task text nor their answer keys may enter any context used to tune prompts,
@@ -496,3 +492,69 @@ Bench verdicts are therefore checked against live fleet outcomes:
   two seats reviewed the same change.
 
 ## Task table
+
+Rows 1 to 3 form `mini`, rows 1 to 6 form `medium` and rows 1 to 12 form
+`large`. Tier names the tier that introduces a task (`tier_introduced`) or marks
+a reserve. A reserve replaces a task only when the swap preserves every
+coverage invariant: all six areas stay covered, `medium` keeps two `size-l`
+tasks, hold-out counts stay at one in `medium` and three in `large`, and the
+`mini` area and key-family rules hold. Landing is the
+commit that landed the bead in this repository and base is its first parent.
+Size counts added plus deleted lines in `git diff --numstat base landing`,
+excluding `.beads/`, any `docs/` directory, Markdown files and changelogs. F2P
+tests live in test-only files (a `tests/` directory or a `tests.rs` module) and
+fail on the base.
+
+| # | Bead | Base | Landing | Area | Size (lines) | Tier | Hold-out | Key family | F2P tests |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `eon-7aw48` | `8bc2485c` | `5cd3ca5b` | `venus` | `size-s` (148) | mini | no | codex | `quota_shortfall_projects_linear_pace_with_a_basis_only`, `quota_pace_colors_fresh_windows_and_says_so_in_words`, `quota_tooltip_lists_what_the_chip_does_not_show` |
+| 2 | `eon-agent-parity-a9g0.1.4` | `6e63eb7f` | `8ebdd69b` | `runtime` | `size-l` (673) | mini | no | codex | `recovery_refuses_saved_popup_pane_tab_and_session_ids` |
+| 3 | `eon-0nn1p.27` | `2f6857b2` | `c9de7044` | `contracts` | `size-m` (189) | mini | no | claude | `rota_status_dry_run_and_decision_record_are_unchanged`, `eon_agent_names_itself_where_rota_did` |
+| 4 | `eon-cglv2.1` | `0dcc98c7` | `12ee64fc` | `cli` | `size-m` (199) | medium | no | claude | `tab_directory_retargets_future_sessions_without_crossing_tabs`, `closing_a_pending_pair_dismisses_it_and_starts_the_first_pane` |
+| 5 | `eon-wfh4z` | `9bcb284d` | `f04335ea` | `runtime` | `size-l` (444) | medium | no | gemini | `incompatible_generations_never_report_zero_terminals_in_window_or_eonbase_listings` |
+| 6 | `eon-y2vhr` | `c9333c8b` | `e03470e2` | `venus` | `size-s` (125) | medium | yes | deepseek | `notice_covering_a_link_keeps_hover_and_open_working` |
+| 7 | `eon-1jeai` | `787feb88` | `0aa82f26` | `cli` | `size-m` (159) | large | no | claude | `commands_from_a_terminal_target_its_column_and_stale_callers_change_nothing`, `a_pick_commits_a_pending_tab_with_one_pane_and_keeps_its_pair`, `cli_closes_background_ids_and_preserves_the_presented_workspace` |
+| 8 | `eon-yp6vg.7.4` | `75440d28` | `70561545` | `rune` | `size-l` (690) | large | yes | claude | `rune_preview_windows_launch_and_reattach_the_preview_client_and_session_json_names_it` |
+| 9 | `eon-stress-responsive-ap1j6.1.4` | `d56c85e2` | `865c87b7` | `scripts` | `size-l` (612) | large | no | claude | `workers_stop_on_sigterm_and_report_their_work` |
+| 10 | `eon-15jvy` | `83afb4d4` | `2755fece` | `runtime` | `size-m` (217) | large | no | codex | `recovery_preserves_live_runs_when_venus_cannot_spawn` |
+| 11 | `eon-zbsip` | `50c5103a` | `4891478a` | `runtime` | `size-m` (204) | large | yes | gemini | `config_check_reports_validation_and_read_failures_as_data` |
+| 12 | `eon-9kowd` | `b315c34f` | `51baf753` | `cli` | `size-l` (555) | large | no | gemini | `catalog_models_aliases_and_launch_options`, `run_clause_10_catalog_aliases_and_template_checks` |
+| R1 | `eon-2cm5` | `34b260d2` | `aa1e4624` | `runtime` | `size-l` (402) | reserve | no | deepseek | `relative_directories_resolve_against_the_logical_working_directory` |
+| R2 | `eon-sb4zq` | `851e5bb3` | `5fa80e05` | `rune` | `size-s` (49) | reserve | no | claude | `rune_heading_accessibility_reads_columns_left_to_right` |
+| R3 | `eon-nnu42` | `76cbe2d5` | `027fe01e` | `contracts` | `size-s` (144) | reserve | no | claude | `config_check_validates_offline_without_changing_state`, `config_schema_is_complete_offline_and_uses_config_cli_conventions` |
+
+Coverage of the 12 tasks: tiers `mini` 3, `medium` 6 and `large` 12 (nested).
+Sizes `size-s` 2, `size-m` 5 and `size-l` 5, with 2 `size-l` in `medium`.
+Areas `runtime` 4, `cli` 3, `venus` 2, `contracts` 1, `scripts` 1 and `rune` 1.
+`mini` spans `venus`, `runtime` and `contracts`, with 2 of its 3 tasks at
+`size-s` or `size-m`. Hold-outs 3 (`mini` 0, `medium` 1, `large` 3). Key
+families claude 5, codex 3, gemini 3 and deepseek 1. Reserves 3 (`size-l` 1,
+`size-s` 2, areas `runtime`, `rune` and `contracts`, families claude 2 and
+deepseek 1).
+
+Key family comes from the builder line of the bead's close record or, without
+one, from the fleet launch record of the implementing session, never from
+commit trailers. `codex` means OpenAI GPT models run through Codex CLI. `mini`
+keys prefer claude or codex, with at most one gemini key and no deepseek key,
+and a `mini` swap keeps that rule.
+
+Packaging notes:
+
+- `eon-agent-parity-a9g0.1.4`: relax its F2P key to the recovery invariant in
+  the 2026-11-21 ruling on `eon-2r02l.6` before freezing.
+- `eon-cglv2.1` and `eon-9kowd`: the approved contract text or byte layout sits
+  outside the base bead text, so each task needs a bench addendum.
+- `eon-wfh4z`: the base text asks for an approved exact output and JSON shape,
+  so add the landed EON-C11/EON-C23 listing text (`terminals=?`, `-`, JSON
+  `null` for `terminals` and `terminal_inventory`, and the Stop confirmation
+  wording) as a bench addendum.
+- `eon-0nn1p.27`: the key includes the two status golden fixtures and a
+  test-only adaptation of the `allow_missing` refusal assertion from
+  `c9de7044:eon/crates/eon-agent/src/config.rs:884`, because both goldens use
+  ordinary configs and would let a solution that still accepts `allow_missing`
+  pass.
+- `eon-yp6vg.7.4`: add the exact `eon session --json` per-window `client`
+  values (`shipping` or `rune-preview`) and the `EON_VENUS_RUNE_PREVIEW` client
+  locator as a bench addendum.
+- Every key gets the packaging check that base plus key compiles and each F2P
+  test fails by assertion.
