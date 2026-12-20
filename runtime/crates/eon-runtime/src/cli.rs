@@ -193,8 +193,16 @@ fn finish(product: &str, arguments: &[OsString], result: Result<i32, Error>) -> 
     }
 }
 
-/// Whether `arguments` select a command that recognizes `--json`: its path is the words
-/// before `--` that extend a help row's, read past options. Anima keeps its own output.
+/// Whether `command` accepts `--window ID`: events and control commands only, not the
+/// registry (EON-C23).
+fn accepts_window(command: &str) -> bool {
+    let first = OsStr::new(command.split(' ').next().unwrap_or_default());
+    (first == "events" || control_command(first)) && !command.starts_with("session registry")
+}
+
+/// Whether `arguments` select a command that recognizes `--json`: its path starts at the
+/// dispatch word and extends a help row's before `--`, read past options. Anima keeps its
+/// own output.
 fn wants_json_error(product: &str, arguments: &[OsString]) -> bool {
     if product == "eonbase" {
         // Lifecycle commands take `--` as an operand; only a launch ends its options there.
@@ -202,11 +210,11 @@ fn wants_json_error(product: &str, arguments: &[OsString]) -> bool {
         return option_json(EONBASE_USAGE, arguments, launch);
     }
     // As dispatch reads the first word: a launch option leaves no command to name, and
-    // `--window` keeps its operand, even `--`.
+    // `--window` keeps its operand (even `--`) and reaches only window-targeted commands.
     let (lead, root) = match arguments.first().and_then(|word| word.to_str()) {
         Some("--dir" | "--no-anima") => (arguments.len(), "eon"),
         Some("--window") => (arguments.len().min(2), "--window"),
-        _ => (0, "eon"),
+        _ => (0, ""),
     };
     let rows = || HELP_SECTIONS.iter().flat_map(|(_, rows)| rows.iter());
     let (mut path, mut rest, mut done) = (String::new(), arguments[..lead].to_vec(), false);
@@ -214,9 +222,13 @@ fn wants_json_error(product: &str, arguments: &[OsString]) -> bool {
         let longer = format!("{path} {}", word.to_string_lossy());
         let longer = longer.trim_start();
         done |= word == "--";
-        if !done && rows().any(|row| row.0 == longer || row.0.starts_with(&format!("{longer} "))) {
+        let matches = !done
+            && (!path.is_empty() || rest.len() == lead)
+            && rows().any(|row| row.0 == longer || row.0.starts_with(&format!("{longer} ")));
+        if matches && (root != "--window" || accepts_window(longer)) {
             path = longer.to_owned();
         } else {
+            done |= matches;
             rest.push(word.clone());
         }
     }
@@ -231,10 +243,8 @@ pub fn wants_json(command: &str, arguments: &[OsString]) -> bool {
     let syntax = rows.find(|row| row.0 == command).map(|row| row.2);
     let notes = HELP_NOTES.iter().filter(|note| note.0.contains(&command));
     let text: Vec<_> = syntax.into_iter().chain(notes.map(|note| note.1)).collect();
-    // `--window ID` reaches events and control commands only, not the registry (EON-C23).
     let mut text = text.join("\n").replace("--window ID", "");
-    let first = OsStr::new(command.split(' ').next().unwrap_or_default());
-    if (first == "events" || control_command(first)) && !command.starts_with("session registry") {
+    if accepts_window(command) {
         text.push_str("\n--window ID");
     }
     option_json(&text, arguments, true)
@@ -5062,6 +5072,27 @@ mod tests {
             ("eon", "update --json", true),
             ("eon", "tutor -- --json", false),
             ("eon", "anima --json", false),
+            ("eon", "--window w1 anima --json", true),
+            ("eon", "--window=w1 anima --json", true),
+            ("eon", "--window=w1 --dir --json", true),
+            ("eon", "--window=w1 events --session --json", true),
+            ("eon", "--window -- anima --json", true),
+            ("eon", "--window w1 -- anima --json", false),
+            ("eon", "--window w1 run --dir --json", true),
+            ("eon", "--window w1 window stop --generation --json", true),
+            ("eon", "--window w1 update --check --prefix --json", true),
+            ("eon", "--window --json doctor", false),
+            ("eon", "--window --json session registry", false),
+            ("eon", "--window w1 session registry --json", true),
+            ("eon", "--window w1 session registry --window --json", false),
+            (
+                "eon",
+                "--window w-default session registry new --name --json",
+                true,
+            ),
+            ("eon", "--window w1 --bogus events --session --json", true),
+            ("eon", "--bogus anima --json", true),
+            ("eon", "--window w1 pane --tab --json create", false),
             ("eon", "bogus --json", true),
             ("eonbase", "stop --json g1", true),
             ("eonbase", "stop -- --json", true),

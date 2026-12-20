@@ -956,6 +956,15 @@ fn json_errors_follow_the_commands_option_slots() {
         (&["tab", "create", "--dir", "--", "--json"], None),
         (&["pane", "create", "--tab", "--", "--json"], None),
         (&["import", "nova", "--from", "--json", "--bogus"], None),
+        (
+            &["--window", "w1", "anima", "--json"],
+            Some(("invalid-arguments", 2)),
+        ),
+        (
+            &["--window=w1", "anima", "--json"],
+            Some(("invalid-arguments", 2)),
+        ),
+        (&["--window", "--json", "doctor"], None),
         (&["doctor", "--", "--json"], None),
     ] {
         let output = eon_command(binary)
