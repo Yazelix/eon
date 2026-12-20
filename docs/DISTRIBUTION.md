@@ -132,16 +132,26 @@ surface, and one marked preview pin, in the test suite and flake checks.
 
 ### Release signing custody and recovery
 
-Custody assurance from the release owner, 2026-11-16: the OpenSSH Ed25519
-private key for identity `eon-release`, namespace `eon-bundle`, lives in
-owner-controlled cloud storage. The key stays outside development and agent
-environments, including during signing. Only the release owner signs, by hand.
-A backup exists; this record establishes neither its location nor a recovery
-rehearsal. Authenticated cloud-session reachability from the development
-environment remains **not independently verified**.
+Custody assurance from the release owner, 2026-11-16 (updated 2026-12-20): the
+OpenSSH Ed25519 private key for identity `eon-release`, namespace `eon-bundle`,
+lives in owner-controlled cloud storage. The release signing key is kept off
+development and agent environments, with one exception: on 2026-12-20, the
+release owner signed `v0.1.29-rc.1` by hand on the development host. That
+signing was done very carefully under these precautions: a plain shell with no
+history, the private key held only in a memory-only file deleted right after
+loading it into a 5-minute `ssh-agent` that was stopped right after signing,
+the clipboard cleared, and the signature verified against the published public
+key. Because agents run on that host as the same user, this record cannot prove
+that no other process could have reached the key or agent socket during that
+window. Only the release owner signs, by hand. A backup exists, though this
+record establishes neither its location nor a recovery rehearsal. Authenticated
+cloud-session reachability from the development environment remains **not
+independently verified**.
 
-Under this reported custody, a compromised worker cannot sign with a local
-private-key file. The owner must approve the exact checksums through the
+Because the key was briefly handled on a host that runs same-user agents for
+`v0.1.29-rc.1` and was kept for `v0.2.0`, this record cannot guarantee that no
+same-user process retained a copy during that window. The owner must
+approve the exact checksums through the
 [release-assets procedure](INSTALLER.md#release-assets). A signature
 authenticates those checksums under the trusted release key; it does not prove
 safe source or an uncompromised build. A compromised worker could alter source,
