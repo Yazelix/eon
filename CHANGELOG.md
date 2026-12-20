@@ -66,6 +66,8 @@ names the old key and its replacement.
   change (`eon-theld`).
 - `eon report` can show the reason a desktop launch failed before the
   supervisor opened its log (`eon-w65o2.1`).
+- Escape now also closes the popup above a keycap in the hints bar when your
+  keyboard layout gives the key no name (`eon-iu360`).
 
 ## v0.2.0 (2026-12-21)
 

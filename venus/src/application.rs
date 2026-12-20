@@ -52,7 +52,8 @@ use std::{
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent},
-    keyboard::{Key, KeyCode, NamedKey, PhysicalKey},
+    keyboard::{Key, KeyCode, KeyLocation, PhysicalKey},
+    platform::modifier_supplement::KeyEventExtModifierSupplement,
     window::CursorIcon,
 };
 mod clipboard;
@@ -1453,16 +1454,6 @@ struct ShortcutKey {
     physical_key: PhysicalKey,
     state: ElementState,
     repeat: bool,
-}
-
-impl ShortcutKey {
-    fn of(event: &winit::event::KeyEvent) -> Self {
-        Self {
-            physical_key: event.physical_key,
-            state: event.state,
-            repeat: event.repeat,
-        }
-    }
 }
 
 /// What Quit this window does next: open its prompt, or send this Stop.
@@ -6495,6 +6486,48 @@ impl Application {
         self.presentation.presented_revision()
     }
 
+    fn handle_native_key(
+        &mut self,
+        mut key: ShortcutKey,
+        logical: &Key,
+        location: KeyLocation,
+        text: Option<&str>,
+        unmodified: Key,
+    ) {
+        self.cancel_terminal_scroll();
+        let Some(resolved) =
+            self.input
+                .resolve_key(key.physical_key, logical, location, key.state, key.repeat)
+        else {
+            bench_trace("input_consumed", "retired-key");
+            return;
+        };
+        key.physical_key = resolved;
+        if key.state == ElementState::Pressed
+            && resolved == PhysicalKey::Code(KeyCode::Escape)
+            && self.hint_popup.dismiss()
+        {
+            self.window
+                .as_ref()
+                .expect("native event has a window")
+                .native
+                .request_redraw();
+        }
+        let presentation_current = self.presentation.has_presented_geometry();
+        if !self.handle_keyboard_shortcut(&key, presentation_current, Self::paste_clipboard)
+            && let Some(message) = self
+                .input
+                .key_event(resolved, logical, key.state, key.repeat, text, unmodified)
+            && (self.send(message) || key.state == ElementState::Released)
+        {
+            self.input.commit_key(resolved, key.state);
+            if key.state == ElementState::Released {
+                let held = self.input.held_keys();
+                bench_trace("key_released", format_args!("held={held}"));
+            }
+        }
+    }
+
     fn handle_keyboard_shortcut(
         &mut self,
         event: &ShortcutKey,
@@ -7026,32 +7059,17 @@ impl Application {
                     self.refresh_client_view();
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == ElementState::Pressed
-                    && event.logical_key == Key::Named(NamedKey::Escape)
-                    && self.hint_popup.dismiss()
-                {
-                    state.native.request_redraw();
-                }
-                self.cancel_terminal_scroll();
-                let Some(event) = self.input.resolve_key(event) else {
-                    bench_trace("input_consumed", "retired-key");
-                    return;
-                };
-                if !self.handle_keyboard_shortcut(
-                    &ShortcutKey::of(&event),
-                    presentation_current,
-                    Self::paste_clipboard,
-                ) && let Some(message) = self.input.key(&event)
-                    && (self.send(message) || event.state == ElementState::Released)
-                {
-                    self.input.commit_key(event.physical_key, event.state);
-                    if event.state == ElementState::Released {
-                        let held = self.input.held_keys();
-                        bench_trace("key_released", format_args!("held={held}"));
-                    }
-                }
-            }
+            WindowEvent::KeyboardInput { event, .. } => self.handle_native_key(
+                ShortcutKey {
+                    physical_key: event.physical_key,
+                    state: event.state,
+                    repeat: event.repeat,
+                },
+                &event.logical_key,
+                event.location,
+                event.text.as_deref(),
+                event.key_without_modifiers(),
+            ),
             WindowEvent::Ime(event) => {
                 // An earlier view's `Enabled` can arrive late. Another follows for this one.
                 if state.native.ime_caret.get() {

@@ -1986,3 +1986,78 @@ fn popup_shortcut_dispatches_once_after_close_before_repaint() {
     }
     assert!(misses.is_empty(), "{misses:?}");
 }
+
+#[test]
+fn keycap_hint_dismisses_on_resolved_escape_and_preserves_key_pairing() {
+    use ElementState::{Pressed, Released};
+    use KeyCode as K;
+    use session::{KeyAction, PhysicalKey as OrbitKey};
+    use winit::keyboard::{NamedKey as N, NativeKey};
+
+    let mut app = shortcut_application();
+    super::install_noop_window(&mut app);
+    let sent =
+        super::chrome::JumpRig::attach_to(&mut app, super::chrome::stack_snapshot(&[&["p1"]]));
+    let drain = || {
+        sent.try_iter()
+            .filter_map(|m| match m {
+                ClientMessage::Key(e) => Some((e.key, e.action)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let open_hint = |app: &mut Application| {
+        app.hint_popup.popup(None);
+        assert!(app.hint_popup.popup(Some(0)));
+        app.window.as_ref().unwrap().native.redraw.set(false);
+    };
+    let send = |app: &mut Application, code: K, logical: Key, state: ElementState| {
+        let key = ShortcutKey {
+            physical_key: PhysicalKey::Code(code),
+            state,
+            repeat: false,
+        };
+        app.handle_native_key(key, &logical, KeyLocation::Standard, None, logical.clone());
+    };
+    let unresolved = Key::Unidentified(NativeKey::Unidentified);
+    let pair = |key| [(key, KeyAction::Press), (key, KeyAction::Release)];
+
+    // Unresolved logical key + physical Escape falls back to Escape (VEN-C2),
+    // dismisses the open keycap hint, and delivers paired press+release to the terminal.
+    open_hint(&mut app);
+    send(&mut app, K::Escape, unresolved.clone(), Pressed);
+    assert_eq!(app.hint_popup.shown(), None);
+    assert!(app.window.as_ref().unwrap().native.redraw.replace(false));
+    assert_eq!(app.input.held_keys(), 1);
+    send(&mut app, K::Escape, unresolved.clone(), Released);
+    assert!(!app.window.as_ref().unwrap().native.redraw.replace(false));
+    assert_eq!(app.input.held_keys(), 0);
+    assert_eq!(drain(), pair(OrbitKey::ESCAPE));
+
+    // In chrome focus, the same key dismisses the hint, returns focus, and pairs capture.
+    open_hint(&mut app);
+    app.set_workspace_focus(WorkspaceFocus::Tabs);
+    send(&mut app, K::Escape, unresolved.clone(), Pressed);
+    assert_eq!(app.hint_popup.shown(), None);
+    assert_eq!(app.workspace_focus, WorkspaceFocus::Terminal);
+    send(&mut app, K::Escape, unresolved, Released);
+    assert_eq!(app.input.held_keys(), 0);
+    assert!(drain().is_empty());
+
+    // Named-key remaps follow the resolved key: caps:escape dismisses and pins Escape
+    // across a level-changed release; caps:swapescape resolves to CapsLock and keeps it open.
+    open_hint(&mut app);
+    send(&mut app, K::CapsLock, Key::Named(N::Escape), Pressed);
+    assert_eq!(app.hint_popup.shown(), None);
+    send(&mut app, K::CapsLock, Key::Named(N::CapsLock), Released);
+    assert_eq!(app.input.held_keys(), 0);
+    assert_eq!(drain(), pair(OrbitKey::ESCAPE));
+
+    open_hint(&mut app);
+    send(&mut app, K::Escape, Key::Named(N::CapsLock), Pressed);
+    assert_eq!(app.hint_popup.shown(), Some(0));
+    assert!(!app.window.as_ref().unwrap().native.redraw.replace(false));
+    send(&mut app, K::Escape, Key::Named(N::CapsLock), Released);
+    assert_eq!(app.input.held_keys(), 0);
+    assert_eq!(drain(), pair(OrbitKey::CAPS_LOCK));
+}

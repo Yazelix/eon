@@ -3,14 +3,10 @@ use orbit_protocol::session::{
     MouseEvent, PhysicalKey, SelectionAction, SelectionPosition, SurfaceSize, VerticalDirection,
 };
 use winit::{
-    event::{
-        ElementState, Ime, KeyEvent as WinitKeyEvent, MouseButton as WinitMouseButton,
-        MouseScrollDelta,
-    },
+    event::{ElementState, Ime, MouseButton as WinitMouseButton, MouseScrollDelta},
     keyboard::{
         Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey as WinitPhysicalKey,
     },
-    platform::modifier_supplement::KeyEventExtModifierSupplement,
 };
 
 const IME_REJECTED: &str = "native input method commit is not accepted semantic key text";
@@ -143,18 +139,7 @@ impl InputState {
     }
 
     #[must_use]
-    pub fn key(&self, event: &WinitKeyEvent) -> Option<ClientMessage> {
-        self.key_event(
-            event.physical_key,
-            &event.logical_key,
-            event.state,
-            event.repeat,
-            event.text.as_deref(),
-            event.key_without_modifiers(),
-        )
-    }
-
-    fn key_event(
+    pub(crate) fn key_event(
         &self,
         key: WinitPhysicalKey,
         logical_key: &Key,
@@ -196,19 +181,24 @@ impl InputState {
         }))
     }
 
-    /// Replace a native key event's physical key with the one key Venus acts
-    /// on (VEN-C2), so terminal input and Venus's own key handling agree.
+    /// Resolve a native key event to the one key Venus acts on (VEN-C2), so
+    /// terminal input and Venus's own key handling agree.
     /// Returns `None` for an event to consume unseen.
     #[must_use]
-    pub fn resolve_key(&mut self, mut event: WinitKeyEvent) -> Option<WinitKeyEvent> {
-        let key = self.pin_key(
-            event.physical_key,
-            resolved_key(event.physical_key, &event.logical_key, event.location),
-            event.state,
-            event.repeat,
-        )?;
-        event.physical_key = key;
-        Some(event)
+    pub fn resolve_key(
+        &mut self,
+        physical: WinitPhysicalKey,
+        logical: &Key,
+        location: KeyLocation,
+        state: ElementState,
+        repeat: bool,
+    ) -> Option<WinitPhysicalKey> {
+        self.pin_key(
+            physical,
+            resolved_key(physical, logical, location),
+            state,
+            repeat,
+        )
     }
 
     /// The keymap's key can change while a key is held (a level change), so a
