@@ -14621,6 +14621,69 @@ fn recover_retained_lifetime(independent: bool, parent: &str, delegated: bool) {
 }
 
 #[test]
+fn retained_attach_excludes_delegation_marker_from_replacement_supervisor() {
+    let mut window = PairWindow::new();
+    let root = window.window_runtime().to_path_buf();
+    let lifetime = "g1-11111111111111111111111111111111";
+    let selector = format!("w-{lifetime}");
+    let versions = window.eon(&["versions"]);
+    let build = stdout(&versions).split_whitespace().nth(2).unwrap();
+    let bin = window.root.canonicalize().unwrap().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let (wrapper, wrapped) = (bin.join("eon"), bin.join(".eon-wrapped"));
+    fs::copy(&window.binary, &wrapped).unwrap();
+    let launch_log = window.root.join("replacement-launch.log");
+    let facts = bin.with_file_name("share").join("eon/launch-environment");
+    fs::create_dir_all(facts.parent().unwrap()).unwrap();
+    let payload = format!(
+        "EON-LAUNCH-1\0{}\0{}\0",
+        wrapper.display(),
+        wrapped.display()
+    );
+    fs::write(&facts, payload).unwrap();
+    executable(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s|%s|%s|%s\\n' \"${{EON_ATTACH_DELEGATED-unset}}\" \"${{EON_ROUTED-unset}}\" \"$#\" \"${{1-}}\" \"${{2-}}\" >> '{}'\nEON_LAUNCH_FACTS='{}' exec '{}' \"$@\"\n",
+            launch_log.display(),
+            facts.display(),
+            wrapped.display()
+        ),
+    );
+    drop(generation_listener(&root, lifetime));
+    record_window_identity(&root, lifetime, build, build, Some(&wrapper));
+    let mut command = window.command(&[]);
+    command.arg("--dir").arg(&window.launch);
+    let mut first = window.start(command);
+    wait_for_ready(&window.control());
+    let host = live_identity(&window.generation().join("orbit.sock"));
+    window.crash(&mut first);
+    let _ = fs::remove_file(window.control());
+    window.binary = wrapped;
+    let attach = window
+        .command_with_arguments(&["window", "attach", &selector])
+        .env("EON_LAUNCH_FACTS", &facts)
+        .env("EON_ATTACH_DELEGATED", lifetime)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(attach.status.success(), "{attach:?}");
+    let recovered = window.inspect("after-clean-recovery");
+    assert_eq!(recovered.generation, lifetime);
+    let generation = window.generation();
+    assert_eq!(live_identity(&generation.join("orbit.sock")), host);
+    let recorded = fs::read_to_string(&launch_log).unwrap();
+    let stopped = window.eon(&["window", "stop", &selector, "--json"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    wait_for_generation_removal(&generation);
+    assert_eq!(
+        recorded,
+        format!("unset|unset|2|--recover-lifetime|{lifetime}\n")
+    );
+}
+
+#[test]
 fn launch_sweeps_257_dead_lifetimes_and_exact_stop_survives_retained_overflow() {
     let window = PairWindow::new();
     let generations = window.runtime.join("generations");

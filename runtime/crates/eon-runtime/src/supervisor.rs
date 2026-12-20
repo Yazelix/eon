@@ -190,6 +190,9 @@ impl LaunchMode {
     }
 }
 
+/// Private supervisor startup input for exact retained-lifetime recovery (EON-C11).
+pub(super) const RECOVER_LIFETIME: &str = "--recover-lifetime";
+
 /// What one full-Eon launch asks of the fresh window it starts (EON-C18).
 #[derive(Default)]
 pub(super) struct LaunchOptions {
@@ -198,6 +201,8 @@ pub(super) struct LaunchOptions {
     pub(super) directory: Option<PathBuf>,
     /// `--no-anima`: skip the startup Anima.
     pub(super) no_anima: bool,
+    /// Exact retained lifetime from `RECOVER_LIFETIME`, never from `EON_ATTACH_DELEGATED`.
+    pub(super) lifetime: Option<String>,
 }
 
 /// Full Eon's application ID and decorations: every full-Eon launch passes
@@ -245,7 +250,7 @@ pub(super) fn launch_current(
         root: &root,
     };
     let target = if mode == LaunchMode::Workspace {
-        super::generation::delegated_generation(inputs, namespace).map_err(|error| error.message)?
+        options.lifetime.as_deref()
     } else {
         None
     };
@@ -259,6 +264,18 @@ pub(super) fn launch_current(
             root.display()
         ));
     }
+    let require_owned = |id: &str| -> Result<(), String> {
+        if !super::generation::valid_generation(id) {
+            return Err(format!("invalid Eon lifetime {id:?}"));
+        }
+        if super::generation::active_build(&namespace.lifetime(id)?)?.as_ref() != Some(&build) {
+            return Err(format!("lifetime {id} is not controlled by build {build}"));
+        }
+        Ok(())
+    };
+    if let Some(id) = target {
+        require_owned(id)?;
+    }
     prepare_runtime(&root)?;
     let mut preflight = None;
     let pre_log = (|| -> Result<ControlFlow<i32, _>, String> {
@@ -267,13 +284,9 @@ pub(super) fn launch_current(
             let namespace_lock = (mode == LaunchMode::Workspace)
                 .then(|| super::generation::NamespaceLock::acquire(namespace))
                 .transpose()?;
-            let generation = match (target.as_deref(), &namespace_lock) {
+            let generation = match (target, &namespace_lock) {
                 (Some(id), _) => {
-                    if super::generation::active_build(&namespace.lifetime(id)?)?.as_ref()
-                        != Some(&build)
-                    {
-                        return Err(format!("lifetime {id} is not controlled by build {build}"));
-                    }
+                    require_owned(id)?;
                     if let Some(lock) = &namespace_lock {
                         lock.require_available(&build, id)?;
                     }

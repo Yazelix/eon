@@ -1179,6 +1179,23 @@ fn execute(inputs: &Inputs, arguments: Vec<OsString>) -> Result<i32, Error> {
                 &options,
             )
         }
+        [flag, lifetime] if flag == supervisor::RECOVER_LIFETIME => {
+            let Some(lifetime) = lifetime.to_str().filter(|value| valid_generation(value)) else {
+                return Err(Error::usage(EON_USAGE));
+            };
+            launch_current(
+                inputs,
+                LaunchMode::Workspace,
+                &[],
+                false,
+                WORKSPACE_DECORATIONS,
+                WORKSPACE_APPLICATION_ID,
+                &LaunchOptions {
+                    lifetime: Some(lifetime.to_owned()),
+                    ..LaunchOptions::default()
+                },
+            )
+        }
         [command, ..] if control_command(command) => {
             let (arguments, target) = parse_workspace_target_arguments(&arguments)?;
             if let Some(send) = parse_pane_send_arguments(&arguments)? {

@@ -1317,9 +1317,7 @@ pub(super) fn attach_generation(
         // Recovery becomes a normal supervisor child; the attaching CLI still returns.
         let mut command = inputs.supervisor_command()?;
         command
-            .arg("run")
-            .env(DELEGATION_MARKER, target)
-            .env_remove(ROUTE_MARKER)
+            .args([super::supervisor::RECOVER_LIFETIME, target])
             .env(WINDOW_RUNTIME, namespace.root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
