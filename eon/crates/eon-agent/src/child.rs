@@ -42,19 +42,29 @@ pub fn run(
     stderr: bool,
     kill: fn(&mut Child),
 ) -> Result<(ExitStatus, Vec<u8>), (Why, bool)> {
+    run_with_clock(command, limit, stderr, kill, |_| Instant::now())
+}
+
+fn run_with_clock(
+    command: &mut Command,
+    limit: Duration,
+    stderr: bool,
+    kill: fn(&mut Child),
+    now: impl FnMut(&Child) -> Instant,
+) -> Result<(ExitStatus, Vec<u8>), (Why, bool)> {
     let piped = |yes| if yes { Stdio::piped() } else { Stdio::null() };
     command.stdin(Stdio::null()).process_group(0);
     command.stdout(piped(!stderr)).stderr(piped(stderr));
     let mut child = command.spawn().map_err(|e| (Why::Spawn(e), true))?;
     let pipe = (child.stdout.take().map(OwnedFd::from)).or(child.stderr.take().map(OwnedFd::from));
-    let gathered = gather(&child, pipe.map(File::from), limit);
+    let gathered = gather(&child, pipe.map(File::from), limit, now);
     kill(&mut child);
     let why = match gathered.map(|bytes| child.wait().map(|status| (status, bytes))) {
         Ok(Ok(done)) => return Ok(done),
         Ok(Err(e)) => Why::Io(e),
         Err(why) => why,
     };
-    let gone = gather(&child, None, REAP).is_ok() && child.wait().is_ok();
+    let gone = gather(&child, None, REAP, |_| Instant::now()).is_ok() && child.wait().is_ok();
     Err((why, gone))
 }
 
@@ -73,9 +83,16 @@ fn exited(child: &Child) -> io::Result<bool> {
     Ok(rustix::process::waitid(WaitId::Pid(Pid::from_child(child)), flags)?.is_some())
 }
 
-/// Reads `pipe` until `child` exits, then returns what it held; `child` stays unreaped.
-fn gather(child: &Child, mut pipe: Option<File>, limit: Duration) -> Result<Vec<u8>, Why> {
-    let (until, mut bytes) = (Instant::now().checked_add(limit), Vec::new());
+/// Reads `pipe` until `child` exits, then returns what it held within the deadline.
+/// The child stays unreaped. With no pipe, an observed exit still permits reaping after the deadline.
+fn gather(
+    child: &Child,
+    mut pipe: Option<File>,
+    limit: Duration,
+    mut now: impl FnMut(&Child) -> Instant,
+) -> Result<Vec<u8>, Why> {
+    let (until, mut bytes) = (now(child).checked_add(limit), Vec::new());
+    let collecting = pipe.is_some();
     if let Some(file) = &pipe {
         rustix::io::ioctl_fionbio(file, true).map_err(|e| Why::Io(e.into()))?;
     }
@@ -95,12 +112,52 @@ fn gather(child: &Child, mut pipe: Option<File>, limit: Duration) -> Result<Vec<
                 return Err(Why::TooLarge);
             }
         }
+        if (collecting || !done) && until.is_some_and(|until| now(child) >= until) {
+            return Err(Why::Timeout);
+        }
         if done {
             return Ok(bytes);
         }
-        if until.is_some_and(|until| Instant::now() >= until) {
-            return Err(Why::Timeout);
-        }
         sleep(TICK);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_and_exit_must_be_observed_before_deadline() {
+        let limit = Duration::from_secs(1);
+        for elapsed in [limit - TICK, limit, limit + TICK] {
+            let start = Instant::now();
+            let mut times = [start, start + elapsed].into_iter();
+            let result = run_with_clock(
+                Command::new("sh").args(["-c", "printf ready"]),
+                limit,
+                false,
+                |child| {
+                    assert!(exited(child).unwrap());
+                    kill_group(child);
+                },
+                |child| {
+                    // Make exit and output ready without reaping or depending on scheduling.
+                    let flags = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+                    assert!(
+                        rustix::process::waitid(WaitId::Pid(Pid::from_child(child)), flags)
+                            .unwrap()
+                            .is_some()
+                    );
+                    times.next().unwrap()
+                },
+            );
+            if elapsed < limit {
+                let (status, bytes) = result.ok().unwrap();
+                assert!(status.success());
+                assert_eq!(bytes, b"ready");
+            } else {
+                assert!(matches!(result, Err((Why::Timeout, true))), "{elapsed:?}");
+            }
+        }
     }
 }
