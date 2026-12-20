@@ -1455,7 +1455,9 @@ fn print_config_path(file: bool) -> Result<i32, String> {
     } else {
         root
     };
-    write_stdout(format!("{}\n", path.display()))?;
+    let mut output = path.into_os_string().into_vec();
+    output.push(b'\n');
+    write_stdout(output)?;
     Ok(0)
 }
 
@@ -1468,7 +1470,7 @@ fn check_configuration(inputs: &Inputs, json: bool) -> Result<i32, String> {
             .map(|(code, detail)| serde_json::json!({"code": code, "detail": detail}));
         let output = serde_json::json!({
             "schema_version": 1,
-            "path": path.as_ref().ok().map(|path| path.to_string_lossy()),
+            "path": path.as_ref().ok().map(|path| path_json(path.as_os_str().as_bytes())),
             "valid": valid,
             "error": error,
             "warnings": warnings,

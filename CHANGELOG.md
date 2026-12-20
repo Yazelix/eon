@@ -73,6 +73,9 @@ names the old key and its replacement.
   supervisor opened its log (`eon-w65o2.1`).
 - Escape now also closes the popup above a keycap in the hints bar when your
   keyboard layout gives the key no name (`eon-iu360`).
+- For non-UTF-8 paths, `eon config path` and `eon config dir` now print the
+  raw native bytes. `eon config check --json` returns those bytes losslessly
+  as an array in the `path` field (`eon-bcve3`).
 
 ## v0.2.0 (2026-12-21)
 

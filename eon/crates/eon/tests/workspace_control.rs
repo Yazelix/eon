@@ -342,13 +342,17 @@ fn config_check_validates_offline_without_changing_state() {
         assert_eq!(json.status.code(), Some(0), "{json:?}");
         assert!(json.stderr.is_empty());
         let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-        assert_eq!(value["path"], path.to_string_lossy().as_ref());
+        let expected_path = match path.to_str() {
+            Some(text) => serde_json::Value::from(text),
+            None => serde_json::Value::from(path.as_os_str().as_bytes()),
+        };
+        assert_eq!(value["path"], expected_path);
         assert_eq!(value["valid"], true);
         assert!(value["error"].is_null());
         let warnings = config_check_warnings(&human, &value, unknown);
         assert_eq!(human.stderr.len(), warnings, "{human:?}");
     };
-    // macOS filesystems reject non-UTF-8 names; the absent path still tests lossy output.
+    // macOS filesystems reject non-UTF-8 names, so the absent path still tests byte-array JSON output.
     let malformed = root.join(OsStr::from_bytes(b"config-\xff"));
     check(&malformed, &[]);
     assert!(!malformed.exists());
@@ -9268,6 +9272,80 @@ fn config_path_prints_the_settings_file_and_config_dir_the_root() {
             "{command}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn config_commands_preserve_non_utf8_paths() {
+    let root = temporary_directory();
+    let config = root.join(OsStr::from_bytes(b"config-\xff"));
+    let expected_file = config.join("config.toml");
+    let run = |arguments: &[&str]| {
+        eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
+            .args(arguments)
+            .env("EON_CONFIG_HOME", &config)
+            .output()
+            .unwrap()
+    };
+    let decode_json_path = |value: &serde_json::Value| -> PathBuf {
+        let bytes: Vec<u8> = value["path"]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected byte array path, got {value}"))
+            .iter()
+            .map(|item| u8::try_from(item.as_u64().unwrap()).unwrap())
+            .collect();
+        PathBuf::from(OsStr::from_bytes(&bytes))
+    };
+
+    // APFS refuses non-UTF-8 directory creation with EILSEQ, so probe before round-tripping files.
+    let probe = root.join(OsStr::from_bytes(b"probe-\xff"));
+    if let Err(error) = fs::create_dir(&probe) {
+        assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}");
+    } else {
+        fs::remove_dir(&probe).unwrap();
+
+        let path_out = run(&["config", "path"]);
+        assert_eq!(path_out.status.code(), Some(0), "{path_out:?}");
+        assert!(path_out.stderr.is_empty());
+        let reported_file = PathBuf::from(OsStr::from_bytes(
+            path_out.stdout.strip_suffix(b"\n").unwrap(),
+        ));
+        assert_eq!(reported_file, expected_file);
+        assert!(!reported_file.exists());
+        let source = "[terminal]\nfont_size = 18\n";
+        fs::write(&reported_file, source).unwrap();
+
+        let dir_out = run(&["config", "dir"]);
+        assert_eq!(dir_out.status.code(), Some(0), "{dir_out:?}");
+        assert!(dir_out.stderr.is_empty());
+        let reported_dir = PathBuf::from(OsStr::from_bytes(
+            dir_out.stdout.strip_suffix(b"\n").unwrap(),
+        ));
+        assert_eq!(reported_dir, config);
+        assert_eq!(
+            fs::read_to_string(reported_dir.join("config.toml")).unwrap(),
+            source
+        );
+
+        let valid_out = run(&["config", "check", "--json"]);
+        assert_eq!(valid_out.status.code(), Some(0), "{valid_out:?}");
+        assert!(valid_out.stderr.is_empty());
+        let valid_json: serde_json::Value = serde_json::from_slice(&valid_out.stdout).unwrap();
+        assert_eq!(valid_json["valid"], true);
+        assert!(valid_json["error"].is_null());
+        let json_file = decode_json_path(&valid_json);
+        assert_eq!(json_file, expected_file);
+        assert_eq!(fs::read_to_string(&json_file).unwrap(), source);
+
+        fs::write(&reported_file, "[terminal]\nfont_size = 0\n").unwrap();
+        let invalid_out = run(&["config", "check", "--json"]);
+        assert_eq!(invalid_out.status.code(), Some(1), "{invalid_out:?}");
+        assert!(invalid_out.stderr.is_empty());
+        let invalid_json: serde_json::Value = serde_json::from_slice(&invalid_out.stdout).unwrap();
+        assert_eq!(invalid_json["valid"], false);
+        assert_eq!(invalid_json["error"]["code"], "invalid-configuration");
+        assert_eq!(decode_json_path(&invalid_json), expected_file);
     }
     fs::remove_dir_all(root).unwrap();
 }
