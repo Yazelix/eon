@@ -95,7 +95,7 @@ let
         "install -Dm444 ${notice} ${lib.escapeShellArg path}") (producer.sourceNotices or { }));
       buildPhase = ''
         mkdir -p "$out/texts"
-        if cargo tree --locked --offline --target ${target} --manifest-path ${manifestPath} \
+        if { cargo tree --locked --offline --target ${target} --manifest-path ${manifestPath} \
           ${flags} ${roots} --edges normal,no-proc-macro --prefix none --format '{p}' > runtime-crates.txt \
           && cargo tree --locked --offline --target ${target} --manifest-path ${manifestPath} \
             ${flags} ${roots} --edges normal,build --prefix none --format '{p} features={f}' > native-packages.txt \
@@ -104,12 +104,13 @@ let
           --output-file report.json ${flags} ${lib.optionalString (builtins.length producer.roots > 1) "--workspace"} \
           && archive-notices cargo-texts report.json "$out/texts" ${producer.package}/bin runtime-crates.txt \
             ${pkgs.writeText "${producer.id}-original-crate-notices.json" (builtins.toJSON (producer.crateNotices or { }))} native-packages.txt \
-            ${auditContext}; then
-          :
+            ${auditContext}; } 2> error.txt; then
+          : > "$out/error.txt"
         else
           printf '{"failed":true}\n' > report.json
-        fi 2> "$out/error.txt"
-        cat "$out/error.txt" >&2
+          cp error.txt "$out/error.txt"
+        fi
+        cat error.txt >&2
       '';
       doCheck = false;
       installPhase = ''

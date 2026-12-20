@@ -203,8 +203,21 @@ development environment (see that record for the one-time dev-host signing of
 prove that the source, build or local comparison is safe from compromise.
 
 Only the release owner performs the tag and signing steps below; agents must
-not run them. This procedure requires the owner's explicit go-ahead. First
-dispatch the build and compare checksums in the development environment:
+not run them. This procedure requires the owner's explicit go-ahead. Before
+pushing the tag, verify local reproducibility on the candidate commit by
+rebuilding the Rust notice producers, notice archive, bundle, source companion
+and `.#release`:
+
+```sh
+nix build .#release &&
+  drvs=$(nix-store -qR "$(nix path-info --derivation .#release)" |
+    grep -E '(-cargo-notices-[^/]+|archive-third-party-notices|x86_64-linux-bundle|x86_64-linux-sources(-tree)?|eon-release)\.drv$') &&
+  printf '%s\n' "$drvs" | sed 's/$/^*/' | xargs nix build --no-link --rebuild &&
+  nix build --rebuild .#release
+```
+
+Then push the tag, dispatch the build and compare checksums in the development
+environment:
 
 ```sh
 git push origin vVERSION

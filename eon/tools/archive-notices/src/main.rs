@@ -1,5 +1,6 @@
 //! Build-time notice assembly and publication gate over the actual relinked tree.
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, from_slice, json, to_value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
@@ -531,6 +532,111 @@ fn runtime_crates(tree: &str) -> Result<BTreeSet<(String, String)>> {
         .collect()
 }
 
+fn ckey(p: &Value) -> [Option<&str>; 3] {
+    [p["name"].as_str(), p["version"].as_str(), p["id"].as_str()]
+}
+fn lkey(l: &Value) -> ([Option<&str>; 2], [Option<&str>; 3], Option<&str>) {
+    let p = [l["id"].as_str(), l["text"].as_str()];
+    (
+        p,
+        ckey(&l["used_by"][0]["crate"]),
+        l["source_path"].as_str(),
+    )
+}
+fn used_crates<'a>(ls: impl Iterator<Item = &'a Value>) -> Result<BTreeSet<(String, String)>> {
+    let u = |l: &'a Value| l["used_by"].as_array().into_iter().flatten();
+    ls.flat_map(u)
+        .map(|u| cargo_identity(&u["crate"]))
+        .collect()
+}
+fn resolve_source_path(license: &mut Value) -> Result<()> {
+    if license["source_path"].is_null() {
+        return Ok(());
+    }
+    let normalize = |s: &str| s.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let text = normalize(
+        license["text"]
+            .as_str()
+            .ok_or("Cargo license has no text")?,
+    );
+    let mut dirs = BTreeSet::new();
+    for usage in license["used_by"]
+        .as_array()
+        .ok_or("Cargo license has no crate coverage")?
+    {
+        let manifest = usage["crate"]["manifest_path"]
+            .as_str()
+            .ok_or("Cargo crate has no manifest")?;
+        let dir = Path::new(manifest)
+            .parent()
+            .ok_or("Cargo manifest has no parent")?;
+        dirs.insert(fs::canonicalize(dir)?);
+    }
+    let mut candidates = Vec::new();
+    let mut ancestors = BTreeSet::new();
+    for dir in &dirs {
+        tree_files(dir, &mut candidates)?;
+        ancestors.extend(dir.ancestors().skip(1).take_while(|p| p.parent().is_some()));
+    }
+    for dir in ancestors {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                candidates.push(entry.path());
+            }
+        }
+    }
+    candidates.sort();
+    candidates.dedup();
+    let best = candidates
+        .into_iter()
+        .find(|path| {
+            fs::metadata(path)
+                .is_ok_and(|m| m.len() >= text.trim().len() as u64 && m.len() <= 1 << 20)
+                && fs::read_to_string(path).is_ok_and(|s| normalize(&s).trim() == text.trim())
+        })
+        .ok_or_else(|| {
+            format!(
+                "Cargo license {} has no matching source file for {dirs:?}",
+                license["id"]
+            )
+        })?;
+    license["source_path"] = best.to_str().ok_or("Non-UTF-8 Cargo license path")?.into();
+    Ok(())
+}
+fn canonicalize_cargo_report(report: &mut Value) {
+    let mut by_id: BTreeMap<String, (usize, Vec<usize>)> = BTreeMap::new();
+    if let Some(ls) = report["licenses"].as_array_mut() {
+        for l in ls.iter_mut() {
+            if let Some(u) = l["used_by"].as_array_mut() {
+                u.sort_by(|a, b| {
+                    (ckey(&a["crate"]), a["path"].as_str())
+                        .cmp(&(ckey(&b["crate"]), b["path"].as_str()))
+                });
+            }
+        }
+        ls.sort_by(|a, b| lkey(a).cmp(&lkey(b)));
+        for (i, l) in ls.iter_mut().enumerate() {
+            if let Some(id) = l["id"].as_str() {
+                let e = by_id.entry(id.into()).or_default();
+                if let Some(f) = l.get_mut("first_of_kind") {
+                    *f = e.1.is_empty().into();
+                }
+                e.0 += l["used_by"].as_array().map_or(0, Vec::len);
+                e.1.push(i);
+            }
+        }
+    }
+    if report["licenses"].is_array() && report.get("overview").is_some() {
+        let mut rows: Vec<_> = by_id.into_iter().collect();
+        rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+        report["overview"] = rows
+            .into_iter()
+            .map(|(id, (c, idx))| json!({"id":id,"name":report["licenses"][idx[0]]["name"],"text":report["licenses"][idx[0]]["text"],"count":c,"indices":idx}))
+            .collect();
+    }
+}
+
 fn cargo_texts(
     report_path: &Path,
     output: &Path,
@@ -540,123 +646,90 @@ fn cargo_texts(
     native_tree: &Path,
     context_path: &Path,
 ) -> Result<()> {
-    let supplements: BTreeMap<String, CargoNotice> =
-        serde_json::from_slice(&fs::read(supplements)?)?;
-    let context: audit::Context = serde_json::from_slice(&fs::read(context_path)?)?;
-    let exceptions: Vec<AuditException> = serde_json::from_slice(&fs::read(&context.exceptions)?)?;
+    let sup: BTreeMap<String, CargoNotice> = from_slice(&fs::read(supplements)?)?;
+    let context: audit::Context = from_slice(&fs::read(context_path)?)?;
+    let exceptions: Vec<AuditException> = from_slice(&fs::read(&context.exceptions)?)?;
+    let parent = output.parent().ok_or("Cargo texts lack parent")?;
     let snapshot = audit::inspect(
         context_path,
         &context.lock_file,
         binaries,
         tree,
         native_tree,
-        &output
-            .parent()
-            .ok_or("Cargo texts lack parent")?
-            .join("audit"),
+        &parent.join("audit"),
     )?;
-    let binaries = binary_crates(&snapshot, &exceptions)?;
-    let shipped = &snapshot.shipped;
-    let mut report: serde_json::Value = serde_json::from_slice(&fs::read(report_path)?)?;
-    report["audit_exceptions"] = serde_json::to_value(exceptions)?;
-    report["audit_graph_sha256"] = serde_json::to_value(&snapshot.graph_sha256)?;
-    report["audit_context"] = serde_json::to_value(&snapshot.context)?;
-    report["native_packages"] =
-        serde_json::to_value(native_packages(&fs::read_to_string(native_tree)?)?)?;
-    report["native_binaries"] = serde_json::to_value(binaries)?;
-    let source_crates = report["licenses"]
-        .as_array()
-        .ok_or("Cargo report has no licenses")?
-        .iter()
-        .filter(|license| {
-            license["id"]
-                .as_str()
-                .is_some_and(|id| source_obligation(id).is_some())
-        })
-        .flat_map(|license| license["used_by"].as_array().into_iter().flatten())
-        .map(|usage| cargo_identity(&usage["crate"]))
-        .collect::<Result<BTreeSet<_>>>()?;
+    let mut report: Value = from_slice(&fs::read(report_path)?)?;
+    report["audit_exceptions"] = to_value(&exceptions)?;
+    report["audit_graph_sha256"] = to_value(&snapshot.graph_sha256)?;
+    report["audit_context"] = to_value(&snapshot.context)?;
+    report["native_packages"] = to_value(native_packages(&fs::read_to_string(native_tree)?)?)?;
+    report["native_binaries"] = to_value(binary_crates(&snapshot, &exceptions)?)?;
+    write_cargo_texts(report_path, output, &mut report, &snapshot.shipped, &sup)
+}
+
+fn write_cargo_texts(
+    report_path: &Path,
+    output: &Path,
+    report: &mut Value,
+    shipped: &BTreeSet<(String, String)>,
+    supplements: &BTreeMap<String, CargoNotice>,
+) -> Result<()> {
+    let no_lic = "Cargo report has no licenses";
+    let ls = report["licenses"].as_array().ok_or(no_lic)?;
+    let f = |l: &&Value| l["id"].as_str().and_then(source_obligation).is_some();
+    let source_crates = used_crates(ls.iter().filter(f))?;
     let mut missing = shipped.clone();
     let crates = report["crates"]
         .as_array_mut()
         .ok_or("Cargo report has no crates")?;
-    crates.retain(|entry| {
-        cargo_identity(&entry["package"]).is_ok_and(|identity| {
-            missing.remove(&identity);
-            shipped.contains(&identity)
+    crates.retain(|e| {
+        cargo_identity(&e["package"]).is_ok_and(|id| {
+            missing.remove(&id);
+            shipped.contains(&id)
         })
     });
     if !missing.is_empty() {
         return Err(format!("binary crates lack Cargo license metadata: {missing:?}").into());
     }
+    crates.sort_by(|a, b| ckey(&a["package"]).cmp(&ckey(&b["package"])));
+    let out_parent = output.parent().ok_or("Cargo output has no parent")?;
     for (index, entry) in crates.iter_mut().enumerate() {
-        let manifest = entry["package"]["manifest_path"]
-            .as_str()
-            .ok_or("Cargo crate has no manifest")?;
-        let root = fs::canonicalize(
-            Path::new(manifest)
-                .parent()
-                .ok_or("Cargo manifest has no parent")?,
-        )?;
-        if source_crates.contains(&cargo_identity(&entry["package"])?)
-            && !entry["package"]["source"].is_null()
-        {
-            sources::retain_crate(
-                entry,
-                &root,
-                output.parent().ok_or("Cargo output has no parent")?,
-            )?;
+        let pkg = &entry["package"];
+        let m = pkg["manifest_path"].as_str();
+        let p = Path::new(m.ok_or("Cargo crate has no manifest")?).parent();
+        let root = fs::canonicalize(p.ok_or("Cargo manifest has no parent")?)?;
+        if source_crates.contains(&cargo_identity(pkg)?) && !pkg["source"].is_null() {
+            sources::retain_crate(entry, &root, out_parent)?;
         }
         if entry["package"]["license"].as_str() == Some("CC-PDDC") {
-            let vcs: serde_json::Value =
-                serde_json::from_slice(&fs::read(root.join(".cargo_vcs_info.json"))?)?;
+            let vcs: Value = from_slice(&fs::read(root.join(".cargo_vcs_info.json"))?)?;
             entry["source_revision"] = vcs["git"]["sha1"].clone();
         }
         let notices = notice_files(&root)?;
+        let dir = output.join(index.to_string());
         for file in &notices {
-            let target = output
-                .join(index.to_string())
-                .join(file.strip_prefix(&root)?);
+            let target = dir.join(file.strip_prefix(&root)?);
             fs::create_dir_all(target.parent().ok_or("notice has no parent")?)?;
             fs::copy(file, target)?;
         }
-        supplement_noticeless_crate(
-            &entry["package"],
-            &root,
-            &notices,
-            &output.join(index.to_string()),
-            &supplements,
-        )?;
+        supplement_noticeless_crate(&entry["package"], &root, &notices, &dir, supplements)?;
     }
-    let licenses = report["licenses"]
-        .as_array_mut()
-        .ok_or("Cargo report has no licenses")?;
+    let licenses = report["licenses"].as_array_mut().ok_or(no_lic)?;
     for license in licenses.iter_mut() {
+        resolve_source_path(license)?;
         let used = license["used_by"]
             .as_array_mut()
             .ok_or("Cargo license has no crate coverage")?;
-        used.retain(|usage| {
-            cargo_identity(&usage["crate"]).is_ok_and(|identity| shipped.contains(&identity))
-        });
+        used.retain(|u| cargo_identity(&u["crate"]).is_ok_and(|id| shipped.contains(&id)));
     }
-    licenses.retain(|license| {
-        license["used_by"]
-            .as_array()
-            .is_some_and(|used| !used.is_empty())
-    });
-    let covered = licenses
-        .iter()
-        .flat_map(|license| license["used_by"].as_array().into_iter().flatten())
-        .map(|usage| cargo_identity(&usage["crate"]))
-        .collect::<Result<BTreeSet<_>>>()?;
+    licenses.retain(|l| l["used_by"].as_array().is_some_and(|u| !u.is_empty()));
+    let covered = used_crates(licenses.iter())?;
     if &covered != shipped {
-        return Err(format!(
-            "binary crates lack selected license terms: {:?}",
-            shipped.difference(&covered).collect::<Vec<_>>()
-        )
-        .into());
+        let diff: Vec<_> = shipped.difference(&covered).collect();
+        return Err(format!("binary crates lack selected license terms: {diff:?}").into());
     }
-    fs::write(report_path, serde_json::to_vec(&report)?)?;
+    canonicalize_cargo_report(report);
+    fs::write(report_path, serde_json::to_vec(report)?)?;
     Ok(())
 }
 
@@ -1047,7 +1120,7 @@ fn generate(input: &Path, tree: &Path, output: &Path) -> Result<()> {
                 .into_string()
                 .map_err(|_| std::io::Error::other("non-UTF-8 store name"))
         })
-        .collect::<std::io::Result<Vec<_>>>()?;
+        .collect::<std::io::Result<BTreeSet<_>>>()?;
     for entry in &mut inputs.entries {
         if let Some(name) = &entry.output_name {
             entry.outputs = actual
@@ -1636,7 +1709,11 @@ mod tests {
 
     #[test]
     fn original_notice_gap_for_stock_crate_does_not_waive_copyleft() {
-        for license in ["MIT", "MPL-2.0"] {
+        for (license, dist, expect_gap) in [
+            ("MIT", Some("the pinned distributor build"), true),
+            ("MIT", None, false),
+            ("MPL-2.0", Some("the pinned distributor build"), false),
+        ] {
             let fixture = Fixture::new();
             let mut input = fixture.input();
             let source = fixture.0.join("cargo.json");
@@ -1648,9 +1725,16 @@ mod tests {
             fs::write(&source, serde_json::to_vec(&cargo).unwrap()).unwrap();
             input["accepted"] = json!(["MIT", "MPL-2.0"]);
             input["entries"][0]["cargo_reports"] = json!([source]);
-            input["entries"][0]["upstream_distribution"] = json!("the pinned distributor build");
+            if let Some(d) = dist {
+                input["entries"][0]["upstream_distribution"] = json!(d);
+            }
             let report = fixture.generate(input);
-            if license == "MIT" {
+            let w: Value = serde_json::from_slice(
+                &fs::read(fixture.0.join("notices/texts/0-cargo-0.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(w["licenses"][0].get("source_path"), Some(&Value::Null));
+            if expect_gap {
                 assert_eq!(report.notice_gaps.len(), 1);
                 assert!(report.findings.is_empty());
                 check(&fixture.0.join("notices")).unwrap();
@@ -2112,5 +2196,129 @@ mod tests {
             fs::remove_file(&file).unwrap();
         }
         check_urls(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../nix/notices")).unwrap();
+    }
+
+    #[test]
+    fn cargo_report_canonicalization_is_deterministic_with_shared_spdx() {
+        let n = json!({"name":"atuin-nucleo","version":"0.6.0","id":"n","source":null});
+        let m = json!({"name":"atuin-nucleo-matcher","version":"0.3.1","id":"m","source":null});
+        let run = |used: Value, rev: bool| {
+            let mut ls = vec![
+                json!({"id":"MPL-2.0","name":"MPL","text":"MPL","source_path":"/build/source/crates/atuin-nucleo/LICENSE","first_of_kind":false,"used_by":[{"crate":n,"path":null}]}),
+                json!({"id":"MIT","name":"MIT","text":"MIT-B","source_path":"/build/b/LICENSE","first_of_kind":true,"used_by":[{"crate":m,"path":null}]}),
+                json!({"id":"MIT","name":"MIT","text":"MIT-A","source_path":"/build/a/LICENSE","first_of_kind":false,"used_by":used}),
+            ];
+            if rev {
+                ls.reverse();
+            }
+            let mut r = json!({"crates":[{"package":n},{"package":m}],"licenses":ls,"overview":[{"id":"MPL-2.0","name":"MPL","text":"stale","count":9,"indices":[99]}]});
+            canonicalize_cargo_report(&mut r);
+            r
+        };
+        let local = run(
+            json!([{"crate":m,"path":null},{"crate":n,"path":null}]),
+            false,
+        );
+        let ci = run(
+            json!([{"crate":n,"path":null},{"crate":m,"path":null}]),
+            true,
+        );
+        assert_eq!(local, ci);
+        let ls = &local["licenses"];
+        assert_eq!(ls[0]["first_of_kind"], true);
+        assert_eq!(ls[1]["first_of_kind"], false);
+        assert_eq!(ls[2]["first_of_kind"], true);
+        assert_eq!(ls[0]["source_path"], "/build/a/LICENSE");
+        assert_eq!(ls[0]["used_by"][0]["crate"]["name"], "atuin-nucleo");
+        assert_eq!(
+            ls[2]["source_path"],
+            "/build/source/crates/atuin-nucleo/LICENSE"
+        );
+        assert_eq!(local["overview"][0]["id"], "MIT");
+        assert_eq!(local["overview"][0]["count"], 3);
+        assert_eq!(local["overview"][0]["indices"], json!([0, 1]));
+        assert_eq!(local["overview"][1]["indices"], json!([2]));
+    }
+
+    #[test]
+    fn cargo_texts_normalizes_crate_order_notices_and_report() {
+        let fixture = Fixture::new();
+        let root = fs::canonicalize(&fixture.0).unwrap();
+        fs::write(root.join("LICENSE"), "ROOT-APACHE\n").unwrap();
+        let (a_dir, b_dir) = (root.join("a/sub/x"), root.join("b/sub"));
+        for (dir, text) in [(&a_dir, "SHARED-MPL\n"), (&b_dir, "SHARED-MPL\r\n")] {
+            fs::create_dir_all(dir.join("legal")).unwrap();
+            fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+            fs::write(dir.join("AAA.license"), "OTHER-TERMS\n").unwrap();
+            fs::write(dir.join("LICENSE"), text).unwrap();
+            fs::write(dir.join("legal/LICENSE"), "SUBDIR-ISC\n").unwrap();
+        }
+        fs::write(root.join("a/LICENSE"), "WRONG-A\n").unwrap();
+        fs::write(a_dir.join("LICENSE-MIT"), "MIT\n").unwrap();
+        let pkg = |n: &str, v: &str, id: &str, d: &Path| json!({"name":n,"version":v,"id":id,"source":null,"manifest_path":d.join("Cargo.toml")});
+        let (n, m) = ("atuin-nucleo", "atuin-nucleo-matcher");
+        let (a, b) = (pkg(n, "0.6.0", "a", &a_dir), pkg(m, "0.3.1", "b", &b_dir));
+        let shipped = BTreeSet::from([(n.into(), "0.6.0".into()), (m.into(), "0.3.1".into())]);
+        let empty = BTreeMap::new();
+        let u = |c: &Value| json!({"crate":c,"path":null});
+        let run = |tag: &str, rev: bool| {
+            let texts = root.join(tag).join("texts");
+            fs::create_dir_all(&texts).unwrap();
+            let rp = root.join(tag).join("report.json");
+            let mut cs = vec![json!({"package":a}), json!({"package":b})];
+            let mut ub = vec![u(&a), u(&b)];
+            let sp = [&a_dir, &b_dir][usize::from(rev)].join("LICENSE");
+            let sub = [&a_dir, &b_dir][usize::from(rev)].join("legal/LICENSE");
+            let rel = ["../../../LICENSE", "../../LICENSE"][usize::from(rev)];
+            if rev {
+                cs.reverse();
+                ub.reverse();
+            }
+            let mut r = json!({"crates":cs,"licenses":[
+                {"id":"MPL-2.0","name":"MPL","text":"SHARED-MPL\n","source_path":sp,"first_of_kind":false,"used_by":ub},
+                {"id":"ISC","name":"ISC","text":"SUBDIR-ISC\n","source_path":sub,"first_of_kind":false,"used_by":ub},
+                {"id":"Apache-2.0","name":"Apache","text":"ROOT-APACHE\n","source_path":rel,"first_of_kind":false,"used_by":ub},
+                {"id":"MIT","name":"MIT","text":"MIT","source_path":null,"first_of_kind":false,"used_by":[u(&a)]}
+            ]});
+            write_cargo_texts(&rp, &texts, &mut r, &shipped, &empty).unwrap();
+            let f = |p| fs::read(texts.join(p)).unwrap();
+            [fs::read(&rp).unwrap(), f("0/LICENSE"), f("1/LICENSE")]
+        };
+        let s = |p: PathBuf| p.display().to_string();
+        let (fwd, rev) = (run("fwd", false), run("rev", true));
+        assert_eq!(fwd, rev);
+        assert_eq!(fwd[1], b"SHARED-MPL\n");
+        assert_eq!(fwd[2], b"SHARED-MPL\r\n");
+        let parsed: Value = from_slice(&fwd[0]).unwrap();
+        let ls = &parsed["licenses"];
+        assert_eq!(parsed["crates"][0]["package"]["name"], n);
+        assert_eq!(parsed["crates"][1]["package"]["name"], m);
+        assert_eq!(ls[0]["source_path"], s(root.join("LICENSE")));
+        assert_eq!(ls[1]["source_path"], s(a_dir.join("legal/LICENSE")));
+        assert_eq!(ls[2].get("source_path"), Some(&Value::Null));
+        assert_eq!(ls[3]["source_path"], s(a_dir.join("LICENSE")));
+        assert_eq!(ls[3]["used_by"][0]["crate"]["name"], n);
+        let only_a = BTreeSet::from([(n.into(), "0.6.0".into())]);
+        let b_notice = b_dir.join("LICENSE-APACHE");
+        fs::write(&b_notice, "ROOT-APACHE\n").unwrap();
+        for (tag, winner) in [("root", json!("../../LICENSE")), ("crate", json!(b_notice))] {
+            let ft = root.join(tag).join("texts");
+            let frp = root.join(tag).join("report.json");
+            fs::create_dir_all(&ft).unwrap();
+            let mut fr = json!({"crates":[{"package":a},{"package":b}],"licenses":[
+                {"id":"Apache-2.0","name":"Apache","text":"ROOT-APACHE\n","source_path":winner,"first_of_kind":false,"used_by":[u(&b),u(&a)]}
+            ]});
+            write_cargo_texts(&frp, &ft, &mut fr, &only_a, &empty).unwrap();
+            let fp: Value = from_slice(&fs::read(&frp).unwrap()).unwrap();
+            assert_eq!(
+                fp["licenses"][0]["source_path"],
+                s(root.join("LICENSE")),
+                "{tag}"
+            );
+        }
+        assert_eq!(
+            fs::read(root.join("root/report.json")).unwrap(),
+            fs::read(root.join("crate/report.json")).unwrap()
+        );
     }
 }
