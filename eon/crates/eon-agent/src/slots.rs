@@ -655,7 +655,7 @@ impl Slots<'_> {
         Ok(Pending { path, _file: file })
     }
 
-    fn tickets(&mut self, observed: Option<&ObservedFlocks>) -> Vec<Ticket> {
+    fn tickets(&mut self, read_only: bool) -> Vec<Ticket> {
         let mut tickets = legacy::tickets(self.config.legacy_dir.as_deref());
         let Ok(entries) = fs::read_dir(&self.queue) else {
             return tickets;
@@ -667,7 +667,7 @@ impl Slots<'_> {
                 .strip_suffix(".json")
                 .and_then(|stem| stem.split_once('-'))
                 .and_then(|(ns, pid)| Some((ns.parse::<u64>().ok()?, pid.parse::<u32>().ok()?)));
-            if (key.is_none() && (observed.is_some() || !name.starts_with(TEMP_PREFIX)))
+            if (key.is_none() && (read_only || !name.starts_with(TEMP_PREFIX)))
                 || !entry.file_type().is_ok_and(|kind| kind.is_file())
             {
                 continue;
@@ -676,21 +676,15 @@ impl Slots<'_> {
             let Ok(file) = File::open(&path) else {
                 continue;
             };
-            let live = match observed {
-                Some(locks) => file
-                    .metadata()
-                    .is_ok_and(|metadata| locks.contains_key(&lock_id(&metadata))),
-                None => match private::lock(&file, Some(Duration::ZERO)) {
-                    Ok(false) => true,
-                    Ok(true) => {
+            match file.try_lock_shared() {
+                Err(fs::TryLockError::WouldBlock) => (),
+                Ok(()) => {
+                    if !read_only {
                         let _ = fs::remove_file(&path);
-                        false
                     }
-                    Err(_) => false,
-                },
-            };
-            if !live {
-                continue;
+                    continue;
+                }
+                Err(fs::TryLockError::Error(_)) => continue,
             }
             if let Some((queued_ns, pid)) = key {
                 match serde_json::from_reader::<_, Ticket>(io::BufReader::new(file)) {
@@ -1044,7 +1038,7 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
             let now = now_ns();
             let policy = legacy::policy(slots.config, slots.proc_root)
                 .map_err(|e| slots.failure(&ticket, e))?;
-            let tickets = slots.tickets(None);
+            let tickets = slots.tickets(false);
             let competitors = tickets
                 .iter()
                 .filter(|other| other.legacy || other.key() != ticket.key());
@@ -1245,7 +1239,7 @@ fn list(
     let locks = observe().map_err(|e| io_failure(format!("cannot read /proc/locks: {e}")))?;
     let now = now_ns();
     let policy = legacy::policy(slots.config, slots.proc_root).map_err(io_failure)?;
-    let tickets = slots.tickets(Some(&locks));
+    let tickets = slots.tickets(true);
     let ranked = rank(&tickets, &policy, now);
     let lock_owner = |metadata: &fs::Metadata| locks.get(&lock_id(metadata)).copied();
     let route = match slots.route {
@@ -1403,6 +1397,35 @@ pub(crate) fn run_with_config_file(
 mod tests {
     use super::*;
 
+    fn test_slots<'a>(config: &'a SlotConfig, dir: &Path) -> Slots<'a> {
+        Slots {
+            config,
+            config_file: None,
+            program: "rota",
+            reinvoke: &[],
+            route: None,
+            proc_root: Path::new("/proc"),
+            root: dir.to_path_buf(),
+            queue: dir.to_path_buf(),
+            warned: HashSet::new(),
+        }
+    }
+
+    fn write_stale(dir: &Path) -> PathBuf {
+        let stale = ticket(2 * SECOND, "run", "/projects/stale");
+        let path = dir.join(format!("{}-{}.json", stale.queued_ns, stale.pid));
+        fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+        path
+    }
+
+    fn list_waiters(dir: &Path, f: impl FnOnce() -> io::Result<ObservedFlocks>) -> Vec<Value> {
+        let mut out = Vec::new();
+        let res = list(test_slots(&SlotConfig::default(), dir), true, f, &mut out);
+        assert_eq!(res, Ok(0));
+        let mut body: Value = serde_json::from_slice(&out).unwrap();
+        serde_json::from_value(body["waiters"].take()).unwrap()
+    }
+
     #[test]
     fn listing_fails_without_output_when_lock_table_is_unreadable() {
         use std::os::unix::fs::PermissionsExt;
@@ -1411,21 +1434,9 @@ mod tests {
         let lock = directory.path().join(".lock");
         fs::write(&lock, "").unwrap();
         fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
-        let config = SlotConfig::default();
-        let slots = Slots {
-            config: &config,
-            config_file: None,
-            program: "rota",
-            reinvoke: &[],
-            route: None,
-            proc_root: Path::new("/proc"),
-            root: directory.path().to_path_buf(),
-            queue: directory.path().to_path_buf(),
-            warned: HashSet::new(),
-        };
         let mut out = Vec::new();
         let error = list(
-            slots,
+            test_slots(&SlotConfig::default(), directory.path()),
             true,
             || Err(ErrorKind::PermissionDenied.into()),
             &mut out,
@@ -1435,6 +1446,51 @@ mod tests {
         assert!(error.1.contains("cannot read /proc/locks"));
         assert!(out.is_empty());
         assert_eq!(fs::metadata(&lock).unwrap().mode() & 0o777, 0o444);
+    }
+
+    #[test]
+    fn listing_detects_live_waiter_via_try_lock_shared_when_lock_table_misses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".lock"), "").unwrap();
+        let config = SlotConfig::default();
+        let live = ticket(SECOND, "run", "/projects/live");
+        let _pending = test_slots(&config, dir.path()).enqueue(&live).unwrap();
+        let stale_path = write_stale(dir.path());
+        let waiters = list_waiters(dir.path(), || Ok(ObservedFlocks::new()));
+        assert_eq!(waiters.len(), 1);
+        assert_eq!(waiters[0]["queued_ns"], live.queued_ns);
+        assert_eq!(waiters[0]["pid"], live.pid);
+        assert!(File::open(&stale_path).unwrap().try_lock().is_ok());
+    }
+
+    #[test]
+    fn listing_ignores_shared_locked_stale_ticket_observed_in_proc_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale_path = write_stale(dir.path());
+        let shared = File::open(&stale_path).unwrap();
+        shared.try_lock_shared().unwrap();
+        let locks = HashMap::from([(lock_id(&shared.metadata().unwrap()), Some(process::id()))]);
+        assert!(list_waiters(dir.path(), || Ok(locks)).is_empty());
+        drop(shared);
+        assert!(File::open(&stale_path).unwrap().try_lock().is_ok());
+    }
+
+    #[test]
+    fn writer_cleans_shared_locked_stale_ticket_while_keeping_live_waiter() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale_path = write_stale(dir.path());
+        let shared = File::open(&stale_path).unwrap();
+        shared.try_lock_shared().unwrap();
+        let config = SlotConfig::default();
+        let mut slots = test_slots(&config, dir.path());
+        let _queue = slots.queue_lock(Access::Create).unwrap();
+        let live = ticket(SECOND, "run", "/projects/live");
+        let _pending = slots.enqueue(&live).unwrap();
+        let tickets = slots.tickets(false);
+        assert_eq!(tickets.len(), 1);
+        assert_eq!(tickets[0].key(), live.key());
+        assert!(!stale_path.exists());
+        drop(shared);
     }
 
     #[test]
