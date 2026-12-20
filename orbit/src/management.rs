@@ -20,6 +20,7 @@ use orbit_protocol::management::{
     LeaseInput, LiveIdentity, ObjectIdentity, ProcessOutcome, ProgramStatus, Record, Refusal,
     ServerMessage, TerminationReason, Tombstone, VisibleText,
 };
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     ffi::OsStr,
     fs::{self, File, OpenOptions},
@@ -794,17 +795,24 @@ struct RecordGuard {
 
 impl RecordGuard {
     fn publish(path: &Path, bytes: &[u8]) -> io::Result<Self> {
-        if let Some((mut claim, expected)) = ready_claim(path)? {
-            claim.try_lock().map_err(|error| match error {
+        Self::publish_with(path, bytes, || {})
+    }
+
+    fn publish_with(path: &Path, bytes: &[u8], hook: impl FnOnce()) -> io::Result<Self> {
+        let claim = existing_record(path)?;
+        if let Some((file, expected, empty)) = claim.as_ref() {
+            file.try_lock().map_err(|error| match error {
                 fs::TryLockError::WouldBlock => errno(libc::EBUSY),
                 fs::TryLockError::Error(error) => error,
             })?;
-            if claim.metadata()?.len() != 0 || record_identity(path)? != expected {
+            if (*empty && file.metadata()?.len() != 0) || record_identity(path)? != *expected {
                 return Err(errno(libc::EBUSY));
             }
-            claim.write_all(b"1")?;
+            if *empty {
+                (&*file).write_all(b"1")?;
+            }
         }
-        atomic_replace(path, bytes)?;
+        atomic_replace(path, bytes, claim.is_some(), hook)?;
         Ok(Self {
             path: path.to_owned(),
             identity: Some(record_identity(path)?),
@@ -838,7 +846,7 @@ impl RecordGuard {
 
     fn replace_and_preserve(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.identity()?;
-        atomic_replace(&self.path, bytes)?;
+        atomic_replace(&self.path, bytes, true, || {})?;
         self.identity = None;
         Ok(())
     }
@@ -852,9 +860,9 @@ impl Drop for RecordGuard {
     }
 }
 
-/// A launcher's retained record: an exact empty 0600 file at the record's
-/// pathname, or None when there is none to claim.
-fn ready_claim(path: &Path) -> io::Result<Option<(File, ObjectIdentity)>> {
+/// An existing owned 0600 regular record at `path`, its identity, and whether
+/// it is an empty launcher claim, or None when absent.
+fn existing_record(path: &Path) -> io::Result<Option<(File, ObjectIdentity, bool)>> {
     private_parent(path)?;
     let file = match OpenOptions::new()
         .read(true)
@@ -868,21 +876,19 @@ fn ready_claim(path: &Path) -> io::Result<Option<(File, ObjectIdentity)>> {
     };
     let metadata = file.metadata()?;
     validate(&metadata, Kind::Regular)?;
-    if metadata.len() != 0 {
-        return Ok(None);
-    }
     let identity = object_identity(&metadata);
     if record_identity(path)? != identity {
         return Err(errno(libc::EBUSY));
     }
-    Ok(Some((file, identity)))
+    Ok(Some((file, identity, metadata.len() == 0)))
 }
 
 /// Writes a record through a private temporary file and one rename.
-fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn atomic_replace(path: &Path, bytes: &[u8], replace: bool, hook: impl FnOnce()) -> io::Result<()> {
     private_parent(path)?;
     match fs::symlink_metadata(path) {
-        Ok(metadata) => validate(&metadata, Kind::Regular)?,
+        Ok(metadata) if replace => validate(&metadata, Kind::Regular)?,
+        Ok(_) => return Err(errno(libc::EBUSY)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
@@ -903,11 +909,55 @@ fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.write_all(bytes)?;
         fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
         validate(&fs::symlink_metadata(&temporary)?, Kind::Regular)?;
-        fs::rename(&temporary, path)?;
+        hook();
+        let flags = if replace {
+            RenameFlags::empty()
+        } else {
+            RenameFlags::NOREPLACE
+        };
+        renameat_with(CWD, &temporary, CWD, path, flags)?;
         validate(&fs::symlink_metadata(path)?, Kind::Regular)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{TestDir, code};
+
+    #[test]
+    fn publish_refuses_locked_record_and_replaces_when_free() {
+        let dir = TestDir::new();
+        let id = |p: &Path| record_identity(p).unwrap();
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create_new(true).mode(0o600);
+        for (name, initial) in [("empty", &b""[..]), ("marked", b"1"), ("stale", b"stale")] {
+            let path = dir.join(name);
+            let mut file = opts.open(&path).unwrap();
+            file.write_all(initial).unwrap();
+            let before = id(&path);
+            file.try_lock().unwrap();
+            assert!(code(RecordGuard::publish(&path, b"live")) == Some(libc::EBUSY));
+            assert!(id(&path) == before && fs::read(&path).unwrap() == initial);
+            drop(file);
+            let lock = || File::open(&path).unwrap().try_lock().unwrap_err();
+            let held = || assert!(matches!(lock(), fs::TryLockError::WouldBlock), "{name}");
+            let guard = RecordGuard::publish_with(&path, b"live", held).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"live", "{name}");
+            drop(guard);
+            assert!(!path.exists(), "{name}");
+        }
+        assert!(RecordGuard::publish(&dir.join("new.record"), b"live").is_ok());
+        let raced = dir.join("raced.record");
+        let mut competitor = None;
+        let race = || competitor = Some(opts.open(&raced).unwrap());
+        assert!(code(RecordGuard::publish_with(&raced, b"live", race)) == Some(libc::EEXIST));
+        assert!(id(&raced) == object_identity(&competitor.unwrap().metadata().unwrap()));
+        assert!(code(atomic_replace(&raced, b"live", false, || {})) == Some(libc::EBUSY));
+        assert!(fs::read(&raced).unwrap().is_empty() && fs::read_dir(&*dir).unwrap().count() == 1);
+    }
 }

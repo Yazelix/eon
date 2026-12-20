@@ -3,7 +3,7 @@ use super::{
     control::failure,
     diagnostics::{self, DiagnosticLog},
     managed_environment, platform,
-    private_file::{self, Kind, owned},
+    private_file::{self, Access, Kind, PrivateLock, owned},
     supervisor::{
         LaunchMode, SESSION_CLEANUP_TIMEOUT, effective_uid, request_id, status_code, stop,
         validate_private_directory,
@@ -137,7 +137,7 @@ impl ReadyClaim {
     }
 
     fn remove_empty(&self) -> Result<(), String> {
-        if !self.exact_path_is_empty()? {
+        if !self.lock_for_rollback(Instant::now(), &mut |_| {})? {
             return Err(format!(
                 "terminal Ready claim {} changed before cleanup",
                 self.path.display()
@@ -154,15 +154,7 @@ impl ReadyClaim {
 
 impl Drop for ReadyClaim {
     fn drop(&mut self) {
-        if self
-            .file
-            .metadata()
-            .is_ok_and(|metadata| metadata.len() == 0)
-            && fs::symlink_metadata(&self.path)
-                .is_ok_and(|metadata| object_identity(&metadata) == self.object)
-        {
-            let _ = fs::remove_file(&self.path);
-        }
+        let _ = self.remove_empty();
     }
 }
 
@@ -582,16 +574,28 @@ pub(super) fn settle_pending_pair(endpoint: &Path) -> Result<(), String> {
 }
 
 fn cleanup_record(path: &Path, expected: ObjectIdentity) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| {
-        format!(
-            "cannot inspect ended terminal record {}: {error}",
-            path.display()
-        )
-    })?;
-    if !owned(&metadata, Kind::File) || object_identity(&metadata) != expected {
+    cleanup_record_with(path, expected, false, || {})
+}
+
+fn cleanup_record_with(
+    path: &Path,
+    expected: ObjectIdentity,
+    locked: bool,
+    before_unlink: impl FnOnce(),
+) -> Result<(), String> {
+    let shown = path.display();
+    let lock = (!locked)
+        .then(|| PrivateLock::acquire(path, Access::Write, false, Instant::now()))
+        .transpose()
+        .map_err(|e| format!("cannot lock ended terminal record {shown}: {e}"))?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot inspect ended terminal record {shown}: {e}"))?;
+    let locked_other = lock
+        .as_ref()
+        .is_some_and(|l| l.metadata().ok().as_ref().map(object_identity) != Some(expected));
+    if locked_other || !owned(&metadata, Kind::File) || object_identity(&metadata) != expected {
         return Err(format!(
-            "ended terminal record {} changed before cleanup",
-            path.display()
+            "ended terminal record {shown} changed before cleanup"
         ));
     }
     // Remove ancillary pair artifacts before deleting the record so a retry
@@ -601,12 +605,8 @@ fn cleanup_record(path: &Path, expected: ObjectIdentity) -> Result<(), String> {
         super::pair::terminal_ended(endpoint)?;
         settle_pending_pair(endpoint)?;
     }
-    fs::remove_file(path).map_err(|error| {
-        format!(
-            "cannot remove ended terminal record {}: {error}",
-            path.display()
-        )
-    })
+    before_unlink();
+    fs::remove_file(path).map_err(|e| format!("cannot remove ended terminal record {shown}: {e}"))
 }
 
 fn recorded_process_is_dead(identity: &LiveIdentity) -> Result<bool, String> {
@@ -2766,7 +2766,7 @@ fn retire_exited_start(
 ) -> Result<(), String> {
     if claim.retains_path()? {
         claim.lock_for_rollback(Instant::now(), &mut |_| {})?;
-        return cleanup_record(&claim.path, claim.object);
+        return cleanup_record_with(&claim.path, claim.object, true, || {});
     }
     let Some(RecordSnapshot { object, record }) = read_management_record(&claim.path)? else {
         return Ok(());
@@ -5647,6 +5647,64 @@ pub(crate) mod tests {
             let reused = super::ReadyClaim::create(&record).map(drop);
             assert_eq!((rollback, discovered, reused), (Ok(()), Ok(0), Ok(())));
         }
+    }
+
+    #[test]
+    fn direct_orbit_cannot_replace_record_during_cleanup_window() {
+        let tail = "--management-v11 terminal-5 run-direct g1-0 -- true";
+        let busy = format!("orbit: {}", io::Error::from_raw_os_error(libc::EBUSY));
+        let run = |s: &Path| {
+            let mut c = Command::new(std::env::var_os("ORBIT_BIN").unwrap());
+            c.arg("serve").arg(s).args(tail.split(' '));
+            let o = c.output().unwrap();
+            (o.status.success(), String::from_utf8(o.stderr).unwrap())
+        };
+        for (marked, bytes) in [(true, &b"1"[..]), (false, b"stale")] {
+            let root = TempDir::private();
+            let socket = root.join("terminal-5.sock");
+            let record = super::artifact_path(&socket, ".record");
+            let claim = super::ReadyClaim::create(&record).unwrap();
+            (&claim.file).write_all(bytes).unwrap();
+            let expected = claim.object;
+            claim.file.try_lock().unwrap();
+            if !marked {
+                assert!(super::cleanup_record(&record, expected).is_err() && record.exists());
+                claim.file.unlock().unwrap();
+            }
+            let (mut res, mut after) = ((true, String::new()), None);
+            let cleanup = super::cleanup_record_with(&record, expected, marked, || {
+                res = run(&socket);
+                let m = fs::symlink_metadata(&record).ok();
+                after = m.as_ref().map(super::object_identity);
+            });
+            assert!(cleanup.is_ok() && after == Some(expected) && !record.exists());
+            assert!(!res.0 && res.1.contains(&busy), "{}", res.1);
+            if !marked {
+                let stale = super::ReadyClaim::create(&record).unwrap();
+                (&stale.file).write_all(b"stale").unwrap();
+                drop(stale);
+                let (ok, err) = run(&socket);
+                assert!(ok, "{err}");
+                let got = super::read_management_record(&record).unwrap().unwrap();
+                use ManagementRecord::Tombstone;
+                assert!(matches!(got.record, Tombstone(t) if t.identity.run_id == "run-direct"));
+            }
+        }
+    }
+
+    #[test]
+    fn ready_claim_drop_preserves_locked_or_unowned_empty_claim() {
+        let root = TempDir::private();
+        let (locked, widened, free) = (root.join("l"), root.join("w"), root.join("f"));
+        let claim = super::ReadyClaim::create(&locked).unwrap();
+        let holder = fs::File::open(&locked).unwrap();
+        holder.try_lock().unwrap();
+        drop(claim);
+        let widened_claim = super::ReadyClaim::create(&widened).unwrap();
+        fs::set_permissions(&widened, fs::Permissions::from_mode(0o644)).unwrap();
+        drop(widened_claim);
+        drop(super::ReadyClaim::create(&free).unwrap());
+        assert!(locked.exists() && widened.exists() && !free.exists());
     }
 
     #[test]

@@ -207,7 +207,17 @@ generations, the host's PID and kernel start time,
 the UID, and the path and inode of both sockets, written through a private
 temporary file and one rename. When a launcher retained an empty 0600 record
 there, Rust first claims it with an exclusive lock and marks it, so a run
-whose claim is held stops before publishing anything. When the child exits,
+whose claim is held stops before publishing anything. Rust takes that lock on
+any existing owned 0600 record, stops with EBUSY while another holder has it,
+and keeps it through the rename. When it found no record, it publishes with a
+no-replace rename: a record that appears before the last check of the path
+stops it with EBUSY, and one that appears between that check and the rename
+stops it with EEXIST. `publish_refuses_locked_record_and_replaces_when_free`
+checks these cases, and
+`direct_orbit_cannot_replace_record_during_cleanup_window` checks the EBUSY
+refusal while Eon Runtime removes an ended record. On a filesystem without a
+no-replace rename, publishing onto an absent path is refused.
+When the child exits,
 and when a termination signal stops the run, a tombstone replaces the live
 record, carrying the natural or explicit reason and the child's exact exit
 code or signal; then both sockets are removed and the record stays. A
