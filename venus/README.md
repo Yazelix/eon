@@ -45,7 +45,7 @@ sets the window of the CPU average that hover and accessibility give, and
 chip measures.
 
 Eon can supply Codex and Claude quota facts in the same header. Read-only chips
-show Codex’s white mark and Claude’s original orange splat alongside remaining
+show Codex’s white mark and Anthropic’s unaltered Claude Spark in Clay alongside remaining
 percentages, with reset and freshness details on hover and in
 accessibility. Missing reset times stay explicitly unavailable. Narrow windows
 hide optional chips before controls.

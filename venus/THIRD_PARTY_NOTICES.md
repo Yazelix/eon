@@ -34,37 +34,68 @@ OpenAI retains its marks. Eon's Apache-2.0 license does not grant
 rights to the OpenAI name or Blossom as trademarks. Their use remains subject
 to [OpenAI's brand guidelines](https://openai.com/brand/).
 
-## Claude logomark
+## Claude Spark
 
-`assets/claude-splat-104.alpha` is an alpha mask of
-[`Brand-ProviderIcon-claude.svg`](https://github.com/steipete/CodexBar/blob/7c08c0ae783b72040b728757eb85a6cfe4fc2443/Sources/CodexBar/Resources/Brand-ProviderIcon-claude.svg)
-from CodexBar at `7c08c0ae783b72040b728757eb85a6cfe4fc2443`. The original
-terracotta fill is `#D97757`. Its MIT source license follows:
+`assets/claude-spark-clay.svg` is the unaltered official `Claude Spark - Clay.svg`
+(`Anthropic media resources/Anthropic logos/Claude logos/3 Claude Spark/SVG/Claude Spark - Clay.svg`,
+94×94 square viewBox, `#D97757` Clay fill) from
+[Anthropic's official press kit](https://www.anthropic.com/press-kit)
+(redirect target
+`https://assets.claude.com/ae59ca4ca194dac9c9dc3bc78c5829468cb0e8af.zip`,
+retrieved `2026-12-20` UTC).
 
-> MIT License
->
-> Copyright (c) 2026 Peter Steinberger
->
-> Permission is hereby granted, free of charge, to any person obtaining a copy
-> of this software and associated documentation files (the "Software"), to deal
-> in the Software without restriction, including without limitation the rights
-> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-> copies of the Software, and to permit persons to whom the Software is
-> furnished to do so, subject to the following conditions:
->
-> The above copyright notice and this permission notice shall be included in all
-> copies or substantial portions of the Software.
->
-> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-> SOFTWARE.
+- Press-kit archive SHA-256 (`26,465,941` bytes):
+  `c68ac92df86c825f95177e24016fcc9a8863a3fd4ca344fe6f0700b2c1e07151`
+- Original SVG SHA-256 (`2,580` bytes):
+  `6d53db4be375e899c937c26cf16684a80d6e869b1928d72b37748bef2560e219`
 
-Anthropic retains its Claude name and marks. These copyright licenses do not
-grant trademark rights or imply affiliation or endorsement.
+The complete 94×94 square SVG canvas is rasterized directly without cropping,
+recolouring, proportion edits, or padding changes. The 16, 20, 24, and 32px
+PNGs correspond to the default 1x, 1.25x, 1.5x, and 2x Eon Bar quota chip
+sizes, and their `.rgba` files store 8-bit premultiplied RGBA pixels. The
+104px premultiplied RGBA raster serves other font sizes and scales through the
+shared glyph-cache sampler, and its intermediate PNG is not shipped. At draw
+time, Venus renders the mark untinted in its supplied Clay colour (`#D97757`)
+and transparency.
+
+Prepared with `rsvg-convert` 2.63.4 (cairo 1.18.6) and ImageMagick 7.1.2-36
+Q16 for SIDE 16, 20, 24, 32, and 104:
+
+```sh
+rsvg-convert --width=SIDE --height=SIDE --output=claude-spark-clay-SIDE.png claude-spark-clay.svg
+magick claude-spark-clay-SIDE.png -channel RGB -fx 'u*u.a' +channel -depth 8 rgba:claude-spark-clay-SIDE.rgba
+```
+
+SHA-256 values (paths relative to `assets/`):
+
+| File | SHA-256 |
+| --- | --- |
+| `claude-spark-clay.svg` | `6d53db4be375e899c937c26cf16684a80d6e869b1928d72b37748bef2560e219` |
+| `claude-spark-clay-16.png` | `5a4e1a379a4edc62a84b436336c6df12b4f22f1f5b73d8ee9af236bb889f6ec6` |
+| `claude-spark-clay-16.rgba` | `f48986606730993c98369e47ec2dccb5dbaa230516cbdaf56b607ef53483dc21` |
+| `claude-spark-clay-20.png` | `cc63b1a6953fc7d0da559cab38b8181ca64cdff99d4ba7c0663178d5707c6fdf` |
+| `claude-spark-clay-20.rgba` | `ba9b3ff985ccf8eaac3b49c082e00a10905ca05aa03b1d818b2190dfa324ee70` |
+| `claude-spark-clay-24.png` | `b4f54945777b7163d2b7cd27c48b25e63930cdd5aaa4bf9fcfe6c84124060415` |
+| `claude-spark-clay-24.rgba` | `5ca0bcc8cade71aa4a83beccb08fb8491f60e7e731d6dd9ec9bd0a15d5a7a7fc` |
+| `claude-spark-clay-32.png` | `bf22d207493108f912d5f5c56d61104567a5e14f9ae33a54eec1affe0313db06` |
+| `claude-spark-clay-32.rgba` | `2d40dc151030d58bea8b12104c3a40b5872a04632ee3eca5077bf410b83af2b6` |
+| `claude-spark-clay-104.rgba` | `f78a976405f59e19a4a76caee3047695125c849af6dcad483bd908fd9dd0c1f2` |
+
+Copyright Anthropic PBC. No permissive copyright licence is claimed, and Eon's
+Apache-2.0 licence grants no rights to Anthropic's artwork or trademarks.
+[Anthropic's Trademark Guidelines](https://www.anthropic.com/legal/trademark-guidelines)
+(read 2026-12-20 UTC) require prior approval, supplied unaltered artwork,
+readable placement and clear spacing, no trademark symbols, and no implied
+endorsement or affiliation, and note that permission may be terminated at any
+time. In Eon, the Claude Spark in Clay appears only on Eon Bar Claude quota
+chips beside the quota reading, with hover and accessibility text naming
+Claude and the window, and never on agent sidebar or inbox rows.
+
+By Lucca's decision of 2026-11-13, Eon uses this mark for identification only,
+with the art unaltered and no implied endorsement or affiliation:
+
+> "this is nothing for us to worry about, in practice, they add this to protect
+> from people trying to use the logo for bad practices"
 
 ## Claude Code standalone Clawd symbol
 

@@ -740,14 +740,50 @@ import ./default.nix {
     }
     {
       id = "claude-logomark";
-      version = codexbarIdentity.revision;
-      source = "${codexbarIdentity.source.url}, rasterized mask ${../../venus/assets/claude-splat-104.alpha}";
-      licenses = [ "MIT" ];
+      version = "2026-12-20";
+      source = "https://assets.claude.com/ae59ca4ca194dac9c9dc3bc78c5829468cb0e8af.zip (from https://www.anthropic.com/press-kit, Claude Spark - Clay.svg), retrieved 2026-12-20";
+      licenses = [ "LicenseRef-Anthropic-Brand-Terms" ];
       notice_files = [ "${../../venus/THIRD_PARTY_NOTICES.md}" ];
       notice_hashes = noticeHashes [
         {
-          file = ../../venus/assets/claude-splat-104.alpha;
-          hash = "74e02f5b35b30449941a759acb6d0872aa3d3bda0bdb78760ee0eb8893479e7f";
+          file = ../../venus/assets/claude-spark-clay.svg;
+          hash = "6d53db4be375e899c937c26cf16684a80d6e869b1928d72b37748bef2560e219";
+        }
+        {
+          file = ../../venus/assets/claude-spark-clay-16.png;
+          hash = "5a4e1a379a4edc62a84b436336c6df12b4f22f1f5b73d8ee9af236bb889f6ec6";
+        }
+        {
+          file = ../../venus/assets/claude-spark-clay-16.rgba;
+          hash = "f48986606730993c98369e47ec2dccb5dbaa230516cbdaf56b607ef53483dc21";
+        }
+        {
+          file = ../../venus/assets/claude-spark-clay-20.png;
+          hash = "cc63b1a6953fc7d0da559cab38b8181ca64cdff99d4ba7c0663178d5707c6fdf";
+        }
+        {
+          file = ../../venus/assets/claude-spark-clay-20.rgba;
+          hash = "ba9b3ff985ccf8eaac3b49c082e00a10905ca05aa03b1d818b2190dfa324ee70";
+        }
+        {
+          file = ../../venus/assets/claude-spark-clay-24.png;
+          hash = "b4f54945777b7163d2b7cd27c48b25e63930cdd5aaa4bf9fcfe6c84124060415";
+        }
+        {
+          file = ../../venus/assets/claude-spark-clay-24.rgba;
+          hash = "5ca0bcc8cade71aa4a83beccb08fb8491f60e7e731d6dd9ec9bd0a15d5a7a7fc";
+        }
+        {
+          file = ../../venus/assets/claude-spark-clay-32.png;
+          hash = "bf22d207493108f912d5f5c56d61104567a5e14f9ae33a54eec1affe0313db06";
+        }
+        {
+          file = ../../venus/assets/claude-spark-clay-32.rgba;
+          hash = "2d40dc151030d58bea8b12104c3a40b5872a04632ee3eca5077bf410b83af2b6";
+        }
+        {
+          file = ../../venus/assets/claude-spark-clay-104.rgba;
+          hash = "f78a976405f59e19a4a76caee3047695125c849af6dcad483bd908fd9dd0c1f2";
         }
       ];
     }

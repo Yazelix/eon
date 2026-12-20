@@ -5836,10 +5836,10 @@ popup or automatic tutorial launch.
   minutes apart; and optional chips hiding at narrow widths. No hardware GPU,
   reader workflow or macOS proof is claimed.
   Re-proof of EON-C27 on the beta candidate is pending under eon-igae.7.1.
-- **Claude icon:** Venus shows Claude's splat in its original orange
-  (`#D97757`) within the existing quota chip bounds and owns the immutable mask
-  and tint. Quota facts, layout, hover, accessibility and provider mechanisms
-  remain under their existing contracts.
+- **Claude icon:** Venus shows Anthropic's unaltered Claude Spark in Clay
+  (#D97757) from the official press kit, within the existing quota chip bounds,
+  and owns the immutable rasters. Quota facts, layout, hover, accessibility and
+  provider mechanisms remain under their existing contracts.
 
 - **Google amendment** (`eon-o9f3h`, approved by Lucca 2026-11-05):
   Slices 1–4 supply the canonical Google fact/failure slots, CLI JSON

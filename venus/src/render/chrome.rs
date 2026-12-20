@@ -33,7 +33,7 @@ use glyphon::{
 use winit::dpi::PhysicalSize;
 
 const OPENAI_BLOSSOM_ID: u16 = 1;
-const CLAUDE_SPLAT_ID: u16 = 2;
+const CLAUDE_SPARK_ID: u16 = 2;
 const EON_ICON_ID: u16 = 3;
 const CLAUDE_CODE_ID: u16 = 4;
 const CODEX_SYMBOL_ID: u16 = 5;
@@ -379,10 +379,18 @@ fn quota_pace_color(shortfall: f32) -> SceneColor {
 
 const OPENAI_BLOSSOM_ALPHA: &[u8; ALPHA_MASK_SIZE * ALPHA_MASK_SIZE] =
     include_bytes!("../../assets/openai-blossom-104.alpha");
-const CLAUDE_SPLAT_ALPHA: &[u8; ALPHA_MASK_SIZE * ALPHA_MASK_SIZE] =
-    include_bytes!("../../assets/claude-splat-104.alpha");
 const GENERIC_AGENT_ALPHA: &[u8; ALPHA_MASK_SIZE * ALPHA_MASK_SIZE] =
     include_bytes!("../../assets/generic-agent-104.alpha");
+const CLAUDE_SPARK_RGBA_16: &[u8; 16 * 16 * 4] =
+    include_bytes!("../../assets/claude-spark-clay-16.rgba");
+const CLAUDE_SPARK_RGBA_20: &[u8; 20 * 20 * 4] =
+    include_bytes!("../../assets/claude-spark-clay-20.rgba");
+const CLAUDE_SPARK_RGBA_24: &[u8; 24 * 24 * 4] =
+    include_bytes!("../../assets/claude-spark-clay-24.rgba");
+const CLAUDE_SPARK_RGBA_32: &[u8; 32 * 32 * 4] =
+    include_bytes!("../../assets/claude-spark-clay-32.rgba");
+const CLAUDE_SPARK_RGBA_104: &[u8; 104 * 104 * 4] =
+    include_bytes!("../../assets/claude-spark-clay-104.rgba");
 const CLAUDE_CODE_RGBA_22: &[u8; 22 * 22 * 4] =
     include_bytes!("../../assets/claude-code-clawd-22.rgba");
 const CLAUDE_CODE_RGBA_33: &[u8; 33 * 33 * 4] =
@@ -778,14 +786,33 @@ fn chip_label_top(
 
 /// Direct row- and chip-size rasters preserve artwork edges, and other sizes use each mark's fallback source.
 fn product_mark_raster(id: u16, width: u16, height: u16) -> Option<&'static [u8]> {
-    if id == GEMINI_MARK_ID {
-        return Some(match (width, height) {
-            (16, 16) => GEMINI_SYMBOL_RGBA_16,
-            (20, 20) => GEMINI_SYMBOL_RGBA_20,
-            (24, 24) => GEMINI_SYMBOL_RGBA_24,
-            (32, 32) => GEMINI_SYMBOL_RGBA_32,
-            _ => GEMINI_SYMBOL_RGBA_104,
-        });
+    if matches!(id, CLAUDE_SPARK_ID | GEMINI_MARK_ID) {
+        let sources: [&[u8]; 5] = if id == CLAUDE_SPARK_ID {
+            [
+                CLAUDE_SPARK_RGBA_16,
+                CLAUDE_SPARK_RGBA_20,
+                CLAUDE_SPARK_RGBA_24,
+                CLAUDE_SPARK_RGBA_32,
+                CLAUDE_SPARK_RGBA_104,
+            ]
+        } else {
+            [
+                GEMINI_SYMBOL_RGBA_16,
+                GEMINI_SYMBOL_RGBA_20,
+                GEMINI_SYMBOL_RGBA_24,
+                GEMINI_SYMBOL_RGBA_32,
+                GEMINI_SYMBOL_RGBA_104,
+            ]
+        };
+        return Some(
+            sources[match (width, height) {
+                (16, 16) => 0,
+                (20, 20) => 1,
+                (24, 24) => 2,
+                (32, 32) => 3,
+                _ => 4,
+            }],
+        );
     }
     let sources: [&[u8]; 4] = match id {
         CLAUDE_CODE_ID => [
@@ -862,7 +889,6 @@ pub(super) fn rasterize_bar_icon(
     }
     let (source, channels, content_type): (&[u8], usize, _) = match request.id {
         OPENAI_BLOSSOM_ID => (OPENAI_BLOSSOM_ALPHA, 1, ContentType::Mask),
-        CLAUDE_SPLAT_ID => (CLAUDE_SPLAT_ALPHA, 1, ContentType::Mask),
         GENERIC_AGENT_ID | GENERIC_AGENT_OUTLINE_ID => (GENERIC_AGENT_ALPHA, 1, ContentType::Mask),
         // Premultiplied, so averaging never bleeds a clear pixel's colour into the mark.
         EON_ICON_ID => (eon_icon?, 4, ContentType::Color),
@@ -3880,11 +3906,11 @@ impl Renderer {
         title.border_gap(row, self.metrics)
     }
 
-    /// Draws a provider icon in `rect`, keeping Google's official Gemini symbol untinted.
+    /// Draws a provider icon in `rect`, keeping the official Claude Spark and Gemini marks untinted.
     fn push_quota_icon(&mut self, provider: QuotaProvider, rect: SceneRect) {
         let (id, color) = match provider {
             QuotaProvider::Codex => (OPENAI_BLOSSOM_ID, palette::DARK.quota_icon_codex),
-            QuotaProvider::Claude => (CLAUDE_SPLAT_ID, palette::DARK.quota_icon_claude),
+            QuotaProvider::Claude => (CLAUDE_SPARK_ID, grey(255)),
             QuotaProvider::Google => (GEMINI_MARK_ID, grey(255)),
         };
         self.text.extend(bar_icon(id, color, rect, None));
@@ -7964,6 +7990,7 @@ mod tests {
     #[test]
     fn product_mark_sources_are_premultiplied() {
         for id in [
+            CLAUDE_SPARK_ID,
             CLAUDE_CODE_ID,
             CODEX_SYMBOL_ID,
             GEMINI_MARK_ID,
@@ -7972,7 +7999,7 @@ mod tests {
             ANTIGRAVITY_MARK_ID,
         ] {
             let sides: &[u16] = match id {
-                GEMINI_MARK_ID => &[16, 20, 24, 32, 104],
+                CLAUDE_SPARK_ID | GEMINI_MARK_ID => &[16, 20, 24, 32, 104],
                 CODEX_SYMBOL_ID => &[22, 33, 44, 104],
                 _ => &[22, 33, 44, 256],
             };
@@ -7992,6 +8019,7 @@ mod tests {
     #[test]
     fn product_marks_keep_their_own_colours_and_alpha_at_row_scales() {
         for (id, size) in [
+            CLAUDE_SPARK_ID,
             CLAUDE_CODE_ID,
             CODEX_SYMBOL_ID,
             GEMINI_MARK_ID,
@@ -8058,6 +8086,20 @@ mod tests {
                         }),
                         "Antigravity keeps its cool blue base colours at {size}px"
                     );
+                } else if id == CLAUDE_SPARK_ID {
+                    let side = usize::from(size);
+                    let px = image.data.as_chunks::<4>().0;
+                    for corner in [0, side - 1, (side - 1) * side, side * side - 1] {
+                        assert_eq!(
+                            px[corner][3], 0,
+                            "Claude Spark corner {corner} clear at {size}px"
+                        );
+                    }
+                    let opaque: Vec<_> = px.iter().filter(|p| p[3] == 255).collect();
+                    assert!(
+                        !opaque.is_empty() && opaque.iter().all(|p| p[..3] == [217, 119, 87]),
+                        "Claude Spark keeps unaltered Clay #D97757 at {size}px"
+                    );
                 } else if id == GEMINI_MARK_ID {
                     let side = usize::from(size);
                     let px = image.data.as_chunks::<4>().0;
@@ -8081,6 +8123,11 @@ mod tests {
                 }
             }
             let source = match (id, size) {
+                (CLAUDE_SPARK_ID, 16) => Some(CLAUDE_SPARK_RGBA_16.as_slice()),
+                (CLAUDE_SPARK_ID, 20) => Some(CLAUDE_SPARK_RGBA_20.as_slice()),
+                (CLAUDE_SPARK_ID, 24) => Some(CLAUDE_SPARK_RGBA_24.as_slice()),
+                (CLAUDE_SPARK_ID, 32) => Some(CLAUDE_SPARK_RGBA_32.as_slice()),
+                (CLAUDE_SPARK_ID, 104) => Some(CLAUDE_SPARK_RGBA_104.as_slice()),
                 (CLAUDE_CODE_ID, 22) => Some(CLAUDE_CODE_RGBA_22.as_slice()),
                 (CLAUDE_CODE_ID, 33) => Some(CLAUDE_CODE_RGBA_33.as_slice()),
                 (CLAUDE_CODE_ID, 44) => Some(CLAUDE_CODE_RGBA_44.as_slice()),
@@ -8760,9 +8807,9 @@ mod tests {
         for (provider, id, color, content_type) in [
             (
                 QuotaProvider::Claude,
-                CLAUDE_SPLAT_ID,
-                palette::DARK.quota_icon_claude,
-                ContentType::Mask,
+                CLAUDE_SPARK_ID,
+                grey(255),
+                ContentType::Color,
             ),
             (
                 QuotaProvider::Codex,
@@ -8788,6 +8835,17 @@ mod tests {
             let pixels = rasterize_bar_icon(icon_req(glyph.id, 16), None).unwrap();
             assert_eq!(pixels.content_type, content_type);
         }
+        assert!(
+            contrast_ratio(
+                SceneColor {
+                    r: 217,
+                    g: 119,
+                    b: 87,
+                },
+                palette::DARK.tab_idle
+            ) >= 3.0,
+            "Claude Spark in Clay clears 3:1 contrast on dark bar pills"
+        );
         assert_eq!(
             mark_halo_color(GEMINI_MARK_ID, Backing::BarPill(palette::DARK.tab_idle)),
             None,
@@ -8810,7 +8868,6 @@ mod tests {
     fn quota_icons_preserve_transparency_and_shape_across_scales() {
         for (id, original) in [
             (OPENAI_BLOSSOM_ID, OPENAI_BLOSSOM_ALPHA),
-            (CLAUDE_SPLAT_ID, CLAUDE_SPLAT_ALPHA),
             (GENERIC_AGENT_ID, GENERIC_AGENT_ALPHA),
         ] {
             for size in [11, 16, 20, 22, 32, 33, 44, 104] {
@@ -9065,7 +9122,10 @@ mod tests {
         }
         assert!(rasterize_bar_icon(request(11, 11), None).is_none());
         // The provider marks keep their ids beside the Eon icon.
-        for id in [OPENAI_BLOSSOM_ID, CLAUDE_SPLAT_ID] {
+        for (id, content_type) in [
+            (OPENAI_BLOSSOM_ID, ContentType::Mask),
+            (CLAUDE_SPARK_ID, ContentType::Color),
+        ] {
             let quota = |eon_icon| {
                 let glyph = rasterize_bar_icon(
                     RasterizeCustomGlyphRequest {
@@ -9075,7 +9135,7 @@ mod tests {
                     eon_icon,
                 )
                 .unwrap();
-                assert_eq!(glyph.content_type, ContentType::Mask);
+                assert_eq!(glyph.content_type, content_type);
                 glyph.data
             };
             assert_eq!(quota(Some(&image)), quota(None));

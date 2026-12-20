@@ -133,8 +133,6 @@ palette_fields! {
     notice_background: NoticeBackground = NoticeBackground;
     /// Codex quota-provider icon tint.
     quota_icon_codex: QuotaIconCodex = QuotaIconCodex;
-    /// Claude quota-provider icon tint.
-    quota_icon_claude: QuotaIconClaude = QuotaIconClaude;
     /// Notice-level resource dots and yellow quota pace anchor.
     load_notice: LoadNotice = AttentionNeedsInput;
     /// High-level resource dots and orange quota pace anchor.
@@ -184,7 +182,6 @@ calibrated_stops! {
     NoticeText => (0.836779895544, 0.130034348055, 80.710158153247, 0.4, false);
     NoticeBackground => (0.234223970319, 0.021760661227, 82.323047940345, 0.95, false);
     QuotaIconCodex => (0.999999993474, 0.000000000000, 0.000000000000, 0.15, false);
-    QuotaIconClaude => (0.672419625905, 0.130840179137, 38.755907245756, 0.4, false);
     LoadHigh => (0.770159108622, 0.156375850831, 54.819708389055, 0.43, false);
     LoadCritical => (0.670782258360, 0.216543682367, 25.192635240386, 0.43, false);
     QuotaPaceAhead => (0.699446485475, 0.179901939717, 144.899051489123, 0.40, false);
@@ -266,7 +263,6 @@ const PAIRS: &[Pair] = pairs! {
     Raw, 3.0, DialogScrollThumb => [ScrollbarTrack, DialogBackground, TerminalFallback];
     Raw, 3.0, HyperlinkOutline => [TerminalFallback];
     Raw, 3.0, QuotaIconCodex => [TabIdle];
-    Raw, 3.0, QuotaIconClaude => [TabIdle];
     Raw, 3.0, TabSelected => [BarBackground];
     BarPill, 3.0, AttentionNeedsInput => [BarBackground, TabIdle, TabHover, TabSelected];
     Surface, 3.0, AttentionNeedsInput => [TerminalFallback, ChromeHighlight, DialogBackground];
@@ -946,7 +942,6 @@ mod generated_tests {
             ("notice_text", (245, 192, 94)),
             ("notice_background", (35, 29, 18)),
             ("quota_icon_codex", (255, 255, 255)),
-            ("quota_icon_claude", (217, 119, 87)),
             ("load_notice", (255, 196, 87)),
             ("load_high", (255, 150, 70)),
             ("load_critical", (255, 75, 75)),

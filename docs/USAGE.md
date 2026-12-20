@@ -786,9 +786,9 @@ name is shortened while the position stays whole; quota chips hide before the
 label, and the label hides before the tabs would lose their room.
 Pinned CodexBar CLI supplies read-only Codex and Claude quota from their local
 authentication. Codex also needs a compatible `codex` executable on `PATH`.
-Codex chips show its white mark, Claude chips its orange splat and Google
-chips Google's official unaltered Gemini symbol. Antigravity rows in the
-sidebar show the untinted Antigravity icon.
+Codex chips show its white mark, Claude chips Anthropic's official unaltered
+Claude Spark in Clay and Google chips Google's official unaltered Gemini
+symbol. Antigravity rows in the sidebar show the untinted Antigravity icon.
 Both providers show one chip per available window, five-hour then seven-day,
 then one Claude chip for each model-scoped weekly window, such as `Fable`.
 Opt-in Google chips use your already signed-in agy and show one selected

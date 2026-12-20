@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Claude quota chips in the Eon Bar show Anthropic's official unaltered Claude
+  Spark in Clay from the press kit at exact chip sizes in place of the
+  third-party CodexBar alpha mask (`eon-px6nc`).
 - Linux `eon.desktop` sets `StartupWMClass=eon` to match the native Wayland
   `app_id` (`eon-a6d19`).
 - The macOS application menu uses Eon as its name when launched from the CLI

@@ -116,7 +116,7 @@ those integrations.
   Eon shortcuts.
 - Codex and Claude facts show one read-only chip per window, five-hour then
   seven-day, each with its provider's mark (the monochrome OpenAI Blossom, or
-  Claude's splat in its terracotta `#D97757`),
+  Anthropic's unaltered Claude Spark in Clay `#D97757`),
   its elapsed/total window position and remaining percentage. A window without
   a reset shows no position. Accessibility names the provider and that window,
   its remaining percentage, and how far into it the observation is, or that its
