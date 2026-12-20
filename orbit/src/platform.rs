@@ -308,31 +308,36 @@ pub(crate) fn foreground_group(master: impl AsFd) -> Option<pid_t> {
 /// The most processes the background count walks below the child.
 const BACKGROUND_WALK: usize = 512;
 
-/// The terminal's background processes (ORB-C15): processes below `child`
+/// Sample the foreground leader even without records (ORB-C15).
+/// When given a background root, count processes below it
 /// that descend, by parent process, from a member of the `foreground` group,
 /// are outside it, are neither stopped nor zombies, and started at least 1 s
 /// ago. A walk that reaches 512 processes or counts 255 reports 255.
-pub(crate) fn background_processes(
-    child: pid_t,
+pub(crate) fn program_processes(
     foreground: Option<pid_t>,
+    background_root: Option<pid_t>,
 ) -> (u8, orbit_protocol::management::ProgramProcesses) {
     use orbit_protocol::management::{
         MAX_BACKGROUND_IDENTITIES, ProcessIdentity, ProgramProcesses,
     };
     let mut census = ProgramProcesses::default();
-    let (Some(foreground), Some(clock)) = (foreground, Clock::now()) else {
+    let Some(foreground) = foreground else {
+        return (0, census);
+    };
+    census.foreground = u32::try_from(foreground).ok().and_then(|pid| {
+        let leader = eon_process::process_info(pid).ok()??;
+        (leader.group == pid && leader.start != 0).then_some(ProcessIdentity {
+            pid,
+            start: leader.start,
+        })
+    });
+    let (Some(child), Some(clock)) = (background_root, Clock::now()) else {
         return (0, census);
     };
     let Some(root) = process(child, &clock) else {
         return (0, census);
     };
     census.complete = true;
-    census.foreground = process(foreground, &clock).and_then(|leader| {
-        (leader.group == foreground && leader.start != 0).then_some(ProcessIdentity {
-            pid: foreground.try_into().ok()?,
-            start: leader.start,
-        })
-    });
     // Each pending process and whether its children descend from a member.
     let mut pending = vec![(child, root.group == foreground)];
     let (mut walked, mut count) = (0, 0u8);

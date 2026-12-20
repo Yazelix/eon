@@ -120,6 +120,12 @@ fn prompt_marks_drop_in_stream_order() {
         "{empty:?}"
     );
     assert_eq!(empty.terminal_title, "");
+    let leader = empty
+        .processes
+        .foreground
+        .expect("foreground leader before any reports");
+    assert_eq!(leader.pid, server.child as u32);
+    assert_eq!(leader.start, process_start(leader.pid));
     gate.release();
     let status = until_reported(&mut lease, "d");
     assert_eq!(status.terminal_title, "eon-9a");

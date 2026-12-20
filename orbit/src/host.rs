@@ -1654,15 +1654,11 @@ impl Host {
                 Decision::ManageLease => self.managed()?.lease()?,
                 Decision::ManageStatus => self.managed()?.status()?,
                 Decision::ManageProgramStatus => {
-                    // One sample gives the foreground, reported for every
-                    // reply, and the group the background count starts from,
-                    // counted only while the terminal holds records (ORB-C15).
                     let group = self.orbit.foreground_group();
-                    let census = if self.orbit.status.has_records() && self.orbit.child.is_some() {
-                        platform::background_processes(self.orbit.foreground_pid as _, group)
-                    } else {
-                        Default::default()
-                    };
+                    let background_root = (self.orbit.status.has_records()
+                        && self.orbit.child.is_some())
+                    .then_some(self.orbit.foreground_pid as _);
+                    let census = platform::program_processes(group, background_root);
                     let mut status = self.orbit.status.reply(
                         title_and_directory(&self.orbit.terminal).0,
                         Instant::now(),
