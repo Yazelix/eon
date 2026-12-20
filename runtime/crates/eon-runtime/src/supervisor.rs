@@ -4,8 +4,9 @@ use super::{
     cli::Inputs,
     control::{
         Accepted, ControlListener, ControlResponse, Dispatched, EndpointFailure,
-        EndpointFailureKind, Incoming, SocketIdentity, connect_control, failure, probe_launch_mode,
-        probe_presentable_runtime, send_action_on, socket_identity, stop_failure,
+        EndpointFailureKind, Incoming, ShutdownReply, SocketIdentity, connect_control, failure,
+        probe_launch_mode, probe_presentable_runtime, send_action_on, socket_identity,
+        stop_failure,
     },
     diagnostics::DiagnosticLog,
     editor::{self, Sockets},
@@ -1470,16 +1471,18 @@ fn supervise(
             },
             busy: None,
         };
-        let Some(registration) = await_initial_registration(
+        let (registration, shutdown_reply) = await_initial_registration(
             &control_listener,
             registry_worker
                 .as_mut()
                 .ok_or("session registry worker is unavailable")?,
             &starting,
-        )?
-        else {
-            drop(update_listener);
-            drop(control_listener);
+        )?;
+        let Some(registration) = registration else {
+            ShutdownReply::finish(
+                (start_pump, update_listener, control_listener),
+                shutdown_reply,
+            );
             return Ok(0);
         };
         Some(registration)
@@ -1829,6 +1832,7 @@ fn service(
         .and_then(Path::parent)
         .expect("generation runtime has a root");
     let mut preflight = update::PreflightState::with_last(last);
+    let mut shutdown_reply = None;
     let status = loop {
         let result: Result<i32, String> = (|| {
             loop {
@@ -1920,10 +1924,11 @@ fn service(
                         tests::exhausted_turned();
                         thread::sleep(idle());
                     }
-                    Accepted::Replied { shutdown: true } => {
+                    Accepted::Shutdown(reply) => {
+                        shutdown_reply = Some(reply);
                         return Ok(state.initial_status.unwrap_or(0));
                     }
-                    Accepted::Replied { shutdown: false } => {}
+                    Accepted::Replied => {}
                     Accepted::Subscribed(stream, subscriber) => {
                         state
                             .subscribers
@@ -1951,23 +1956,24 @@ fn service(
         if !state.failed_starts.running() {
             break result;
         }
+        ShutdownReply::finish((), shutdown_reply.take());
         if let Err(error) = result {
             log.note(&error);
         }
         state.stopping.get_or_insert(StopReason::StopRequired);
         thread::sleep(Duration::from_millis(25));
     };
+    // Held clients read EOF with the listener, before shutdown replies, edits, preflight, Venus and notices close.
+    state.start_pump = StartPump::default();
+    let ControlListener(listener, pending) = control_listener;
+    drop((update_listener, listener));
     // Stop, quit and the window's final close end every subscription.
     state.subscribers.end(generation);
-    // Held clients read EOF with the listener, before Venus and notices close.
-    state.start_pump = StartPump::default();
+    ShutdownReply::finish((), shutdown_reply);
     for q in state.edit_queues.drain(..) {
         fail_edits(q.streams, "window closed while waiting for Editor");
     }
     drop(preflight);
-    drop(update_listener);
-    let ControlListener(listener, pending) = control_listener;
-    drop(listener);
     pending.drain();
     if let Some(process) = state.venus.take() {
         drop(process);
@@ -1985,7 +1991,7 @@ fn await_initial_registration(
     listener: &ControlListener,
     worker: &mut session_registry::Worker,
     starting: &Runtime,
-) -> Result<Option<Registration>, String> {
+) -> Result<(Option<Registration>, Option<ShutdownReply>), String> {
     loop {
         let accepted = listener.accept(|incoming, _peer| {
             // No Venus runs yet, so every client is the owner, admitted before
@@ -2042,11 +2048,11 @@ fn await_initial_registration(
                 ),
             }
         })?;
-        if matches!(accepted, Accepted::Replied { shutdown: true }) {
-            return Ok(None);
+        if let Accepted::Shutdown(reply) = accepted {
+            return Ok((None, Some(reply)));
         }
         if let Some(result) = worker.poll() {
-            return result.map_err(|error| error.to_string());
+            return result.map(|r| (r, None)).map_err(|e| e.to_string());
         }
         thread::sleep(Duration::from_millis(25));
     }
@@ -8015,8 +8021,14 @@ mod tests {
             },
             busy: None,
         };
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let log = super::DiagnosticLog::open_in(Ok(root.join("logs")), generation, "eon");
         let supervisor = std::thread::spawn(move || {
-            super::await_initial_registration(&listener, &mut worker, &starting)
+            control::tests::hold_after_stop_reply(release_rx);
+            let pump = listener.start_pump(log);
+            let (reg, r) = super::await_initial_registration(&listener, &mut worker, &starting)?;
+            control::ShutdownReply::finish((pump, listener), r);
+            Ok::<_, String>(reg)
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         let left = deadline.saturating_duration_since(Instant::now());
@@ -8041,9 +8053,18 @@ mod tests {
             "a competing launch must retry the still-starting supervisor"
         );
         assert!(matches!(
-            control::send_stop_on(UnixStream::connect(socket).unwrap(), generation).unwrap(),
+            control::send_stop_on(UnixStream::connect(&socket).unwrap(), generation).unwrap(),
             eon_workspace_protocol::stop::Reply::Stopped { .. }
         ));
+        let probe = (!socket.exists()).then(|| control::probe_generation_runtime(&socket));
+        drop(release_tx);
+        assert_eq!(
+            probe
+                .expect("control socket survived Stop reply")
+                .unwrap_err()
+                .kind,
+            control::EndpointFailureKind::Dead
+        );
         assert_eq!(supervisor.join().unwrap().unwrap(), None);
         fs::write(registry_root.join(".tmp-test-release"), b"release").unwrap();
         while registry.list().is_err() {
@@ -8187,7 +8208,7 @@ mod tests {
                     )
                 })
                 .unwrap();
-            if matches!(accepted, super::Accepted::Replied { shutdown: true }) {
+            if accepted.finish_shutdown() {
                 break;
             }
             assert!(Instant::now() < deadline);
@@ -13822,6 +13843,69 @@ rows = 30
         )
         .unwrap();
         assert_eq!(reader.join().unwrap(), expected);
+    }
+
+    #[test]
+    fn service_drops_control_socket_before_sending_stop_reply() {
+        use crate::control::{self, ControlListener, EndpointFailureKind::Dead};
+        use std::{ffi::OsStr, process::Command, sync::mpsc};
+        let Some(root) = std::env::var_os("EON_TEST_STOP_DROP_DIR").map(PathBuf::from) else {
+            let root = TempDir::private();
+            let t = "supervisor::tests::service_drops_control_socket_before_sending_stop_reply";
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", t, "--nocapture"])
+                .env("EON_RUNTIME_DIR", &root)
+                .env("EON_TEST_STOP_DROP_DIR", &root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let s = String::from_utf8(out.stdout).unwrap();
+            assert!(s.contains("\"stopped\":{\"generation\":"), "{s}");
+            assert!(s.contains("\"window\":\"w-default\",\"results\":[]"), "{s}");
+            return;
+        };
+        let inputs = crate::fixtures::inputs();
+        let g = super::current_generation(&inputs).unwrap();
+        let rt = root.join("generations").join(&g);
+        super::prepare_runtime(&rt).unwrap();
+        super::record_launcher(&inputs, &rt).unwrap();
+        let (s, usock) = (rt.join("eon.sock"), rt.join("update.sock"));
+        let lp = super::supervisor_lock_path(&root, &g);
+        let lock = super::lock_supervisor_lifecycle(&lp).unwrap();
+        let ctrl = ControlListener::bind(&s).unwrap();
+        let (mut state, _pane, _) = leased_window(&root);
+        let log = std::sync::Arc::clone(&state.log);
+        let upd = crate::update::UpdateListener::bind(&rt, &log);
+        assert!(upd.is_some() && usock.exists());
+        state.sessions.clear();
+        (state.created_build, state.active_build) = (g.clone(), g.clone());
+        state.stopping = Some(super::StopReason::StopRequired);
+        state.start_pump = ctrl.start_pump(log.clone());
+        let (tx, rx) = mpsc::channel();
+        control::tests::hold_after_stop_reply(rx);
+        let (gid, rt_dir) = (g.clone(), rt.clone());
+        let client = std::thread::spawn(move || {
+            let (inputs, default) = (crate::fixtures::inputs(), OsStr::new("w-default"));
+            let r1 = crate::windows::stop_window(&inputs, default, None, true);
+            let (gone, ugone) = (!s.exists(), !usock.exists());
+            let held = super::try_lock_supervisor_lifecycle(&lp).unwrap().is_none();
+            let follow = (gone && ugone).then(|| {
+                let r2 = crate::windows::stop_window(&inputs, default, None, true);
+                (r2, control::probe_generation_runtime(&s), rt_dir.exists())
+            });
+            drop(tx);
+            let _ = control::connect_control(&s).and_then(|c| control::send_stop_on(c, &gid));
+            let (r2, probe, meta) = follow.expect("sockets survived Stop reply");
+            assert_eq!((r1.unwrap(), held, r2.unwrap(), meta), (0, true, 0, true));
+            assert_eq!(probe.unwrap_err().kind, Dead);
+        });
+        let m = LaunchMode::Workspace;
+        super::service(
+            &inputs, &root, &lock, &root, &rt, &g, m, &log, state, ctrl, upd, None, None,
+        )
+        .unwrap();
+        drop(lock);
+        client.join().unwrap();
     }
 
     #[test]

@@ -56,6 +56,8 @@ names the old key and its replacement.
   when given, reports on stderr and in the diagnostic log that COMMAND was not
   run, and names `eon tab create --dir DIR -- COMMAND` to run it in the
   recovered window (`eon-bhm5r`).
+- A second `eon window stop` right after the first no longer fails with
+  `stop-unavailable` (`eon-tq501`).
 
 ## v0.2.0 (2026-12-21)
 

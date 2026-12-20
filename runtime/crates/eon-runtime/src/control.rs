@@ -127,15 +127,31 @@ impl From<(ControlResponse, bool)> for Dispatched {
     }
 }
 
+/// A stopping client's reply, held until the listener is dropped.
+pub(super) struct ShutdownReply(UnixStream, Option<Vec<u8>>);
+
+impl ShutdownReply {
+    pub(super) fn finish<L>(listeners: L, reply: Option<Self>) {
+        drop(listeners);
+        let Some(mut reply) = reply else {
+            return;
+        };
+        if let Some(encoded) = &reply.1 {
+            super::diagnostics::bench_trace("reply_begin", encoded.len());
+            write_reply(&mut reply.0, encoded, Instant::now() + REPLY_DEADLINE);
+        }
+        super::diagnostics::bench_trace("reply_end", "");
+    }
+}
+
 /// A served control client.
 pub(super) enum Accepted {
     /// No client was waiting.
     None,
     /// No descriptor or buffer was available; log once and back off.
     Exhausted(String),
-    Replied {
-        shutdown: bool,
-    },
+    Replied,
+    Shutdown(ShutdownReply),
     /// The subscriber's connection, now its own.
     Subscribed(UnixStream, Box<Subscriber>),
     Deferred(UnixStream),
@@ -143,8 +159,12 @@ pub(super) enum Accepted {
 
 #[cfg(test)]
 impl Accepted {
-    pub(super) fn shutdown(&self) -> bool {
-        matches!(self, Self::Replied { shutdown: true })
+    pub(super) fn finish_shutdown(self) -> bool {
+        let Self::Shutdown(reply) = self else {
+            return false;
+        };
+        ShutdownReply::finish((), Some(reply));
+        true
     }
 }
 
@@ -913,11 +933,9 @@ impl ControlListener {
         match self.0.listener().accept() {
             Ok((stream, _)) => {
                 super::diagnostics::bench_trace("accept", "");
-                Ok(
-                    read_client(stream).map_or(Accepted::Replied { shutdown: false }, |client| {
-                        serve_client(client, dispatch, Some(&self.1))
-                    }),
-                )
+                Ok(read_client(stream).map_or(Accepted::Replied, |client| {
+                    serve_client(client, dispatch, Some(&self.1))
+                }))
             }
             // A client that disconnected before accept ends nothing.
             Err(error) => match error.kind() {
@@ -962,7 +980,7 @@ fn handle_client<D: Into<Dispatched>>(
     stream: UnixStream,
     dispatch: impl FnOnce(Incoming, Option<(libc::pid_t, libc::uid_t)>) -> D,
 ) -> Accepted {
-    read_client(stream).map_or(Accepted::Replied { shutdown: false }, |client| {
+    read_client(stream).map_or(Accepted::Replied, |client| {
         serve_client(client, dispatch, None)
     })
 }
@@ -993,7 +1011,7 @@ pub(super) fn serve_client<D: Into<Dispatched>>(
     let dispatched = match client.incoming {
         Ok(Incoming::Request(req)) if pending.is_some_and(|p| p.is_saturated(&key)) => {
             send_overloaded(client.stream, is_lifecycle(&req.action), Instant::now());
-            return Accepted::Replied { shutdown: false };
+            return Accepted::Replied;
         }
         Ok(incoming) => dispatch(incoming, client.peer).into(),
         Err(unread) => unread,
@@ -1076,6 +1094,9 @@ fn finish_client(
         Dispatched::Subscribe(subscriber) => return Accepted::Subscribed(stream, subscriber),
         Dispatched::Deferred => return Accepted::Deferred(stream),
     };
+    if shutdown {
+        return Accepted::Shutdown(ShutdownReply(stream, encoded));
+    }
     if let Some(encoded) = encoded {
         super::diagnostics::bench_trace("reply_begin", encoded.len());
         match pending {
@@ -1084,7 +1105,7 @@ fn finish_client(
         }
     }
     super::diagnostics::bench_trace("reply_end", "");
-    Accepted::Replied { shutdown }
+    Accepted::Replied
 }
 
 pub(super) fn complete(stream: UnixStream, response: ControlResponse) {
@@ -1161,6 +1182,8 @@ pub(super) fn write_reply(stream: &mut UnixStream, reply: &[u8], deadline: Insta
         let mut writable = [PollFd::new(stream, PollFlags::OUT)];
         let _ = rustix::event::poll(&mut writable, Some(&poll_timeout(wait)));
     }
+    #[cfg(test)]
+    tests::after_write_reply(reply);
 }
 
 /// Reads one request. The Reserved Stop is recognised before any version
@@ -1470,7 +1493,7 @@ pub(crate) fn test_read_paced(s: &mut UnixStream, step: usize, pace_ms: u64) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{
         Accepted, Action, ControlListener, ControlResponse as CR, Dispatched, Incoming,
         LifecycleResponse as LR, Response, WorkspaceAction as WA, socket_identity,
@@ -1485,6 +1508,20 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
+    thread_local! {
+        static AFTER_STOP: std::cell::RefCell<Option<std::sync::mpsc::Receiver<()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    pub(crate) fn hold_after_stop_reply(rx: std::sync::mpsc::Receiver<()>) {
+        AFTER_STOP.with(|slot| *slot.borrow_mut() = Some(rx));
+    }
+    pub(super) fn after_write_reply(reply: &[u8]) {
+        if super::stop::is_reserved(reply)
+            && let Some(rx) = AFTER_STOP.with(|slot| slot.borrow_mut().take())
+        {
+            let _ = rx.recv();
+        }
+    }
 
     #[test]
     fn client_deadlines_cover_admission_failed_files_and_failed_fallback() {
@@ -1592,7 +1629,8 @@ mod tests {
                     false,
                 )
                     .into(),
-            });
+            })
+            .finish_shutdown();
             client.join().unwrap();
             fs::remove_dir_all(root).unwrap();
         }
@@ -1667,7 +1705,7 @@ mod tests {
                     true,
                 )
             })
-            .shutdown()
+            .finish_shutdown()
         );
     }
 
@@ -1723,13 +1761,10 @@ mod tests {
                 assert_eq!(received, super::Incoming::Stop(GENERATION.into()));
                 super::Dispatched::Stop(reply.clone().unwrap(), true)
             });
+            let shutdown = accepted.finish_shutdown();
             let mut received = Vec::new();
             peer.read_to_end(&mut received).unwrap();
-            (
-                dispatched.get(),
-                accepted.shutdown(),
-                stop::decode_reply(&received),
-            )
+            (dispatched.get(), shutdown, stop::decode_reply(&received))
         };
         let request = stop::encode_request(GENERATION).unwrap();
         let stopped = stop::Reply::Stopped {
@@ -1782,7 +1817,7 @@ mod tests {
             assert_eq!(received, super::Incoming::Request(request));
             (super::ControlResponse::Workspace(response), true)
         })
-        .shutdown();
+        .finish_shutdown();
         let peer_result = peer.join();
         assert!(shutdown, "delayed request was not dispatched");
         peer_result.unwrap();
@@ -1826,7 +1861,7 @@ mod tests {
                 panic!("a request read past its deadline was dispatched")
             });
             let held = start.elapsed();
-            assert!(!accepted.shutdown());
+            assert!(!accepted.finish_shutdown());
             assert!(held < dribble, "{held:?} of {dribble:?}");
             let reply = client.join().unwrap();
             if !reply.is_empty() {
@@ -1890,7 +1925,10 @@ mod tests {
                     })
                     .unwrap();
                 match acc {
-                    Accepted::Replied { shutdown: true } => break,
+                    Accepted::Shutdown(reply) => {
+                        super::ShutdownReply::finish(control, Some(reply));
+                        break;
+                    }
                     Accepted::None => control.wait_for_client(Duration::from_millis(25), &log),
                     _ => {}
                 }
@@ -2077,7 +2115,7 @@ mod tests {
             let mut sp = super::connect_control(&socket).unwrap();
             sp.write_all(&stop::encode_request(id).unwrap()).unwrap();
             let d = Dispatched::Stop(reply.clone(), sd);
-            assert_eq!(c.accept(|_, _| d).unwrap().shutdown(), sd);
+            assert_eq!(c.accept(|_, _| d).unwrap().finish_shutdown(), sd);
             let raw = super::test_read_paced(&mut sp, usize::MAX, 0);
             assert_eq!(stop::decode_reply(&raw).unwrap(), reply);
         };
