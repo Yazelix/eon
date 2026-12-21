@@ -710,6 +710,39 @@ fn pipe_failures_and_early_refusal_reap_the_exact_child() {
 }
 
 #[test]
+fn update_preflight_does_not_append_configuration_warnings_to_the_log() {
+    let mut window = Window::new();
+    let config = window.root.join("config.toml");
+    fs::write(&config, "[terminal]\nfuture_border_width = 2\n").unwrap();
+    let warning = format!(
+        "eon: ignoring unknown setting terminal.future_border_width in {}",
+        config.display()
+    );
+    let count = |root: &Path| {
+        fs::read_dir(root.join("logs"))
+            .unwrap()
+            .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
+            .map(|log| log.matches(&warning).count())
+            .sum::<usize>()
+    };
+    let before = count(&window.root);
+    let request = window.request(15);
+    drop(window.send(&request.encode().unwrap()));
+    window.finish();
+    let last = window.inspect(16).last.unwrap();
+    assert_eq!(
+        (last.request, last.refusal),
+        (request.request, None),
+        "{last:?}"
+    );
+    assert_eq!(
+        count(&window.root),
+        before,
+        "update preflight logged {warning}"
+    );
+}
+
+#[test]
 fn commit_refuses_while_a_control_reply_is_pending_and_retries_after_drain() {
     use crate::control::{ControlResponse as CR, test_history, test_read_paced, test_send};
     use crate::generation::NamespaceLock;

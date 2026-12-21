@@ -717,12 +717,13 @@ fn validate_check(
         return Err(failed("the target check expected another build".into()));
     }
     let config = configuration_directory().map_err(failed)?;
-    let settings = WindowSettings::read(
+    let parsed = crate::managed_environment::ParsedConfig::read(&config).map_err(failed)?;
+    let settings = WindowSettings::from_parsed(
         config,
         LaunchMode::Workspace,
+        &parsed,
         inputs,
         &LaunchOptions::default(),
-        None,
     )
     .map_err(failed)?;
     let target = Target {
