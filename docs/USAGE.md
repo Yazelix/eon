@@ -1336,7 +1336,7 @@ line points agents to `eon --skill`.
 | `eon` | Present the current window or start its first tab on quick search |
 | `eon [--dir DIR] [--no-anima]` | Start the window with its first tab's terminal in DIR, with no quick search and no startup animation, or start it on quick search without the animation. When a launch with `--dir` recovers live terminals, Eon keeps them unchanged and opens a new tab in DIR (if that tab cannot be created, the recovered terminals stay alive and the launch reports the failure on stderr). `--dir` fails (exit 1) when the window already runs; use `eon tab create --dir DIR` or `eon window new --dir DIR` then |
 | `eon anima [STYLE] [CHILD OPTIONS...]` | Run pinned Anima in the caller's terminal without starting a session; `--help` lists styles and options |
-| `eon run [--dir DIR] [--no-anima] [-- COMMAND...]` | Start a fresh window on quick search, optionally for an exact first command; `--dir` and `--no-anima` as for `eon` |
+| `eon run [--dir DIR] [--no-anima] [-- COMMAND...]` | Start a fresh window on quick search, optionally for an exact first command; `--dir` and `--no-anima` as for `eon`. When live terminals are recovered, COMMAND is not run, Eon prints a warning on stderr and in the diagnostic log with how to run it in the recovered window, and that window's exit status carries no result for the skipped command |
 | `eon window new [--dir DIR] [--no-anima]` | Open an independent Eon window and print its window ID; `--dir` and `--no-anima` as for `eon` |
 | `eon window ls [--json]` | List every running window, the default window first: its ID (shortest unique prefix in text), name, Eon version, start time, live terminals (`-` when `state` is not `live`) and whether this `eon` controls it directly. Each window this `eon` cannot stop gets a line saying why. JSON adds `id`, `default`, `current`, `generation`, `state`, `busy`, `attach`, `stop` and `executable`, with `terminals` and `terminal_inventory` `null` when `state` is not `live` |
 | `eon window attach [ID]` | Present a window after detach (no ID: `w-default`), through its active controlling Eon build when needed |
@@ -1997,7 +1997,11 @@ when the initial terminal was closed or stopped explicitly.
 With `eon run -- COMMAND`, the window exits 0 if the first tab is closed
 before the deferred command starts or if dismissing its Files pair fails to
 start a pane, and reports the normal shell's status if a later start opens
-the shell after an attempt that may have run the command.
+the shell after an attempt that may have run the command. When recovery finds
+live terminals, `eon run -- COMMAND` does not run COMMAND and Eon prints a
+warning on stderr and in the diagnostic log with how to run it in the recovered
+window. That resumed window's exit status carries no result for the skipped
+command.
 
 ### Agents in Eon
 

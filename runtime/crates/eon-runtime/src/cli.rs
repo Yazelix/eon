@@ -1605,6 +1605,8 @@ const HELP_NOTES: &[(&[&str], &str)] = &[
 --dir DIR opens the first tab in DIR without quick search or startup animation,
 or adds a new tab in DIR when recovering live terminals.
 --no-anima skips startup animation. Give an exact first command after --.
+If live terminals are recovered, that command is not run. Eon prints a
+warning saying how to run it from the recovered window.
 Example: eon run -- eon-nu -c 'print hello'"),
     (&["window", "window attach", "window reload", "window stop"],
         "Window IDs: w-HEX for an independent window, w-g1-HEX for a lifetime in

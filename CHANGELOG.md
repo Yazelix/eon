@@ -51,6 +51,11 @@ names the old key and its replacement.
 - A link under the pointer stays highlighted and clickable while a program in any
   pane changes its title. Before, the pointer flipped between hand and arrow, and
   Ctrl+click (Command+click on macOS) often did nothing (`eon-73u77`).
+- `eon run [--dir DIR] -- COMMAND` no longer drops COMMAND silently when it
+  recovers live terminals: Eon keeps the recovered terminals, opens the DIR tab
+  when given, reports on stderr and in the diagnostic log that COMMAND was not
+  run, and names `eon tab create --dir DIR -- COMMAND` to run it in the
+  recovered window (`eon-bhm5r`).
 
 ## v0.2.0 (2026-12-21)
 

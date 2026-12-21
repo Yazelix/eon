@@ -1608,6 +1608,11 @@ fn supervise(
     let mut initial_child = if sessions.is_empty() {
         InitialPane::pending(child.to_vec())
     } else {
+        if recovering && !child.is_empty() {
+            log.note(
+                "Eon recovered live terminals. The requested command was not run. From a terminal in the recovered window, use eon tab create --dir DIR -- COMMAND with the intended directory and command.",
+            );
+        }
         InitialPane::default()
     };
     let initialized = (|| {

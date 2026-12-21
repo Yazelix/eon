@@ -6272,10 +6272,13 @@ fn a_pending_pair_left_by_a_failed_rollback_is_stopped_by_recovery() {
 
 #[test]
 fn recovery_with_dir_keeps_live_terminals_and_opens_a_new_tab() {
-    for (args, fail_orbit) in [
-        (&["--dir"][..], false),
-        (&["run", "--dir"][..], false),
-        (&["--dir"][..], true),
+    for (args, fail_orbit, with_command) in [
+        (&["--dir"][..], false, false),
+        (&["run", "--dir"][..], false, false),
+        (&["--dir"][..], true, false),
+        (&["run", "--dir"][..], false, true),
+        (&["run"][..], false, true),
+        (&["run", "--dir"][..], true, true),
     ] {
         let window = PairWindow::new();
         let (target, caller) = (window.root.join("target"), window.root.join("caller"));
@@ -6305,10 +6308,22 @@ fn recovery_with_dir_keeps_live_terminals_and_opens_a_new_tab() {
         let before = identities();
         window.crash(&mut first);
 
+        let command = window.root.join("command");
+        let marker = window.root.join("command-ran");
+        executable(
+            &command,
+            "#!/bin/sh\nprintf ran > \"$1\"\nwhile [ ! -e \"$EON_TEST_STOP\" ]; do sleep 0.01; done\n",
+        );
+        let has_dir = args.contains(&"--dir");
         let stderr_path = window.root.join("relaunch.stderr");
         let mut relaunch = window.command_with_arguments(args);
+        if has_dir {
+            relaunch.arg(&target);
+        }
+        if with_command {
+            relaunch.arg("--").arg(&command).arg(&marker);
+        }
         relaunch
-            .arg(&target)
             .current_dir(&caller)
             .stderr(Stdio::from(fs::File::create(&stderr_path).unwrap()));
         if fail_orbit {
@@ -6317,24 +6332,47 @@ fn recovery_with_dir_keeps_live_terminals_and_opens_a_new_tab() {
         let mut replacement = window.start_ready(relaunch);
         let recovered = window.inspect("recovered-with-dir");
         let recovered_tab = &recovered.tabs[0];
-        assert_eq!(recovered_tab.directory, target.as_os_str().as_bytes());
+        let directory = if has_dir { &target } else { &caller };
+        assert_eq!(recovered_tab.directory, directory.as_os_str().as_bytes());
         let sessions: Vec<_> = recovered_tab.panes().map(|p| p.session.as_str()).collect();
         assert_eq!(sessions, ["terminal-1", "terminal-2"]);
         assert_eq!(identities(), before);
         let stderr = fs::read_to_string(&stderr_path).unwrap();
+        let warnings: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.contains("requested command was not run"))
+            .collect();
+        assert_eq!(warnings.len(), usize::from(with_command), "{stderr:?}");
+        if let Some(&line) = warnings.first() {
+            assert!(
+                line.contains("eon tab create --dir DIR -- COMMAND"),
+                "{stderr:?}"
+            );
+            assert!(!line.contains(marker.to_str().unwrap()), "{stderr:?}");
+            let logs = window.logs();
+            assert_eq!(
+                logs.lines().filter(|entry| entry.contains(line)).count(),
+                1,
+                "{logs}"
+            );
+        }
+        assert_eq!(
+            stderr.lines().count(),
+            usize::from(with_command) + usize::from(fail_orbit),
+            "{stderr:?}"
+        );
         if fail_orbit {
             assert_eq!(recovered.tabs.len(), 1);
             assert_eq!(recovered.active_tab, recovered_tab.id);
             assert_eq!(log_lines(&window.panes_log), initial_panes);
-            let lines: Vec<_> = stderr.lines().collect();
-            assert_eq!(lines.len(), 1, "{stderr:?}");
-            assert!(
-                lines[0].contains("Cannot open launch --dir tab at")
-                    && lines[0].contains(target.to_str().unwrap()),
-                "{stderr:?}"
-            );
-            assert!(window.logs().contains(lines[0]), "{}", window.logs());
-        } else {
+            let failures: Vec<_> = stderr
+                .lines()
+                .filter(|line| line.contains("Cannot open launch --dir tab at"))
+                .collect();
+            assert_eq!(failures.len(), 1, "{stderr:?}");
+            assert!(failures[0].contains(target.to_str().unwrap()), "{stderr:?}");
+            assert!(window.logs().contains(failures[0]), "{}", window.logs());
+        } else if has_dir {
             assert_eq!(recovered.tabs.len(), 2, "{args:?}");
             let new_tab = &recovered.tabs[1];
             assert_eq!(recovered.active_tab, new_tab.id);
@@ -6345,9 +6383,14 @@ fn recovery_with_dir_keeps_live_terminals_and_opens_a_new_tab() {
             let all_panes = wait_for_lines(&window.panes_log, 3);
             assert_eq!(all_panes[..2], initial_panes[..]);
             assert_eq!(all_panes[2], format!("{new_session}|{}", target.display()));
-            assert!(stderr.is_empty(), "{stderr:?}");
+        } else {
+            assert_eq!(recovered.tabs.len(), 1);
+            assert_eq!(recovered.active_tab, recovered_tab.id);
+            assert!(!recovered_tab.pending && recovered_tab.popups.is_empty());
+            assert_eq!(log_lines(&window.panes_log), initial_panes);
         }
         window.stop_generation(&mut replacement);
+        assert!(!marker.exists(), "the requested command ran: {args:?}");
     }
 }
 
