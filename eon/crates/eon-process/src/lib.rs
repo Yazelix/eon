@@ -39,7 +39,8 @@ const REAP: Duration = Duration::from_secs(1);
 pub struct Limits<'a> {
     /// When the child must have exited; `None` waits for its exit however long it takes.
     pub deadline: Option<Instant>,
-    /// The most its stdout and stderr may hold together; one byte more is [`Error::TooLarge`].
+    /// Inclusive byte limit across stdout and stderr. Collection reads at most one extra
+    /// byte to detect [`Error::TooLarge`].
     pub max_output: usize,
     /// On a failure, SIGTERM the group and give the child this long to exit before SIGKILL.
     pub grace: Option<Duration>,
@@ -155,6 +156,7 @@ impl Leader {
         for pipe in pipes.iter().flatten() {
             rustix::io::ioctl_fionbio(pipe, true).map_err(|e| Error::Io(e.into()))?;
         }
+        let mut remaining = limits.max_output;
         let (mut output, mut tick) = ([Vec::new(), Vec::new()], FIRST_TICK);
         loop {
             if (limits.cancel)() {
@@ -177,16 +179,19 @@ impl Leader {
                     true => rustix::io::ioctl_fionread(&*file).map_err(|e| Error::Io(e.into()))?,
                     false => CHUNK,
                 };
-                match (&*file).take(budget).read_to_end(bytes) {
+                let budget = budget.min((remaining as u64).saturating_add(1));
+                let before = bytes.len();
+                let read = (&*file).take(budget).read_to_end(bytes);
+                // Even WouldBlock can leave bytes in the vector.
+                remaining = remaining
+                    .checked_sub(bytes.len() - before)
+                    .ok_or(Error::TooLarge)?;
+                match read {
                     Ok(count) if count as u64 == budget => {}
                     Ok(_) => *pipe = None,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                     Err(e) => return Err(Error::Io(e)),
                 }
-            }
-            // Both pipes share the cap: a pass overshoots by a chunk, or by what exit left.
-            if output.iter().map(Vec::len).sum::<usize>() > limits.max_output {
-                return Err(Error::TooLarge);
             }
             if done && (!limits.eof || pipes.iter().all(Option::is_none)) {
                 return Ok(output);

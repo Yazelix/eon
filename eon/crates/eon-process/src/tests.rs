@@ -142,6 +142,83 @@ fn a_child_is_bounded_by_its_exit_deadline_cap_and_cancel_and_leaves_no_group() 
 }
 
 #[test]
+fn soak_exact_output_read_bound() {
+    use std::io::Write;
+
+    let (live, exited, max) = (true, false, usize::MAX);
+    let closed = [false, false];
+    for (running, eof, open, cap, len, late, unread) in [
+        (live, false, closed, 6, [10, 4], 0, [3, 4]),
+        (live, false, [true, false], 6, [4, 8], 0, [0, 5]),
+        (live, false, [true, true], 6, [4, 0], 8, [0, 5]),
+        (exited, false, closed, 6, [10, 4], 0, [3, 4]),
+        (exited, false, closed, 6, [4, 8], 0, [0, 5]),
+        (exited, true, [true, false], 6, [4, 8], 0, [0, 5]),
+        (exited, false, closed, 6, [4, 2], 0, [0, 0]),
+        (exited, true, closed, 6, [4, 2], 0, [0, 0]),
+        (exited, true, closed, 6, [6, 0], 0, [0, 0]),
+        (exited, false, closed, 6, [4, 3], 0, [0, 0]),
+        (exited, false, closed, 0, [0, 0], 0, [0, 0]),
+        (exited, true, closed, 0, [0, 0], 0, [0, 0]),
+        (exited, false, closed, 0, [4, 4], 0, [3, 4]),
+        (exited, true, closed, 0, [4, 4], 0, [3, 4]),
+        (exited, false, closed, max, [4, 2], 0, [0, 0]),
+    ] {
+        let pipe = |i: usize, byte| {
+            let (reader, mut writer) = io::pipe().unwrap();
+            writer.write_all(&vec![byte; len[i]]).unwrap();
+            let fd = OwnedFd::from(reader.try_clone().unwrap());
+            (reader, open[i].then_some(writer), fd)
+        };
+        let (out, _out_writer, stdout) = pipe(0, b'o');
+        let (err, err_writer, stderr) = pipe(1, b'e');
+        let mut child = sh(if running { "read _" } else { "exit 0" })
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        child.stdout = Some(stdout.into());
+        child.stderr = Some(stderr.into());
+        let group = Pid::from_child(&child);
+        if !running {
+            let flags = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+            let exit = rustix::io::retry_on_intr(|| waitid(WaitId::Pid(group), flags));
+            assert!(matches!(exit, Ok(Some(_))));
+        }
+
+        // A second pass must still account for bytes read before WouldBlock.
+        let passes = Cell::new(0);
+        let cancel = || {
+            if passes.replace(passes.get() + 1) == 1 && late > 0 {
+                let mut writer = err_writer.as_ref().unwrap();
+                writer.write_all(&vec![b'e'; late]).unwrap();
+            }
+            false
+        };
+        let bounds = Limits {
+            eof,
+            cancel: &cancel,
+            ..limits(20_000, cap)
+        };
+        let result = collect(child, &bounds);
+        gone(group);
+        if len[0] + len[1] + late <= cap {
+            let output = result.unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, vec![b'o'; len[0]]);
+            assert_eq!(output.stderr, vec![b'e'; len[1] + late]);
+        } else {
+            assert!(matches!(result, Err(Error::TooLarge)), "{result:?}");
+        }
+        let left = [out, err].map(|pipe| rustix::io::ioctl_fionread(pipe).unwrap());
+        assert_eq!(
+            left, unread,
+            "live={running} eof={eof} cap={cap} len={len:?} late={late}"
+        );
+    }
+}
+
+#[test]
 fn peer_credentials_and_process_info() {
     let (s, _p) = std::os::unix::net::UnixStream::pair().unwrap();
     let (uid, pid) = (rustix::process::geteuid().as_raw(), std::process::id());
