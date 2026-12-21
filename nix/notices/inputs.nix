@@ -162,7 +162,7 @@ import ./default.nix {
   inherit pkgs manifest;
   sourceRelease = {
     filename = sourceName;
-    releases_page = "https://github.com/Yazelix/eon/releases";
+    releases_page = "https://github.com/eonterm/eon/releases";
     support = {
       nixpkgs = nixpkgsSourcePath;
       eon = sourceBuildSupport;

@@ -6,7 +6,7 @@ Upstream project revisions keep their usual meaning.
 
 `eon-VERSION-x86_64-linux.tar.zst` is Eon's Nix-free Linux archive, where
 VERSION is the Eon package version. From v0.2.0 each
-[GitHub release](https://github.com/Yazelix/eon/releases) publishes it with
+[GitHub release](https://github.com/eonterm/eon/releases) publishes it with
 the installer, `SHA256SUMS` and its signature
 ([release assets](INSTALLER.md#release-assets)). `nix build .#manual-bundle`
 produces the archive from source. `.#release`
@@ -70,7 +70,7 @@ guide names the [distributions checked](INSTALLER.md#limits-of-the-published-ins
 ## Verification before extraction
 
 Each release directory,
-`https://github.com/Yazelix/eon/releases/download/vVERSION/`, holds the
+`https://github.com/eonterm/eon/releases/download/vVERSION/`, holds the
 immutable archive, `SHA256SUMS` and its signature `SHA256SUMS.sig`; the source
 receipt is inside the archive. Write the signer record `allowed_signers` from
 the Eon release public key as the
@@ -89,7 +89,7 @@ tar --zstd -xf eon-VERSION-x86_64-linux.tar.zst
 
 The signature check shows that the release key signed the checksums, and
 `sha256sum -c` shows that the archive matches them. With the GitHub CLI,
-`gh attestation verify eon-VERSION-x86_64-linux.tar.zst -R Yazelix/eon`
+`gh attestation verify eon-VERSION-x86_64-linux.tar.zst -R eonterm/eon`
 additionally shows that this repository's release workflow built the archive.
 Published releases are signed with the release key Lucca holds. The retained
 development candidate used a disposable proof key whose private part was
@@ -177,7 +177,7 @@ See the [inspection and renewal recipe](../eon/tools/archive-notices/README.md).
 `eon-VERSION-x86_64-linux-sources.tar.zst` accompanies the binary on the same
 release and is listed in its signed `SHA256SUMS`. The notices give its exact
 filename, identify it as an attachment to the same release as the binary archive,
-and point to [the releases page](https://github.com/Yazelix/eon/releases). These
+and point to [the releases page](https://github.com/eonterm/eon/releases). These
 directions also cover prerelease tags. The companion's `source-index.json` maps every inventoried copyleft
 obligation to exact source, patches and build recipes, with hashes and instructions
 in `BUILD-AND-RELINK.md`. It includes MPL-covered source as well as GPL/LGPL source.

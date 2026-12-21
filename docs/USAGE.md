@@ -204,12 +204,12 @@ On Linux, the [README](../README.md#linux-without-nix) and the
 With Nix, install the latest release:
 
 ```sh
-nix profile add --refresh github:Yazelix/eon/main
+nix profile add --refresh github:eonterm/eon/main
 ```
 
 `main` always holds the latest release. To get fixes before they are released,
-install `github:Yazelix/eon/edge` instead; it gets every change as it lands.
-Tags such as `github:Yazelix/eon/v0.1.16` name one exact release and never
+install `github:eonterm/eon/edge` instead. It gets every change as it lands.
+Tags such as `github:eonterm/eon/v0.1.16` name one exact release and never
 update. See [Update](#update).
 
 Run `eon` to start. `eon versions` shows the identity of the invoked build and
@@ -341,7 +341,8 @@ and excludes `--profile`/`--entry`.
 Only builds from this release on carry the source receipt that ties an
 installed build to its revision. An older build reports its provenance as
 unknown: it is never current and never shown an update as available until it
-is upgraded once.
+is upgraded once. For a pre-transfer entry, an upgrade alone does not establish
+`eonterm/eon` provenance: [re-select it once](#move-a-pre-transfer-nix-entry).
 
 Update a validated `main` or `edge` profile entry with upstream or Determinate
 Nix 2.21 or later. Lix and other implementations are unsupported; integer and
@@ -377,15 +378,36 @@ with `target-changed`; a source change observed after Nix ran is a failure with
 `source-changed` and the observed selection. A changed unrelated entry also fails
 selection read-back.
 
-For builds whose provenance is unknown, update manually once with
-`nix profile upgrade --refresh eon`. Then use the reported profile launcher for
+For entries already on `eonterm/eon` whose builds have unknown provenance, run
+`nix profile upgrade --refresh eon` once. Then use the reported profile launcher for
 fresh launches. Windows already running keep their build, terminals and layout;
 installation never stops or restarts them. A tag install never updates; move it to `main` once with:
 
 ```sh
 nix profile remove eon
-nix profile add --refresh github:Yazelix/eon/main
+nix profile add --refresh github:eonterm/eon/main
 ```
+
+#### Move a pre-transfer Nix entry
+
+Eon's repository moved from `Yazelix/eon` to `eonterm/eon` in December 2026. In
+earlier builds, `eon update --check` and `eon update --install` may fail with HTTP
+301 (`remote-unavailable`), and `nix profile upgrade` keeps the old source. Replace
+the entry once, using its name, branch and package from
+`nix profile list --profile PROFILE` (usually `~/.nix-profile`):
+
+```sh
+nix build --no-link --refresh github:eonterm/eon/BRANCH#PACKAGE &&
+  nix profile remove --profile PROFILE ENTRY &&
+  nix profile add --profile PROFILE --refresh github:eonterm/eon/BRANCH#PACKAGE
+```
+
+`BRANCH` is `main` (from v0.2.0), `edge`, or a pinned tag/commit (re-selecting a pre-transfer
+tag/commit keeps its historical receipt and update ineligibility. Verify a retained pin with
+`nix profile list --profile PROFILE` and `PROFILE/bin/eon versions`). `PACKAGE` is `default`
+or `no-helix`. If the add fails, run `nix profile rollback --profile PROFILE`. Otherwise list
+the profile again, check `PROFILE/bin/eon update --check --profile PROFILE --entry NEW_ENTRY`,
+and for Home Manager, nix-darwin or NixOS update the flake input, lock and activate as usual.
 
 ### Reload window configuration
 
@@ -2237,7 +2259,7 @@ Host HOST
   SetEnv TERM=xterm-256color
 ```
 
-Report reproducible failures in [GitHub Issues](https://github.com/Yazelix/eon/issues/new?template=bug_report.yml).
+Report reproducible failures in [GitHub Issues](https://github.com/eonterm/eon/issues/new?template=bug_report.yml).
 Run `eon report` from the window that failed, read it, then paste it. It prints
 the bug form's fields as Markdown: `eon versions`, the window from
 `eon window ls --json` without the window's name or busy terminals' names

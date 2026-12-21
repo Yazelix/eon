@@ -482,7 +482,7 @@ Custom popup and headless argv remain your explicit command choices too.
   apply to every backend the role reaches that runs it; a role with overlays
   picks only executables it names. Leads and the popup are never capped. The
   full rules are in Eon's
-  [agent projects](https://github.com/Yazelix/eon/blob/edge/docs/CONFIGURATION.md#agent-projects) section.
+  [agent projects](https://github.com/eonterm/eon/blob/edge/docs/CONFIGURATION.md#agent-projects) section.
 - `[backends.run]` makes a backend usable by `rota run`. `commands.implement`
   and `commands.review` are argv arrays; a role with a command can run headless
   even when `roles` leaves it out, and its quota limits apply. There is no
@@ -567,12 +567,12 @@ source identity is checked before local admission and again before execution;
 a changed/unverifiable source refuses with125. No automatic post-start retry.
 
 Under `eon agent`, the optional `[slots.boat]` route runs permitted headless builds with no caller credentials on a
-Boat VM using a separate lease; see Eon's [configuration reference](https://github.com/Yazelix/eon/blob/edge/docs/CONFIGURATION.md#remote-heavy-builds)
+Boat VM using a separate lease. See Eon's [configuration reference](https://github.com/eonterm/eon/blob/edge/docs/CONFIGURATION.md#remote-heavy-builds)
 for policy, budget, exact-tree transfer, results and failure behavior. The default
 allowlist is empty. Boat is a local prerequisite, not an injected VM credential.
 
 In the Eon repository, run this crate's tests through Eon's test wrapper (see
-Eon's [development guide](https://github.com/Yazelix/eon/blob/edge/docs/DEVELOPMENT.md)),
+Eon's [development guide](https://github.com/eonterm/eon/blob/edge/docs/DEVELOPMENT.md)),
 and run `cargo fmt --check` and `cargo clippy --locked -p rota-cli --all-targets -- -D warnings`
 inside the pinned development shell before review. The slot suites that need a
 route, Boat's among them, live in Eon's `eon-boat` crate.

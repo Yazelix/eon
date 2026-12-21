@@ -18,7 +18,7 @@ concurrency:
 jobs:
   publish:
     # No paid private-repository runs or publishing from forks.
-    if: github.repository == 'Yazelix/eon' && github.event.repository.private == false
+    if: github.repository == 'eonterm/eon' && github.event.repository.private == false
     runs-on: ubuntu-24.04
     # The write token lives in the cachix environment, which only edge and v* tags can use,
     # so a branch-modified copy of this workflow never receives it.
@@ -143,7 +143,7 @@ jobs:
   # built, never substituted from eon-yazelix.
   orbit-proofs:
     if: >-
-      github.repository == 'Yazelix/eon' && github.event.repository.private == false
+      github.repository == 'eonterm/eon' && github.event.repository.private == false
       && github.event_name == 'push' && github.ref == 'refs/heads/edge'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

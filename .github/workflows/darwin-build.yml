@@ -39,7 +39,7 @@ jobs:
   build:
     name: ${{ matrix.check }}
     # No paid private-repository runs or runs from forks.
-    if: github.repository == 'Yazelix/eon' && github.event.repository.private == false
+    if: github.repository == 'eonterm/eon' && github.event.repository.private == false
     runs-on: macos-15
     timeout-minutes: 120
     concurrency:

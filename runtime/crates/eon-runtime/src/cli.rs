@@ -1674,7 +1674,7 @@ Stability
 From v0.2.0, stable commands, flags, --json fields and exit statuses change
 only by addition; removing one takes a Deprecated: release, at least 60 days
 and a breaking release. Human-readable text may change. Tiers:
-https://github.com/Yazelix/eon/blob/main/docs/DISTRIBUTION.md#stability-tiers
+https://github.com/eonterm/eon/blob/main/docs/DISTRIBUTION.md#stability-tiers
 ";
 
 /// Keep operand-shaped arguments and Anima help on their normal dispatch paths.

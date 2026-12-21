@@ -99,7 +99,7 @@ inner: no excluded package in the store or on PATH
 inner: PATH is the wrapper directory then the dev shell's
 inner: store nix fetchurl from the network
 inner: store nix fetchurl from a file (control)
-inner: store nix flake metadata github:Yazelix/eon
+inner: store nix flake metadata github:eonterm/eon
 inner: store nix eval (control)
 inner: default store has no daemon and no writable /nix/store
 inner: cargo fetch of an uncached version offline

@@ -221,8 +221,8 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    const LISTING: &str = "https://api.github.com/repos/Yazelix/eon/releases?per_page=100&page=1";
-    const SUMS: &str = "https://github.com/Yazelix/eon/releases/download/v0.1.29/SHA256SUMS";
+    const LISTING: &str = "https://api.github.com/repos/eonterm/eon/releases?per_page=100&page=1";
+    const SUMS: &str = "https://github.com/eonterm/eon/releases/download/v0.1.29/SHA256SUMS";
 
     struct Net(PathBuf);
 

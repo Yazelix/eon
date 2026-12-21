@@ -14,9 +14,17 @@ names the old key and its replacement.
 
 ### Upgrading from v0.1.29
 
-For channel-tracking Nix profiles, run `nix profile upgrade --refresh eon`
-(pinned tag installs follow the upgrade steps in `docs/USAGE.md`). This
-release advances EONW to v52, ORBS to v16, and Orbit management (ORBM and ORBR) to v11,
+- Action needed: Eon's repository moved from `Yazelix/eon` to `eonterm/eon`,
+  and updates and releases use only the new name. In builds from before the
+  move, `eon update --check` and `eon update --install` may fail with HTTP 301
+  (`remote-unavailable`), and `nix profile upgrade` keeps the old source. For the
+  default package on `main`, run `nix build --no-link --refresh github:eonterm/eon/main`,
+  then `nix profile remove eon` and `nix profile add --refresh github:eonterm/eon/main`.
+  The [migration steps](docs/USAGE.md#move-a-pre-transfer-nix-entry) cover other
+  profiles, `edge`, `no-helix`, pins, declarative systems and rollback. Entries
+  already on `eonterm/eon` use `nix profile upgrade --refresh eon`.
+
+This release advances EONW to v52, ORBS to v16, and Orbit management (ORBM and ORBR) to v11,
 so windows started before the upgrade keep running their old v0.1.29 build until
 quit from inside each old window (`Alt+Shift+Q` or `eon quit`). For a detached
 old window, run `eon window ls --json`, copy its full `id` and `generation`,
@@ -156,7 +164,7 @@ an old window ends its terminals, so save your work first.
   Linux archive drops from 286 to 50 (236 removed). After updating, languages
   outside the list, such as Haskell, Elixir, Scala, and Verilog, lose bundled
   Tree-sitter highlighting. To restore it, run
-  `nix run github:Yazelix/eon/edge#helix-full-grammars` or
+  `nix run github:eonterm/eon/edge#helix-full-grammars` or
   [link individual parsers into managed Helix](docs/CONFIGURATION.md#syntax-highlighting).
   The full package and overlay are verified on x86_64 Linux. On
   `aarch64-darwin`, both have Nix evaluation parity and await native Apple

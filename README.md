@@ -18,7 +18,7 @@ once v0.2.0 is published. Use Nix below today.
 <summary>Signed installer commands</summary>
 
 The Linux archive and static installer will be available as
-[GitHub release assets](https://github.com/Yazelix/eon/releases), with SHA-256
+[GitHub release assets](https://github.com/eonterm/eon/releases), with SHA-256
 checksums signed by the Eon release key and GitHub build attestations for the
 archive, its source companion, the installer and the checksum file. Your system
 needs glibc 2.39 or newer, a Vulkan driver, `curl`, and `ssh-keygen` from
@@ -26,7 +26,7 @@ OpenSSH 8.9 or newer ([all prerequisites](docs/MANUAL-BUNDLE.md#execution-and-ho
 
 ```sh
 v=0.2.0
-base=https://github.com/Yazelix/eon/releases/download/v$v
+base=https://github.com/eonterm/eon/releases/download/v$v
 mkdir -p ~/.config/eon && cd "$(mktemp -d)"
 echo 'eon-release namespaces="eon-bundle" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBOa/SOSVHjSVJiUD3cMiMH+BMeB/87JzMgi+Da8QChX' > ~/.config/eon/allowed_signers
 curl -fL --remote-name-all "$base/eon-install-x86_64-linux" "$base/SHA256SUMS" "$base/SHA256SUMS.sig" &&
@@ -40,7 +40,7 @@ The `echo` line saves the Eon release public key. The next lines check that
 the installer you downloaded matches the checksums that key signed, and the
 installer then checks the archive the same way before it installs anything.
 With the GitHub CLI, `gh attestation verify eon-install-x86_64-linux -R
-Yazelix/eon` also confirms that this repository's release workflow built the
+eonterm/eon` also confirms that this repository's release workflow built the
 file.
 
 The installer prints `Run PREFIX/bin/eon`. Run that path or add its `bin`
@@ -62,13 +62,13 @@ Use Git and Nix with flakes enabled.
 **Linux (x86_64, native Wayland)** — latest release from `main`
 
 ```sh
-nix profile add --refresh github:Yazelix/eon/main
+nix profile add --refresh github:eonterm/eon/main
 ```
 
 **Apple Silicon (macOS 14+)** — [preview](#status-and-limits) from `edge`
 
 ```sh
-nix profile add --refresh github:Yazelix/eon/edge
+nix profile add --refresh github:eonterm/eon/edge
 ```
 
 ## Demo
@@ -247,7 +247,7 @@ COSMIC and mako currently display them without playing the requested sound, and
 macOS desktop notifications remain open.
 [EON-C7](docs/CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos)
 has the full list of Mac gaps. Intel Macs are out of scope. Mac reports are
-welcome: [open the macOS preview feedback form](https://github.com/Yazelix/eon/issues/new?template=macos_preview_feedback.yml).
+welcome: [open the macOS preview feedback form](https://github.com/eonterm/eon/issues/new?template=macos_preview_feedback.yml).
 
 **Plain SSH:** Eon sets `TERM=eon` inside its terminals. A remote host without
 the `eon` terminfo entry can break programs such as `less`, `vim` and `tmux`
@@ -255,14 +255,14 @@ over plain `ssh`. Run `TERM=xterm-256color ssh HOST`, or add
 `SetEnv TERM=xterm-256color` in `~/.ssh/config` as shown in
 [Troubleshooting and reporting](docs/USAGE.md#troubleshooting-and-reporting).
 
-[Report a problem](https://github.com/Yazelix/eon/issues/new?template=bug_report.yml).
+[Report a problem](https://github.com/eonterm/eon/issues/new?template=bug_report.yml).
 For vulnerabilities, use [private security reporting](SECURITY.md).
 
 ## Nix variants and updates
 
-For unreleased Linux fixes, use `github:Yazelix/eon/edge`. On x86_64 Linux,
-use `github:Yazelix/eon/edge#no-helix` to install without Helix. From v0.2.0,
-use `github:Yazelix/eon/main#no-helix` for the release variant. The variant
+For unreleased Linux fixes, use `github:eonterm/eon/edge`. On x86_64 Linux,
+use `github:eonterm/eon/edge#no-helix` to install without Helix. From v0.2.0,
+use `github:eonterm/eon/main#no-helix` for the release variant. The variant
 evaluates on Apple Silicon macOS and awaits build and runtime checks.
 
 Set [`[editor] command`](docs/CONFIGURATION.md#editor) in `config.toml` to use
@@ -271,8 +271,9 @@ for environment fallback and update support.
 
 To update from a terminal outside Eon, run `eon update --install`, then use
 the reported launcher for fresh windows. This command currently supports the
-default Nix package. For an older build without
-source provenance, run `nix profile upgrade --refresh eon` once.
+default Nix package. For an older build without source provenance, run
+`nix profile upgrade --refresh eon` once if its entry names `eonterm/eon`. For an
+entry that names `Yazelix/eon`, follow the [migration steps](docs/USAGE.md#move-a-pre-transfer-nix-entry).
 Windows already running keep their version until you close them. Tags such as
 `v0.1.12` name one exact release and never update. To switch from a tagged
 build, run `nix profile remove eon` once, then use the Nix command under

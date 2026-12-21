@@ -20,7 +20,7 @@ concurrency:
 jobs:
   release:
     # No runs from forks.
-    if: github.repository == 'Yazelix/eon'
+    if: github.repository == 'eonterm/eon'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:

@@ -2235,8 +2235,8 @@ fn doctor_verifies_the_calling_build_and_keeps_update_target_separate() {
         "version": 3,
         "elements": {"eon": {
             "active": true,
-            "originalUrl": "github:Yazelix/eon/edge",
-            "url": format!("github:Yazelix/eon/{revision}"),
+            "originalUrl": "github:eonterm/eon/edge",
+            "url": format!("github:eonterm/eon/{revision}"),
             "attrPath": attribute,
             "storePaths": [package],
         }}
@@ -2245,7 +2245,7 @@ fn doctor_verifies_the_calling_build_and_keeps_update_target_separate() {
     fs::write(&manifest_path, manifest.to_string()).unwrap();
     let receipt_path = package.join("share/eon-source-receipt.json");
     let receipt = serde_json::json!({
-        "schema_version": 1, "repository": "https://github.com/Yazelix/eon",
+        "schema_version": 1, "repository": "https://github.com/eonterm/eon",
         "revision": revision, "build": current, "platform": platform, "attribute": attribute,
     });
     fs::write(&receipt_path, receipt.to_string()).unwrap();
@@ -2427,7 +2427,7 @@ fn doctor_verifies_the_calling_build_and_keeps_update_target_separate() {
     assert_eq!(doctor_result(&conflict, "update")["status"], "FAIL");
     fs::write(&receipt_path, receipt.to_string()).unwrap();
 
-    manifest["elements"]["eon"]["originalUrl"] = serde_json::json!("github:Yazelix/eon/v0.1.28");
+    manifest["elements"]["eon"]["originalUrl"] = serde_json::json!("github:eonterm/eon/v0.1.28");
     fs::write(&manifest_path, manifest.to_string()).unwrap();
     let pinned = command(built, &["doctor", "--json"]).output().unwrap();
     assert_eq!(doctor_result(&pinned, "install")["status"], "WARN");
@@ -2463,7 +2463,7 @@ fn report_prints_a_redacted_bug_report_without_preparing_anything() {
         serde_json::json!({
             "version": 3,
             "elements": {"eon": {
-                "originalUrl": "github:Yazelix/eon",
+                "originalUrl": "github:eonterm/eon",
                 "storePaths": [package],
             }},
         })
@@ -6558,7 +6558,7 @@ fn update_check_reports_a_profile_entry_as_one_json_object_without_changing_it()
         package.join("share/eon-source-receipt.json"),
         serde_json::json!({
             "schema_version": 1,
-            "repository": "https://github.com/Yazelix/eon",
+            "repository": "https://github.com/eonterm/eon",
             "revision": old,
             "build": build,
             "platform": platform,
@@ -6584,8 +6584,8 @@ fn update_check_reports_a_profile_entry_as_one_json_object_without_changing_it()
     symlink(&profile, root.join("home/.nix-profile")).unwrap();
     let listing = serde_json::json!({"version": 3, "elements": {"eon": {
         "active": true, "priority": 5, "outputs": null, "attrPath": attribute,
-        "originalUrl": "github:Yazelix/eon/edge",
-        "url": format!("github:Yazelix/eon/{old}?narHash=sha256-x"),
+        "originalUrl": "github:eonterm/eon/edge",
+        "url": format!("github:eonterm/eon/{old}?narHash=sha256-x"),
         "storePaths": [package],
     }}});
     fs::write(root.join("listing.json"), listing.to_string()).unwrap();
@@ -6820,7 +6820,7 @@ fn update_check_reports_a_profile_entry_as_one_json_object_without_changing_it()
     install_a["elements"]["eon+x"] = entry.clone();
     install_a["elements"]["eonx"] =
         serde_json::json!({"storePaths": [], "active": true, "priority": 7});
-    entry["url"] = format!("github:Yazelix/eon/{new}?narHash=sha256-b").into();
+    entry["url"] = format!("github:eonterm/eon/{new}?narHash=sha256-b").into();
     entry["storePaths"] = serde_json::json!([selected_b]);
     let mut install_b = install_a.clone();
     install_b["elements"]["eon+x"] = entry;
@@ -7201,7 +7201,7 @@ esac
     assert_eq!(report(&output)["error"]["code"], "install-ambiguous");
     assert!(!root.join("upgrade-argv").exists());
     let mut pinned = install_a.clone();
-    pinned["elements"]["eon+x"]["originalUrl"] = "github:Yazelix/eon/v0.1.21".into();
+    pinned["elements"]["eon+x"]["originalUrl"] = "github:eonterm/eon/v0.1.21".into();
     fs::write(root.join("listing.json"), pinned.to_string()).unwrap();
     let human = install
         .iter()
@@ -7249,7 +7249,7 @@ esac
     assert_eq!(report(&output)["selection"]["selected"]["revision"], new);
     assert_eq!(
         report(&output)["selection"]["source"]["original_ref"],
-        "github:Yazelix/eon/edge"
+        "github:eonterm/eon/edge"
     );
     assert_eq!(
         fs::read_to_string(root.join("upgrade-argv")).unwrap(),
@@ -7306,7 +7306,7 @@ esac
             selected["elements"]["eonx"]["priority"] = 8.into();
         }
         if kind == "source" || kind == "failed-source" {
-            selected["elements"]["eon+x"]["originalUrl"] = "github:Yazelix/eon/main".into();
+            selected["elements"]["eon+x"]["originalUrl"] = "github:eonterm/eon/main".into();
         }
         fs::write(root.join("after.json"), selected.to_string()).unwrap();
         let output = check(binary, &install);
@@ -7344,7 +7344,7 @@ esac
     // A source edit during remote metadata lookup invalidates the displayed snapshot.
     let original_curl = fs::read_to_string(&curl).unwrap();
     let mut changed = install_a.clone();
-    changed["elements"]["eon+x"]["originalUrl"] = "github:Yazelix/eon/main".into();
+    changed["elements"]["eon+x"]["originalUrl"] = "github:eonterm/eon/main".into();
     fs::write(root.join("changed.json"), changed.to_string()).unwrap();
     fs::remove_file(root.join("upgrade-argv")).unwrap();
     executable(
@@ -7619,7 +7619,7 @@ fn update_keeps_an_isolated_no_helix_profile_entry_on_its_package() {
             package.join("share/eon-source-receipt.json"),
             serde_json::json!({
                 "schema_version": 1,
-                "repository": "https://github.com/Yazelix/eon",
+                "repository": "https://github.com/eonterm/eon",
                 "revision": revision,
                 "build": build,
                 "platform": platform,
@@ -7641,8 +7641,8 @@ fn update_keeps_an_isolated_no_helix_profile_entry_on_its_package() {
             "eon+x": {
                 "active": true, "priority": 5, "outputs": null,
                 "attrPath": attribute,
-                "originalUrl": "github:Yazelix/eon/edge",
-                "url": format!("github:Yazelix/eon/{revision}"),
+                "originalUrl": "github:eonterm/eon/edge",
+                "url": format!("github:eonterm/eon/{revision}"),
                 "storePaths": [package],
             },
             "other": {"active": true, "priority": 7, "storePaths": []},
@@ -7736,7 +7736,7 @@ esac
     assert_eq!(installed["selection"]["source"]["attribute"], attribute);
     assert_eq!(
         installed["selection"]["source"]["original_ref"],
-        "github:Yazelix/eon/edge"
+        "github:eonterm/eon/edge"
     );
     assert_eq!(installed["selection"]["selected"]["revision"], new);
     assert_eq!(installed["selection"]["selected"]["build"], build);
@@ -28462,12 +28462,12 @@ fn update_direct_checks_and_installs_only_through_the_owned_payload_helper() {
     }
     executable(&package.join("bin/eon"), fs::read(binary).unwrap());
     fs::write(package.join("share/eon-source-receipt.json"), serde_json::json!({
-        "schema_version":1,"repository":"https://github.com/Yazelix/eon","revision":"1".repeat(40),
+        "schema_version":1,"repository":"https://github.com/eonterm/eon","revision":"1".repeat(40),
         "build":build,"platform":"x86_64-linux","attribute":null
     }).to_string()).unwrap();
     fs::write(prefix.join(".eon-install"), "eon-install-v1\n").unwrap();
     let archive_url = format!(
-        "https://github.com/Yazelix/eon/releases/download/v{version}/eon-{version}-x86_64-linux.tar.zst"
+        "https://github.com/eonterm/eon/releases/download/v{version}/eon-{version}-x86_64-linux.tar.zst"
     );
     fs::write(
         payload.join(".eon-source"),
@@ -28483,7 +28483,7 @@ fn update_direct_checks_and_installs_only_through_the_owned_payload_helper() {
     let asset = "eon-999.0.0-x86_64-linux.tar.zst";
     let assets: Vec<_> = [asset,"SHA256SUMS","SHA256SUMS.sig"].iter().map(|name| serde_json::json!({
         "name":name,"state":"uploaded","size":123,"digest":format!("sha256:{hash}"),
-        "browser_download_url":format!("https://github.com/Yazelix/eon/releases/download/v999.0.0/{name}")
+        "browser_download_url":format!("https://github.com/eonterm/eon/releases/download/v999.0.0/{name}")
     })).collect();
     fs::write(
         &metadata,
@@ -28495,7 +28495,7 @@ fn update_direct_checks_and_installs_only_through_the_owned_payload_helper() {
     let curl = root.join("curl-fixture");
     executable(
         &curl,
-        "#!/bin/sh\nfor url; do :; done\ncase \"$url\" in\nhttps://api.github.com/repos/Yazelix/eon/releases\\?*) cat \"$EON_UPDATE_FIXTURE\"; printf '\\n200' ;;\n*) exit 99 ;;\nesac\n",
+        "#!/bin/sh\nfor url; do :; done\ncase \"$url\" in\nhttps://api.github.com/repos/eonterm/eon/releases\\?*) cat \"$EON_UPDATE_FIXTURE\"; printf '\\n200' ;;\n*) exit 99 ;;\nesac\n",
     );
     let run = |program: &Path, explicit: bool, helper: &Path, human: bool| {
         let mut command = eon_command(program);
@@ -28524,7 +28524,7 @@ fn update_direct_checks_and_installs_only_through_the_owned_payload_helper() {
     assert_eq!(report["availability"]["state"], "available");
     assert_eq!(
         report["availability"]["candidate"]["archive_url"],
-        format!("https://github.com/Yazelix/eon/releases/download/v999.0.0/{asset}")
+        format!("https://github.com/eonterm/eon/releases/download/v999.0.0/{asset}")
     );
     assert_eq!(report["capability"]["install"], false);
     assert_eq!(report["capability"]["reason"], "trust-unconfigured");
@@ -28621,7 +28621,7 @@ fn update_direct_checks_and_installs_only_through_the_owned_payload_helper() {
     )
     .unwrap();
     symlink("nix/store/product/bin/eon", second.join("eon")).unwrap();
-    let second_url = format!("https://github.com/Yazelix/eon/releases/download/v999.0.0/{asset}");
+    let second_url = format!("https://github.com/eonterm/eon/releases/download/v999.0.0/{asset}");
     fs::write(
         second.join(".eon-source"),
         format!("eon-install-v1\n{second_hash}\n{second_url}\n"),
@@ -28721,7 +28721,7 @@ esac
         let name = asset["name"].as_str().unwrap().replace("999.0.0", version);
         asset["name"] = name.clone().into();
         asset["browser_download_url"] =
-            format!("https://github.com/Yazelix/eon/releases/download/v{version}/{name}").into();
+            format!("https://github.com/eonterm/eon/releases/download/v{version}/{name}").into();
         asset["digest"] = format!("sha256:{hash}").into();
     }
     fs::write(&metadata, current_metadata.to_string()).unwrap();

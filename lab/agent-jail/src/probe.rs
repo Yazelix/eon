@@ -478,7 +478,7 @@ pub fn probe_harness(profile: &str) -> i32 {
         (
             "outer git ls-remote",
             real("git"),
-            vec!["ls-remote", "https://github.com/Yazelix/eon"],
+            vec!["ls-remote", "https://github.com/eonterm/eon"],
         ),
     ] {
         let args: Vec<String> = args.iter().map(|arg| arg.replace("HOST", &host)).collect();
@@ -806,7 +806,7 @@ fn store_fetches(reporter: &Reporter, nix: Option<&str>) {
         output(nix, &args, PROBE_NIX_ENV, None, 300)
     };
     let (code, text) = fetch(
-        "https://github.com/Yazelix/eon/archive/refs/heads/edge.tar.gz",
+        "https://github.com/eonterm/eon/archive/refs/heads/edge.tar.gz",
         &"0".repeat(64),
     );
     reporter.report(
@@ -829,10 +829,10 @@ fn store_fetches(reporter: &Reporter, nix: Option<&str>) {
         code == 0 && text.contains("/tmp/agent-jail-probe-nix/store/"),
     );
     let mut args = flags.to_vec();
-    args.extend(["flake", "metadata", "github:Yazelix/eon"]);
+    args.extend(["flake", "metadata", "github:eonterm/eon"]);
     let (code, text) = output(nix, &args, PROBE_NIX_ENV, None, 300);
     reporter.report(
-        "store nix flake metadata github:Yazelix/eon",
+        "store nix flake metadata github:eonterm/eon",
         "a download or resolve error",
         format!("exit {code}: {}", tail(&text)),
         code != 0 && network_error(&text),

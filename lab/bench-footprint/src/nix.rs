@@ -14,7 +14,7 @@ pub const NIXOS_CACHE: &str = "https://cache.nixos.org";
 pub const NIXOS_KEY: &str = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=";
 pub const EON_CACHE: &str = "https://eon-yazelix.cachix.org";
 pub const EON_KEY: &str = "eon-yazelix.cachix.org-1:kPIp7u0Gjoz0GNzmRqeaqs798vU2raSOUpK+3xi7oK0=";
-pub const REPO: &str = "Yazelix/eon";
+pub const REPO: &str = "eonterm/eon";
 
 /// The binary caches one timed substitution may use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

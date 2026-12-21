@@ -964,7 +964,7 @@ mod tests {
             redact_url("file:///home/me/f/SHA256SUMS", home),
             "file://~/f/SHA256SUMS"
         );
-        let https = "https://github.com/Yazelix/eon/releases/download/v1/SHA256SUMS";
+        let https = "https://github.com/eonterm/eon/releases/download/v1/SHA256SUMS";
         assert_eq!(redact_url(https, home), https);
     }
 }

@@ -2054,14 +2054,14 @@ default in the Nix package and the Linux archive. Files using other grammars
 still open without Tree-sitter highlighting.
 
 For a standalone Helix with the full set, run
-`nix run github:Yazelix/eon/edge#helix-full-grammars -- file.v`. Replace `edge`
+`nix run github:eonterm/eon/edge#helix-full-grammars -- file.v`. Replace `edge`
 with the Eon revision or release matching your installation. The commands below
 add Verilog to Eon's managed `hx` using a persistent link to the matching package.
 
 ```sh
 full="${XDG_DATA_HOME:-$HOME/.local/share}/eon/helix-full-grammars"
 mkdir -p "$(dirname "$full")"
-nix build --out-link "$full" github:Yazelix/eon/edge#helix-full-grammars
+nix build --out-link "$full" github:eonterm/eon/edge#helix-full-grammars
 grammars="$(eon config dir)/helix/runtime/grammars"
 mkdir -p "$grammars"
 parser=verilog.so # Use verilog.dylib on macOS.

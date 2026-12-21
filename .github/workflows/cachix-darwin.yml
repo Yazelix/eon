@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build:
     # No paid private-repository runs or publishing from forks.
-    if: github.repository == 'Yazelix/eon' && github.event.repository.private == false
+    if: github.repository == 'eonterm/eon' && github.event.repository.private == false
     runs-on: macos-15
     # The write token lives in the cachix environment, which only edge and v* tags can use,
     # so a branch-modified copy of this workflow never receives it.
@@ -26,7 +26,7 @@ jobs:
       run:
         shell: bash
     env:
-      # Enable only after the cache owner agrees (Yazelix/eon#8).
+      # Enable only after the cache owner agrees (eonterm/eon#8).
       PUSH_ENABLED: ${{ vars.EON_DARWIN_CACHE_PUSH == 'true' }}
     steps:
       - name: Check publishing credential

@@ -1695,7 +1695,7 @@
               echo "eon versions reported no build identity: $build" >&2
               exit 1
             fi
-            printf '{"schema_version":1,"repository":"https://github.com/Yazelix/eon","revision":%s,"build":"%s","platform":"%s","attribute":"%s"}\n' \
+            printf '{"schema_version":1,"repository":"https://github.com/eonterm/eon","revision":%s,"build":"%s","platform":"%s","attribute":"%s"}\n' \
               ${lib.escapeShellArg (builtins.toJSON (self.rev or null))} "$build" ${system} \
               packages.${system}.${attribute} > "$out/share/eon-source-receipt.json"
           '';

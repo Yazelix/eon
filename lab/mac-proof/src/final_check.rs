@@ -293,7 +293,7 @@ impl Source {
     fn copy(source: &Path) -> Result<Self, String> {
         for name in ["flake.nix", "Cargo.toml", "lab/mac-proof/Cargo.toml"] {
             if !source.join(name).is_file() {
-                return Err("no usable Eon source; use `nix run github:Yazelix/eon/<rev>#mac-proof -- final` or run from an Eon checkout".to_owned());
+                return Err("no usable Eon source; use `nix run github:eonterm/eon/<rev>#mac-proof -- final` or run from an Eon checkout".to_owned());
             }
         }
         let source = fs::canonicalize(source).map_err(|error| format!("source: {error}"))?;

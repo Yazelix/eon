@@ -1638,7 +1638,7 @@ mod tests {
         }
         pub(super) fn input(&self) -> serde_json::Value {
             json!({"schema":1,"source_release":{"filename":"eon-1-x86_64-linux-sources.tar.zst",
-                "releases_page":"https://github.com/Yazelix/eon/releases",
+                "releases_page":"https://github.com/eonterm/eon/releases",
                 "support":{},"instructions":self.0.join("BUILD.md"),"runtime_exception_basis":"fixture"},
                 "accepted":["MIT"],"required_components":["tool"],"omitted_grammars":["drools"],
                 "entries":[{"id":"tool","version":"1","source":"pinned source","licenses":["MIT"],"components":["tool"],

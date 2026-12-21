@@ -9442,6 +9442,9 @@ reference to existing pane creation, not by the unapproved targeting beads.
   Amended on 2026-12-12 by `eon-zbsip` (approved under the owner's delegation,
   2026-12-12): `updates.*` settings reject decoded NUL bytes with
   `invalid-configuration`.
+  Amended on 2026-12-21 (approved by eon-desk [eon-strict-identity]) by
+  `eon-nxbqb`: the official repository is `eonterm/eon` only. Entries from
+  before the transfer need one manual re-selection.
 - **Consumer:** A person or local agent acting as that person, using full
   Eon's product CLI or its future Commands/menu action to inspect or update
   one installation. eonbase is outside this scope.
@@ -9533,7 +9536,7 @@ reference to existing pane creation, not by the unapproved targeting beads.
     is different; call it newer only with source ordering evidence. A check
     proves neither prospective build success nor live-adoption compatibility.
   - **Imperative Nix main/edge.** For a validated writable user-profile entry
-    from `github:Yazelix/eon/main` or `github:Yazelix/eon/edge`, whose attribute
+    from `github:eonterm/eon/main` or `github:eonterm/eon/edge`, whose attribute
     is the product package recorded in the receipt, Install asks Nix to
     upgrade that exact named entry on its original ref and attribute.
     The product packages are `default` and `no-helix`; an entry of one is
@@ -9570,13 +9573,13 @@ reference to existing pane creation, not by the unapproved targeting beads.
     private directories, owned `bin/eon`, `current` selector and selected
     `.eon-source` receipt as one chain. Missing/conflicting links or receipts
     confer no ownership. Discover only published, numbered official
-    Yazelix/eon releases with the matching x86_64 Linux asset, excluding
+    eonterm/eon releases with the matching x86_64 Linux asset, excluding
     drafts and prereleases. The same latest eligible release/archive is
     `unchanged` (exit 0); only a lower candidate is `no-newer-release`.
     An equal-version different artifact refuses `source-unverified`. Install
     requires the invoking executable to belong to the selected payload.
     Check reports Install as unavailable otherwise. Install resolves an exact
-    `https://github.com/Yazelix/eon/releases/download/vX.Y.Z/` archive URL,
+    `https://github.com/eonterm/eon/releases/download/vX.Y.Z/` archive URL,
     never a latest-download URL. It invokes `eon-install` only from the
     already installed, ownership-validated payload at its exact path, passing
     that URL and prefix by direct argv. It never runs an installer from the
@@ -9628,7 +9631,7 @@ reference to existing pane creation, not by the unapproved targeting beads.
     own exact Orbit/control/checkpoint gates, stale-origin guard and proof.
 - **Provenance:** Composition supplies one read-only source receipt with the
   artifact to the product helper, with these JSON fields:
-  `{"schema_version":1,"repository":"https://github.com/Yazelix/eon",
+  `{"schema_version":1,"repository":"https://github.com/eonterm/eon",
   "revision":null,"build":"<exact build identity>","platform":"x86_64-linux",
   "attribute":"packages.x86_64-linux.default"}`.
   `revision` is the full source commit only when tied to the built source;

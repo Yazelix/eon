@@ -391,7 +391,7 @@ runner failure.
 candidate=FULL_COMMIT_SHA
 branch=ci/BEAD
 git push origin "$candidate:refs/heads/$branch"
-gh workflow run darwin-build.yml --repo Yazelix/eon --ref "$branch" -f legs=workspace-tests
+gh workflow run darwin-build.yml --repo eonterm/eon --ref "$branch" -f legs=workspace-tests
 ```
 
 If an amended candidate cannot fast-forward its scratch branch, delete the
@@ -401,12 +401,12 @@ For `darwin: proof`, also dispatch `mac-proof` on the candidate branch with
 the full commit SHA. Use `--ref edge` for proofs of `edge` itself.
 
 ```sh
-gh workflow run mac-proof.yml --repo Yazelix/eon --ref "$branch" -f "rev=$candidate"
+gh workflow run mac-proof.yml --repo eonterm/eon --ref "$branch" -f "rev=$candidate"
 ```
 
-GitHub allows five concurrent macOS jobs on Yazelix's Free plan. Reserve three
+GitHub allows five concurrent macOS jobs on eonterm's Free plan. Reserve three
 for the Darwin package build on `edge`, its proof, and the Darwin cache build.
-Check current macOS jobs across Yazelix before dispatching. When dispatching
+Check current macOS jobs across eonterm before dispatching. When dispatching
 both Darwin jobs and the proof for one candidate, wait for a Darwin job to
 finish before starting the proof. [GitHub Actions limits](https://docs.github.com/en/actions/reference/limits)
 
@@ -425,9 +425,9 @@ and while `edge` is quiet: the later of a re-run and another `edge` run
 cancels the earlier. A commit that cannot get that green job is not released.
 
 ```sh
-run=$(gh run list --repo Yazelix/eon --workflow cachix.yml --event push --branch edge --commit REV --json databaseId --jq '.[0].databaseId')
-gh run view "$run" --repo Yazelix/eon --json jobs --jq '.jobs[] | select(.name == "orbit-proofs") | "\(.databaseId) \(.status) \(.conclusion)"'
-gh run rerun --repo Yazelix/eon --job JOB_ID  # if cancelled
+run=$(gh run list --repo eonterm/eon --workflow cachix.yml --event push --branch edge --commit REV --json databaseId --jq '.[0].databaseId')
+gh run view "$run" --repo eonterm/eon --json jobs --jq '.jobs[] | select(.name == "orbit-proofs") | "\(.databaseId) \(.status) \(.conclusion)"'
+gh run rerun --repo eonterm/eon --job JOB_ID  # if cancelled
 ```
 
 The `build` job keeps the strict Nix package gate and read-only cache access.
@@ -626,7 +626,7 @@ new`, recovery and CLI-first) stay under `eon-j320j`.
 
 ### Yu's final check
 
-Run `nix run github:Yazelix/eon/<rev>#mac-proof -- final` on the Apple Silicon
+Run `nix run github:eonterm/eon/<rev>#mac-proof -- final` on the Apple Silicon
 Mac. Grant the terminal app Screen Recording (window captures) and
 Accessibility (automatic keys) in System Settings > Privacy & Security;
 the command opens missing grants' panes and asks you to quit and reopen the

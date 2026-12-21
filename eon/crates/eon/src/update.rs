@@ -31,8 +31,8 @@ use crate::platform::{self, INTERRUPTED, Signals};
 
 mod direct;
 
-const REPOSITORY: &str = "https://github.com/Yazelix/eon";
-const API: &str = "https://api.github.com/repos/Yazelix/eon";
+const REPOSITORY: &str = "https://github.com/eonterm/eon";
+const API: &str = "https://api.github.com/repos/eonterm/eon";
 /// The composition's source receipt, beside the package's `bin`.
 const RECEIPT: &str = "share/eon-source-receipt.json";
 /// The words that select a package mode; bare `eon update` is live adoption's.
@@ -1108,7 +1108,7 @@ struct Source {
 }
 
 fn official(owner: &str, repo: &str) -> bool {
-    owner.eq_ignore_ascii_case("Yazelix") && repo.eq_ignore_ascii_case("eon")
+    owner.eq_ignore_ascii_case("eonterm") && repo.eq_ignore_ascii_case("eon")
 }
 
 fn source(element: &Element) -> Source {
@@ -1157,7 +1157,7 @@ fn source(element: &Element) -> Source {
 }
 
 /// The commit an official locked GitHub reference names,
-/// `github:Yazelix/eon/REVISION?…`.
+/// `github:eonterm/eon/REVISION?…`.
 fn locked_revision(url: &str) -> Option<String> {
     let path = url.strip_prefix("github:")?.split('?').next()?;
     let mut parts = path.split('/');
@@ -1904,7 +1904,7 @@ fn inspect_route(
             next_step: Some(format!(
                 "This entry stays pinned to {}. To follow the main branch, which tracks \
                  releases, replace it: nix profile remove --profile {profile_word} {entry_word}, \
-                 then nix profile add --profile {profile_word} --refresh github:Yazelix/eon/main{package_selector}",
+                 then nix profile add --profile {profile_word} --refresh github:eonterm/eon/main{package_selector}",
                 source.original_ref.as_deref().unwrap_or_default()
             )),
         }
@@ -1913,11 +1913,13 @@ fn inspect_route(
             install: false,
             reason: Some("source-unverified"),
             next_step: Some(format!(
-                "{}; update this one yourself with {upgrade}",
+                "{}. For an entry from before the repository transfer, re-select its source \
+                 using the migration steps in docs/USAGE.md. Otherwise, update it through its \
+                 own source with Nix",
                 if variant_mismatch {
                     "The entry and its receipt name different packages"
                 } else {
-                    "Eon updates only entries of github:Yazelix/eon/main or edge with their default \
+                    "Eon updates only entries of github:eonterm/eon/main or edge with their default \
                      or no-helix package"
                 }
             )),
@@ -2787,7 +2789,7 @@ mod tests {
     }
 
     fn edge_listing(product: &Path, original: &str) -> Result<Vec<u8>, Trouble> {
-        let locked = format!("github:Yazelix/eon/{OLD}?narHash=sha256-x");
+        let locked = format!("github:eonterm/eon/{OLD}?narHash=sha256-x");
         listing(&[(
             "eon",
             Some(original),
@@ -2805,7 +2807,7 @@ mod tests {
         let fake = Fake {
             listings: HashMap::from([(
                 profile.clone(),
-                edge_listing(&product, "github:Yazelix/eon/edge"),
+                edge_listing(&product, "github:eonterm/eon/edge"),
             )]),
             ..Fake::default()
         };
@@ -3145,7 +3147,7 @@ mod tests {
         symlink(&before.link, &before.location).unwrap();
         let mut changed: Value =
             serde_json::from_slice(fake.listings[&selector.profile].as_ref().unwrap()).unwrap();
-        changed["elements"]["eon"]["originalUrl"] = "github:Yazelix/eon/main".into();
+        changed["elements"]["eon"]["originalUrl"] = "github:eonterm/eon/main".into();
         fake.listings.insert(
             selector.profile.clone(),
             Ok(changed.to_string().into_bytes()),
@@ -3326,6 +3328,11 @@ mod tests {
             Some(
                 receipt(Some(OLD), BUILD)
                     .unwrap()
+                    .replace(REPOSITORY, "https://github.com/Yazelix/eon"),
+            ),
+            Some(
+                receipt(Some(OLD), BUILD)
+                    .unwrap()
                     .replace("\"schema_version\":1", "\"schema_version\":2"),
             ),
         ];
@@ -3352,13 +3359,13 @@ mod tests {
         let running = tree.package("eon-running", receipt(Some(OLD), BUILD));
         let installed = tree.package("eon-installed", receipt(Some(OLD), OTHER_BUILD));
         let profile = tree.profile(&tree.0.join("custom/my profile"), &installed);
-        let locked = format!("github:Yazelix/eon/{OLD}");
+        let locked = format!("github:eonterm/eon/{OLD}");
         let fake = Fake {
             listings: HashMap::from([(
                 profile.clone(),
                 listing(&[(
                     "work-eon",
-                    Some("github:yazelix/EON/main"),
+                    Some("github:EonTerm/EON/main"),
                     Some(&locked),
                     Some(ATTRIBUTE),
                     &installed,
@@ -3406,8 +3413,8 @@ mod tests {
                         text["attribute"] = attribute.clone().into();
                         let product = tree.package("eon", Some(text.to_string()));
                         let profile = tree.home_profile(&product);
-                        let original = format!("github:Yazelix/eon/{branch}");
-                        let locked = format!("github:Yazelix/eon/{OLD}");
+                        let original = format!("github:eonterm/eon/{branch}");
+                        let locked = format!("github:eonterm/eon/{OLD}");
                         let fake = Fake {
                             listings: HashMap::from([(
                                 profile.clone(),
@@ -3460,13 +3467,13 @@ mod tests {
                 text["attribute"] = receipt_attribute.into();
                 let product = tree.package("eon", Some(text.to_string()));
                 let profile = tree.home_profile(&product);
-                let locked = format!("github:Yazelix/eon/{OLD}");
+                let locked = format!("github:eonterm/eon/{OLD}");
                 let fake = Fake {
                     listings: HashMap::from([(
                         profile.clone(),
                         listing(&[(
                             "eon",
-                            Some("github:Yazelix/eon/edge"),
+                            Some("github:eonterm/eon/edge"),
                             Some(&locked),
                             Some(attribute),
                             &product,
@@ -3522,13 +3529,13 @@ mod tests {
             text["attribute"] = attribute.into();
             let product = tree.package("eon", Some(text.to_string()));
             let profile = tree.home_profile(&product);
-            let locked = format!("github:Yazelix/eon/{OLD}");
+            let locked = format!("github:eonterm/eon/{OLD}");
             let fake = Fake {
                 listings: HashMap::from([(
                     profile.clone(),
                     listing(&[(
                         "eon",
-                        Some("github:Yazelix/eon/edge"),
+                        Some("github:eonterm/eon/edge"),
                         Some(&locked),
                         attribute,
                         &product,
@@ -3547,8 +3554,8 @@ mod tests {
     #[test]
     fn pinned_no_helix_guidance_retains_the_package() {
         for original in [
-            "github:Yazelix/eon/v0.1.21".to_owned(),
-            format!("github:Yazelix/eon/{OLD}"),
+            "github:eonterm/eon/v0.1.21".to_owned(),
+            format!("github:eonterm/eon/{OLD}"),
         ] {
             let tree = Tree::new();
             let attribute = "packages.x86_64-linux.no-helix";
@@ -3557,7 +3564,7 @@ mod tests {
                 .replace(ATTRIBUTE, attribute);
             let product = tree.package("eon", Some(text));
             let profile = tree.home_profile(&product);
-            let locked = format!("github:Yazelix/eon/{OLD}");
+            let locked = format!("github:eonterm/eon/{OLD}");
             let fake = Fake {
                 listings: HashMap::from([(
                     profile.clone(),
@@ -3579,7 +3586,7 @@ mod tests {
                     .capability
                     .next_step
                     .unwrap()
-                    .ends_with("github:Yazelix/eon/main#no-helix")
+                    .ends_with("github:eonterm/eon/main#no-helix")
             );
             assert_eq!(report.availability, unknown(Some("pinned")));
             assert!(fake.requests.borrow().is_empty());
@@ -3589,8 +3596,8 @@ mod tests {
     #[test]
     fn a_pinned_entry_stays_pinned_and_checks_nothing_remote() {
         for (original, policy) in [
-            ("github:Yazelix/eon/v0.1.21", "tag"),
-            (&*format!("github:Yazelix/eon/{OLD}"), "commit"),
+            ("github:eonterm/eon/v0.1.21", "tag"),
+            (&*format!("github:eonterm/eon/{OLD}"), "commit"),
         ] {
             let tree = Tree::new();
             let (places, mut fake) = edge_install(&tree, receipt(Some(OLD), BUILD));
@@ -3609,7 +3616,7 @@ mod tests {
                     .next_step
                     .as_deref()
                     .unwrap()
-                    .contains("github:Yazelix/eon/main")
+                    .contains("github:eonterm/eon/main")
             );
             assert_eq!(report.availability, unknown(Some("pinned")));
             assert!(fake.requests.borrow().is_empty());
@@ -3618,6 +3625,12 @@ mod tests {
 
     #[test]
     fn sources_other_than_the_official_branches_are_unverified() {
+        // The repository's owner before its transfer to eonterm confers no authority.
+        let former = ["main", "edge", "v0.1.21", OLD]
+            .map(|reference| format!("github:Yazelix/eon/{reference}"));
+        let former = former
+            .iter()
+            .map(|original| (&**original, ATTRIBUTE, "unknown", "source-unverified"));
         for (original, attribute, policy, availability) in [
             (
                 "github:someone/eon/edge",
@@ -3626,41 +3639,44 @@ mod tests {
                 "source-unverified",
             ),
             (
-                "github:Yazelix/eon/feature",
+                "github:eonterm/eon/feature",
                 ATTRIBUTE,
                 "unknown",
                 "source-unverified",
             ),
             (
-                "github:Yazelix/eon?ref=edge",
+                "github:eonterm/eon?ref=edge",
                 ATTRIBUTE,
                 "unknown",
                 "source-unverified",
             ),
             (
-                "github:Yazelix/eon",
+                "github:eonterm/eon",
                 ATTRIBUTE,
                 "unknown",
                 "source-unverified",
             ),
             (
-                "github:Yazelix/eon/edge",
+                "github:eonterm/eon/edge",
                 "packages.x86_64-linux.eonbase",
                 "edge",
                 "source-unverified",
             ),
             ("path:/home/me/eon", ATTRIBUTE, "local", "local-source"),
             (
-                "git+https://github.com/Yazelix/eon?ref=edge",
+                "git+https://github.com/eonterm/eon?ref=edge",
                 ATTRIBUTE,
                 "unknown",
                 "source-unverified",
             ),
-        ] {
+        ]
+        .into_iter()
+        .chain(former)
+        {
             let tree = Tree::new();
             let product = tree.package("eon", receipt(Some(OLD), BUILD));
             let profile = tree.profile(&tree.0.join("p"), &product);
-            let locked = format!("github:Yazelix/eon/{OLD}");
+            let locked = format!("github:eonterm/eon/{OLD}");
             let fake = Fake {
                 listings: HashMap::from([(
                     profile.clone(),
@@ -3691,6 +3707,12 @@ mod tests {
                 unknown(Some(availability)),
                 "{original}"
             );
+            if original.starts_with("github:Yazelix/") {
+                let next_step = report.capability.next_step.unwrap();
+                let migrates = next_step.contains("migration steps in docs/USAGE.md");
+                let upgrades = next_step.contains("nix profile upgrade");
+                assert!(migrates && !upgrades, "{original}: {next_step}");
+            }
             assert!(fake.requests.borrow().is_empty());
         }
     }
@@ -3814,20 +3836,20 @@ mod tests {
         let (places, mut fake) = edge_install(&tree, receipt(Some(OLD), BUILD));
         let product = tree.0.join("store/eon");
         let profile = tree.0.join("home/.nix-profile");
-        let locked = format!("github:Yazelix/eon/{OLD}");
+        let locked = format!("github:eonterm/eon/{OLD}");
         fake.listings = HashMap::from([(
             profile.clone(),
             listing(&[
                 (
                     "eon",
-                    Some("github:Yazelix/eon/edge"),
+                    Some("github:eonterm/eon/edge"),
                     Some(&locked),
                     Some(ATTRIBUTE),
                     &product,
                 ),
                 (
                     "eon-1",
-                    Some("github:Yazelix/eon/main"),
+                    Some("github:eonterm/eon/main"),
                     Some(&locked),
                     Some(ATTRIBUTE),
                     &product,
@@ -3926,15 +3948,16 @@ mod tests {
     #[test]
     fn locked_references_name_only_an_official_revision() {
         assert_eq!(
-            locked_revision(&format!("github:Yazelix/eon/{OLD}?narHash=sha256-x")),
+            locked_revision(&format!("github:eonterm/eon/{OLD}?narHash=sha256-x")),
             Some(OLD.into())
         );
         assert_eq!(locked_revision(&format!("github:someone/eon/{OLD}")), None);
+        assert_eq!(locked_revision(&format!("github:Yazelix/eon/{OLD}")), None);
         assert_eq!(
             locked_revision(&format!("git+https://example.org/eon?ref=edge&rev={OLD}")),
             None
         );
-        assert_eq!(locked_revision("github:Yazelix/eon/edge"), None);
+        assert_eq!(locked_revision("github:eonterm/eon/edge"), None);
         assert_eq!(locked_revision("path:/home/me/eon?lastModified=1"), None);
     }
 

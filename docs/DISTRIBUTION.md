@@ -217,8 +217,8 @@ runtime commands, configuration paths, and detach behavior live in the Eon
 binary rather than the Nix wrapper.
 
 Install Eon without Helix from the same flake with `nix profile add .#no-helix`.
-Use `github:Yazelix/eon/main#no-helix` from v0.2.0 or
-`github:Yazelix/eon/edge#no-helix` before that release. This variant is
+Use `github:eonterm/eon/main#no-helix` from v0.2.0 or
+`github:eonterm/eon/edge#no-helix` before that release. This variant is
 available through Nix on x86_64 Linux. Its Nix output evaluates on Apple
 Silicon macOS. Build and runtime proof there remain pending. Set
 [`[editor] command`](CONFIGURATION.md#editor) in `config.toml`, for example
@@ -334,9 +334,9 @@ publication; that proof awaits re-proof in this repository (`eon-igae.7.3`).
 install and recorded a Go on 2026-10-21, with the
 [limits](INSTALLER.md#limits-of-the-published-install) the installer guide
 lists. On 2026-11-06 Lucca approved publishing it with the first beta release
-(`eon-igae.15`): GitHub release assets on Yazelix/eon, SHA-256 checksums signed
-with the release key, and GitHub artifact attestations. Redistribution
-clearance for the published payload remains a separate gate.
+(`eon-igae.15`): GitHub release assets on Yazelix/eon (now eonterm/eon),
+SHA-256 checksums signed with the release key, and GitHub artifact
+attestations. Redistribution clearance for the published payload remains a separate gate.
 
 Lucca Huguet owns manual releases when he chooses, using existing local locked
 Nix builds and Rust manifest validation. No additional release framework or
@@ -500,7 +500,7 @@ Consumers choose whether to trust this third-party binary provider.
 
 ### What the cache holds
 
-Two GitHub Actions workflows in the public `Yazelix/eon` repository push to the
+Two GitHub Actions workflows in the public `eonterm/eon` repository push to the
 cache, with the cache owner's write token from the `cachix` environment:
 [`cachix.yml`](../.github/workflows/cachix.yml) for Linux and
 [`cachix-darwin.yml`](../.github/workflows/cachix-darwin.yml) for Apple Silicon.
@@ -628,7 +628,7 @@ without any flake's settings: the first command must list
 key. It cannot show what the daemon keeps. On single-user Nix, or with
 `Trusted: 1`, Nix uses that list. With `Trusted: 0`, the cache applies only if
 the daemon's own configuration names it, which an administrator can confirm.
-For a direct check, run `nix build --dry-run github:Yazelix/eon/main` (or the
+For a direct check, run `nix build --dry-run github:eonterm/eon/main` (or the
 reference you install) as the installing user before installing. Eon's own
 paths under "will be fetched" mean the cache serves them. The same paths under
 "will be built", or the `ignoring untrusted substituter` warning, mean the
@@ -725,7 +725,7 @@ sizes do not measure compressed incremental Cachix storage.
 Publishing is off unless the repository variable `EON_DARWIN_CACHE_PUSH` is
 `true`, which enables uploads to `eon-yazelix`. A maintainer sets it only with
 the cache owner's consent on storage and capacity
-([issue #8](https://github.com/Yazelix/eon/issues/8)). The
+([issue #8](https://github.com/eonterm/eon/issues/8)). The
 workflow runs in the `cachix` environment and uses its `CACHIX_AUTH_TOKEN`
 secret only in gated credential, upload and pin steps; enabled publishing fails
 early if that secret is absent. With the variable absent or set to `false`, a

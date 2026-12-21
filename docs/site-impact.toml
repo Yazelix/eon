@@ -164,6 +164,7 @@ reports = "Weekly Eon fleet reports and blog report listings"
 "docs/DISTRIBUTION.md" = ["install", "components"]
 "docs/INSTALLER.md" = ["install"]
 "docs/MANUAL-BUNDLE.md" = ["install"]
+"docs/installed-proof/README.md" = ["install", "verification"]
 "docs/LOCAL-SESSION-RECOVERY.md" = ["lifecycle", "runtime"]
 "docs/REMOTE-WORKSPACES.md" = ["runtime", "lifecycle"]
 "docs/SECURITY-MODEL.md" = ["security"]

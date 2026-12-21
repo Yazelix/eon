@@ -1,7 +1,7 @@
 # Linux bundle installer
 
 `eon-install` is Eon's static Linux installer. From v0.2.0 each
-[GitHub release](https://github.com/Yazelix/eon/releases) publishes it as
+[GitHub release](https://github.com/eonterm/eon/releases) publishes it as
 `eon-install-x86_64-linux` beside the [Linux archive](MANUAL-BUNDLE.md) it
 installs; `nix build .#installer` builds the same program from source. The
 installer neither composes packages nor runs Nix. Eon also installs
@@ -23,7 +23,7 @@ The commands below are prepared for v0.2.0, Eon's first beta. Its cut requires
 the release owner's explicit approval, and these commands require that release
 to be published.
 
-A release's directory, `https://github.com/Yazelix/eon/releases/download/vVERSION/`,
+A release's directory, `https://github.com/eonterm/eon/releases/download/vVERSION/`,
 holds the exact archive `eon-VERSION-x86_64-linux.tar.zst`, the installer,
 the source companion, `SHA256SUMS` and its OpenSSH signature `SHA256SUMS.sig`
 ([release assets](#release-assets)). The installer trusts one thing: the
@@ -56,7 +56,7 @@ with a dry run first, as one chain:
 
 ```sh
 v=0.2.0
-base=https://github.com/Yazelix/eon/releases/download/v$v
+base=https://github.com/eonterm/eon/releases/download/v$v
 curl -fL --remote-name-all "$base/eon-install-x86_64-linux" "$base/SHA256SUMS" "$base/SHA256SUMS.sig" &&
   ssh-keygen -Y verify -f "$HOME/.config/eon/allowed_signers" -I eon-release -n eon-bundle -s SHA256SUMS.sig < SHA256SUMS &&
   sha256sum -c --ignore-missing SHA256SUMS &&
@@ -73,7 +73,7 @@ download keeps an earlier file's executable bit.
 The signature check shows that the release key signed the checksums, and
 `sha256sum -c` shows that the installer matches them; `--ignore-missing` skips
 the archive, which the installer downloads and checks itself. With the GitHub
-CLI, `gh attestation verify eon-install-x86_64-linux -R Yazelix/eon` also
+CLI, `gh attestation verify eon-install-x86_64-linux -R eonterm/eon` also
 shows that this repository's release workflow built the file. That check needs
 network access, and the installer does not run it. To inspect before
 installing, read the source in `installer/src/`; run the downloaded
@@ -221,9 +221,9 @@ environment:
 
 ```sh
 git push origin vVERSION
-gh workflow run release.yml -R Yazelix/eon --ref vVERSION -f tag=vVERSION
+gh workflow run release.yml -R eonterm/eon --ref vVERSION -f tag=vVERSION
 # Once that run has succeeded; each step runs only if the previous one passed.
-gh release download vVERSION -R Yazelix/eon -p SHA256SUMS &&
+gh release download vVERSION -R eonterm/eon -p SHA256SUMS &&
   git checkout vVERSION && nix build .#release &&
   diff SHA256SUMS result/SHA256SUMS
 ```
@@ -240,15 +240,16 @@ checksums. Keep the private key out of the development environment. After the
 owner approves publication:
 
 ```sh
-gh release upload vVERSION -R Yazelix/eon SHA256SUMS.sig &&
-  gh release edit vVERSION -R Yazelix/eon --draft=false
+gh release upload vVERSION -R eonterm/eon SHA256SUMS.sig &&
+  gh release edit vVERSION -R eonterm/eon --draft=false
 ```
 
 Turn on immutable releases for the repository before publishing, so
 publication locks the tag and assets. The signature stays the installer's
-trust anchor. `gh attestation verify FILE -R Yazelix/eon` additionally shows
+trust anchor. `gh attestation verify FILE -R eonterm/eon` additionally shows
 that this repository's workflow built a downloaded file; it needs the GitHub
-CLI and network access, and the installer does not run it.
+CLI and network access, and the installer does not run it. Attestations made
+before the move to `eonterm/eon` name the former repository, `Yazelix/eon`.
 
 ## Upgrade, rollback and removal
 
@@ -266,6 +267,10 @@ Supply the same `--prefix` on each command when using a custom prefix. Both
 commands support `--dry-run`. Rollback uses an already installed version and
 does not download it again. Removal deletes only installer-owned command and
 current links; a replaced user command is preserved.
+
+`eon update --install` may fail in a build from before the move to `eonterm/eon`.
+Repeat the [verified install](#install-a-release) once into the same `--prefix`,
+then start new windows with `PREFIX/bin/eon`. Old payloads and live work stay.
 
 Every payload remains at its original path through upgrade, rollback and
 removal. Live supervisors, Orbit terminals and their child processes are never
@@ -337,7 +342,7 @@ later release assets; each candidate needs its own proof (`eon-igae.15.3`):
   channel.
 
 Reports from other machines are welcome:
-[open an issue](https://github.com/Yazelix/eon/issues/new).
+[open an issue](https://github.com/eonterm/eon/issues/new).
 
 ## Retained development proof
 
@@ -370,11 +375,12 @@ It retains the earlier delivery/lifecycle proof for unchanged runtime behavior.
 Copy for `eonterm.com`, which `eon-7cf0y.23` applies:
 
 Download the Linux installer `eon-install-x86_64-linux` from
-`https://github.com/Yazelix/eon/releases/download/vVERSION/` and check it
+`https://github.com/eonterm/eon/releases/download/vVERSION/` and check it
 against the release's signed `SHA256SUMS` with the Eon release public key.
 That immutable release provides `eon-VERSION-x86_64-linux.tar.zst`,
-`eon-install-x86_64-linux`, `SHA256SUMS` and `SHA256SUMS.sig`. The archive,
-the installer and `SHA256SUMS` each have a GitHub build attestation; the
+`eon-VERSION-x86_64-linux-sources.tar.zst`, `eon-install-x86_64-linux`,
+`SHA256SUMS` and `SHA256SUMS.sig`. The archive, its source companion, the
+installer and `SHA256SUMS` each have a GitHub build attestation. The
 signature, which the maintainer adds afterwards, has none. Run the install
 command with `--dry-run` first. Run
 the installed `PREFIX/bin/eon` on native Wayland; Nix is unnecessary.

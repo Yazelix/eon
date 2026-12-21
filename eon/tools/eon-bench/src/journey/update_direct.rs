@@ -45,8 +45,8 @@ const TRUST_ROOT: &str = "trust";
 /// Private keys live in the sandbox's own tmpfs and never in the evidence.
 const KEYS: &str = "/tmp/eon-journey-keys";
 const FAKE_CURL: &str = "/usr/bin/curl";
-const REPOSITORY: &str = "https://github.com/Yazelix/eon";
-const LISTING: &str = "https://api.github.com/repos/Yazelix/eon/releases?per_page=100&page=1";
+const REPOSITORY: &str = "https://github.com/eonterm/eon";
+const LISTING: &str = "https://api.github.com/repos/eonterm/eon/releases?per_page=100&page=1";
 const LOCK: &str = ".eon-update.lock";
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 /// A zstd skippable frame: decoders skip it, so the archive's tree is
@@ -1024,7 +1024,7 @@ mod tests {
         assert_eq!(
             string(archive, &["browser_download_url"]),
             Some(
-                "https://github.com/Yazelix/eon/releases/download/v0.1.29/eon-0.1.29-x86_64-linux.tar.zst"
+                "https://github.com/eonterm/eon/releases/download/v0.1.29/eon-0.1.29-x86_64-linux.tar.zst"
             )
         );
         assert_eq!(

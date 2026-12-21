@@ -2,7 +2,7 @@
 
 ## Report a vulnerability privately
 
-Use [GitHub private vulnerability reporting for Yazelix/eon](https://github.com/Yazelix/eon/security/advisories/new).
+Use [GitHub private vulnerability reporting for eonterm/eon](https://github.com/eonterm/eon/security/advisories/new).
 You can also open the repository's Security page and choose **Report a vulnerability**.
 Keep vulnerability details and exploit instructions out of public issues and pull requests.
 

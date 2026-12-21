@@ -9,7 +9,7 @@ concurrency:
   group: eon-nightly-soak
 jobs:
   soak:
-    if: github.repository == 'Yazelix/eon' && github.ref == 'refs/heads/edge'
+    if: github.repository == 'eonterm/eon' && github.ref == 'refs/heads/edge'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:

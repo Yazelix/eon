@@ -1167,6 +1167,18 @@ mod tests {
     }
 
     #[test]
+    fn a_former_owner_archive_fails_provenance_before_discovery() {
+        let tree = Tree::new();
+        let (prefix, places) = payload(&tree);
+        let source = prefix.join("versions").join(HASH).join(".eon-source");
+        let former = text(&source).unwrap().replace("eonterm", "Yazelix");
+        fs::write(source, former).unwrap();
+        let report = inspect(Some(&prefix), invoked(), &places, at(0)).unwrap();
+        let provenance = (report.proved, report.availability.reason);
+        assert_eq!(provenance, (false, Some("provenance-invalid")));
+    }
+
+    #[test]
     fn stable_numbered_assets_and_remote_failures_have_honest_results() {
         let tree = Tree::new();
         let (prefix, places) = payload(&tree);
