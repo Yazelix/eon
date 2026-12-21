@@ -1227,10 +1227,10 @@ fn push_badge_glyph(
                     + (1.0 - tokens::BACKGROUND_PULSE_MIN_ALPHA) * wave
             });
             RoundGlyph {
-                center: CursorPoint {
+                line: [CursorPoint {
                     x: left + dot as f32 * (side + gap) + side / 2.0,
                     y: top + side / 2.0,
-                },
+                }; 2],
                 outer: side / 2.0 - contour,
                 inner: 0.0,
                 opacity,
@@ -1255,94 +1255,73 @@ fn push_badge_glyph(
         y: glyph.top + glyph.height * y,
     };
     let stroke = (glyph.width / 4.0).max(1.0);
-    let stroke_quad = |start: CursorPoint, end: CursorPoint| {
-        let (dx, dy) = (end.x - start.x, end.y - start.y);
-        let length = dx.hypot(dy).max(f32::EPSILON);
-        let (nx, ny) = (-dy / length * stroke / 2.0, dx / length * stroke / 2.0);
-        [
-            CursorPoint {
-                x: start.x + nx,
-                y: start.y + ny,
-            },
-            CursorPoint {
-                x: end.x + nx,
-                y: end.y + ny,
-            },
-            CursorPoint {
-                x: end.x - nx,
-                y: end.y - ny,
-            },
-            CursorPoint {
-                x: start.x - nx,
-                y: start.y - ny,
-            },
-        ]
+    let contour = if outline.is_some() {
+        (badge.rect.width / 12.0).min(1.0)
+    } else {
+        0.0
     };
-    let mut quads = Vec::new();
-    match badge.state {
-        AttentionState::NeedsInput => {
-            quads.push([at(0.5, 0.0), at(1.0, 0.5), at(0.5, 1.0), at(0.0, 0.5)])
-        }
-        AttentionState::Error | AttentionState::Finished => {
-            let segments = if badge.state == AttentionState::Error {
-                [(at(0.1, 0.1), at(0.9, 0.9)), (at(0.9, 0.1), at(0.1, 0.9))]
-            } else {
-                [
-                    (at(0.05, 0.55), at(0.4, 0.88)),
-                    (at(0.4, 0.88), at(0.95, 0.15)),
-                ]
-            };
-            for (start, end) in segments {
-                if outline.is_some() {
-                    quads.push(stroke_quad(start, end));
-                } else {
-                    rectangles.push_stroke(start, end, stroke, color, alpha);
-                }
+    let round = |line, outer, inner| RoundGlyph {
+        line,
+        outer,
+        inner,
+        opacity: 1.0,
+    };
+    // Keep each round end and its contour inside the badge, so no edge is cut flat.
+    let reach = (stroke / 2.0 + contour).min(badge.rect.width / 2.0);
+    let inside = |value: f32, low: f32, high: f32| value.max(low + reach).min(high - reach);
+    let stroke_between = |start: (f32, f32), end: (f32, f32)| {
+        let line = [start, end].map(|(x, y)| {
+            let point = at(x, y);
+            CursorPoint {
+                x: inside(point.x, badge.rect.left, badge.rect.right()),
+                y: inside(point.y, badge.rect.top, badge.rect.bottom()),
             }
-        }
-        AttentionState::Idle | AttentionState::Unavailable => {
-            let center = at(0.5, 0.5);
-            let (outer, inner) = if badge.state == AttentionState::Unavailable {
-                let outer = glyph.width / 2.0;
-                (outer, (outer - stroke / 2.0).max(0.0))
+        });
+        round(line, stroke / 2.0, 0.0)
+    };
+    let shapes = match badge.state {
+        AttentionState::NeedsInput => {
+            let diamond = [at(0.5, 0.0), at(1.0, 0.5), at(0.5, 1.0), at(0.0, 0.5)];
+            if let Some(outline) = outline {
+                push_glyph_contour(rectangles, badge.rect, diamond, color, outline, alpha);
             } else {
-                (badge.rect.width * 0.175, 0.0)
-            };
-            let contour = if outline.is_some() {
-                (badge.rect.width / 12.0).min(1.0)
-            } else {
-                0.0
-            };
-            push_round_glyph(
-                rectangles,
-                badge.rect,
-                &[RoundGlyph {
-                    center,
-                    outer,
-                    inner,
-                    opacity: 1.0,
-                }],
-                color,
-                outline,
-                contour,
-                alpha,
-            );
+                rectangles.push_quad(diamond, color, alpha);
+            }
             return;
         }
-        AttentionState::Working | AttentionState::Background => unreachable!(),
-    }
-    if let Some(outline) = outline {
-        push_glyph_contour(rectangles, badge.rect, &quads, color, outline, alpha);
-    } else {
-        for quad in quads {
-            rectangles.push_quad(quad, color, alpha);
+        AttentionState::Error => vec![
+            stroke_between((0.135, 0.135), (0.865, 0.865)),
+            stroke_between((0.865, 0.135), (0.135, 0.865)),
+        ],
+        AttentionState::Finished => vec![
+            stroke_between((0.085, 0.585), (0.4, 0.88)),
+            stroke_between((0.4, 0.88), (0.92, 0.19)),
+        ],
+        AttentionState::Idle => vec![round([at(0.5, 0.5); 2], badge.rect.width * 0.175, 0.0)],
+        AttentionState::Unavailable => {
+            let outer = glyph.width / 2.0;
+            let inner = (outer - stroke / 2.0).max(0.0);
+            vec![round([at(0.5, 0.5); 2], outer, inner)]
         }
-    }
+        AttentionState::Working | AttentionState::Background => unreachable!(),
+    };
+    push_round_glyph(
+        rectangles, badge.rect, &shapes, color, outline, contour, alpha,
+    );
 }
 
-/// Circle or hollow ring; coverage and run grouping stay independent of pulse opacity.
+/// The distance from `point` to the segment from `a` to `b`, or to `a` where they meet.
+fn segment_distance(point: CursorPoint, [a, b]: [CursorPoint; 2]) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let t = (((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy).max(f32::EPSILON))
+        .clamp(0.0, 1.0);
+    (point.x - a.x - t * dx).hypot(point.y - a.y - t * dy)
+}
+
+/// Everything within `outer` of `line`: a round-ended stroke, or a circle or hollow ring where its
+/// ends meet. Coverage and run grouping stay independent of pulse opacity.
 struct RoundGlyph {
-    center: CursorPoint,
+    line: [CursorPoint; 2],
     outer: f32,
     inner: f32,
     opacity: f32,
@@ -1372,8 +1351,11 @@ fn push_round_glyph(
                     .iter()
                     .enumerate()
                     .map(|(i, shape)| {
-                        let radius = (x as f32 + 0.5 - shape.center.x)
-                            .hypot(y as f32 + 0.5 - shape.center.y);
+                        let pixel = CursorPoint {
+                            x: x as f32 + 0.5,
+                            y: y as f32 + 0.5,
+                        };
+                        let radius = segment_distance(pixel, shape.line);
                         let distance = radius - shape.outer;
                         (
                             i,
@@ -1424,11 +1406,11 @@ fn push_round_glyph(
     }
 }
 
-/// Rasterize the union once: contour and core never overlap, including stale stroke joins.
+/// Rasterize a convex quad and its contour once, so they never overlap.
 fn push_glyph_contour(
     rectangles: &mut RectangleBatch,
     bounds: SceneRect,
-    quads: &[[CursorPoint; 4]],
+    quad: [CursorPoint; 4],
     color: SceneColor,
     outline: SceneColor,
     alpha: f32,
@@ -1438,26 +1420,17 @@ fn push_glyph_contour(
         return;
     }
     let distance = |point: CursorPoint| {
-        quads
-            .iter()
-            .map(|quad| {
-                let mut positive = false;
-                let mut negative = false;
-                let mut distance = f32::INFINITY;
-                for i in 0..4 {
-                    let (a, b) = (quad[i], quad[(i + 1) % 4]);
-                    let (dx, dy) = (b.x - a.x, b.y - a.y);
-                    let cross = dx * (point.y - a.y) - dy * (point.x - a.x);
-                    positive |= cross > 0.0001;
-                    negative |= cross < -0.0001;
-                    let t = (((point.x - a.x) * dx + (point.y - a.y) * dy)
-                        / (dx * dx + dy * dy).max(f32::EPSILON))
-                    .clamp(0.0, 1.0);
-                    distance = distance.min((point.x - a.x - t * dx).hypot(point.y - a.y - t * dy));
-                }
-                if positive && negative { distance } else { 0.0 }
-            })
-            .fold(f32::INFINITY, f32::min)
+        let mut positive = false;
+        let mut negative = false;
+        let mut distance = f32::INFINITY;
+        for i in 0..4 {
+            let (a, b) = (quad[i], quad[(i + 1) % 4]);
+            let cross = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x);
+            positive |= cross > 0.0001;
+            negative |= cross < -0.0001;
+            distance = distance.min(segment_distance(point, [a, b]));
+        }
+        if positive && negative { distance } else { 0.0 }
     };
     let (columns, rows) = (
         (bounds.width / step).ceil() as u32,
@@ -4334,6 +4307,10 @@ mod tests {
     }
 
     fn paint_at(batch: &RectangleBatch, point: (f32, f32)) -> Option<SceneColor> {
+        color_and_alpha_at(batch, point).map(|(color, _)| color)
+    }
+
+    fn color_and_alpha_at(batch: &RectangleBatch, point: (f32, f32)) -> Option<(SceneColor, f32)> {
         triangle_chunks(&batch.bytes)
             .iter()
             .rev()
@@ -4362,8 +4339,10 @@ mod tests {
                     cross(vertices[1], vertices[2], point),
                     cross(vertices[2], vertices[0], point),
                 ];
-                (sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0))
-                    .then(|| vertex_color(&triangle[..24]))
+                (sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)).then(|| {
+                    let alpha = f32::from_ne_bytes(triangle[20..24].try_into().unwrap());
+                    (vertex_color(&triangle[..24]), alpha)
+                })
             })
     }
 
@@ -6183,6 +6162,8 @@ mod tests {
                 AttentionState::Background,
                 AttentionState::Idle,
                 AttentionState::Unavailable,
+                AttentionState::Error,
+                AttentionState::Finished,
             ] {
                 for outline in [None, Some(palette::DARK.primary_text)] {
                     for dimmed in [false, true] {
@@ -6416,6 +6397,80 @@ mod tests {
                                 "Idle dot diameter scales from 5.6px at 1x"
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stroke_glyphs_join_without_a_notch_and_fit_their_badges() {
+        for state in [AttentionState::Finished, AttentionState::Error] {
+            for size in [16.0, 12.0, 24.0, 32.0] {
+                for outline in [None, Some(grey(255))] {
+                    let rect = SceneRect {
+                        left: 20.0,
+                        top: 30.0,
+                        width: size,
+                        height: size,
+                    };
+                    let badge = TabBadge {
+                        state,
+                        dimmed: false,
+                        rect,
+                    };
+                    let mut batch = RectangleBatch::new(800, 600);
+                    push_badge_glyph(&mut batch, badge, None, DEFAULT_FOCUS, outline, true);
+                    let side = size as usize;
+                    // Alpha, and how much of it is core colour rather than white outline.
+                    let ink = |(x, y): (usize, usize)| {
+                        let point = (rect.left + x as f32 + 0.5, rect.top + y as f32 + 0.5);
+                        color_and_alpha_at(&batch, point).map_or((0.0, 0.0), |(color, alpha)| {
+                            let core = f32::from(255 - color.g) / f32::from(255 - DEFAULT_FOCUS.g);
+                            (alpha, alpha * core)
+                        })
+                    };
+                    let line = |pixel: &dyn Fn(usize) -> (usize, usize)| {
+                        (0..side).map(|i| ink(pixel(i))).collect::<Vec<_>>()
+                    };
+                    let strokes = if state == AttentionState::Finished {
+                        [[(0.1, 0.6), (0.4, 0.88)], [(0.4, 0.88), (0.9, 0.2)]]
+                    } else {
+                        [[(0.15, 0.15), (0.85, 0.85)], [(0.85, 0.15), (0.15, 0.85)]]
+                    };
+                    let ring = (size / 12.0_f32).floor();
+                    for (step, [a, b]) in (0..=8).flat_map(|i| strokes.map(|s| (i as f32 / 8.0, s)))
+                    {
+                        let at = |a: f32, b: f32| {
+                            (ring + (size - 2.0 * ring) * (a + (b - a) * step)) as usize
+                        };
+                        let pixel = (at(a.0, b.0), at(a.1, b.1));
+                        assert!(
+                            ink(pixel).1 >= 0.5,
+                            "no core at {pixel:?}, {state:?} size={size} {outline:?}"
+                        );
+                    }
+                    if state == AttentionState::Finished {
+                        for y in side * 3 / 4..side {
+                            let row = line(&|x| (x, y));
+                            let solid = (0..side).filter(|&x| row[x].1 >= 0.5).collect::<Vec<_>>();
+                            assert!(
+                                solid.windows(2).all(|pair| pair[0] + 1 == pair[1]),
+                                "notched elbow, size={size} {outline:?} row {y}: {row:?}"
+                            );
+                        }
+                    }
+                    // A round end that fits touches an edge at a point. A clipped one is flat.
+                    for edge in [
+                        line(&|x| (x, 0)),
+                        line(&|x| (x, side - 1)),
+                        line(&|y| (0, y)),
+                        line(&|y| (side - 1, y)),
+                    ] {
+                        assert!(
+                            edge.windows(2).all(|pair| pair[0].0.min(pair[1].0) < 1.0),
+                            "clipped stroke, {state:?} size={size} {outline:?}: {edge:?}"
+                        );
                     }
                 }
             }
@@ -7367,6 +7422,12 @@ mod tests {
                     } else {
                         source
                     };
+                let contrast = |edge: &SceneColor| contrast_ratio(source, *edge);
+                let outline = [grey(255), grey(0)]
+                    .into_iter()
+                    .max_by(|a, b| contrast(a).total_cmp(&contrast(b)))
+                    .unwrap();
+                assert!(contrast(&outline) >= 3.0);
                 for background in [
                     palette::DARK.terminal_fallback,
                     palette::DARK.dialog_background,
@@ -7425,44 +7486,33 @@ mod tests {
                                             .into_iter()
                                             .all(|surface| contrast_ratio(color, surface) >= 3.0)
                                     );
-                                } else if color != source {
-                                    if matches!(
-                                        state,
-                                        AttentionState::Background
-                                            | AttentionState::Idle
-                                            | AttentionState::Unavailable
-                                    ) {
-                                        let black = SceneColor { r: 0, g: 0, b: 0 };
-                                        let white = grey(255);
-                                        let outline = if contrast_ratio(source, black)
-                                            >= contrast_ratio(source, white)
-                                        {
-                                            black
-                                        } else {
-                                            white
-                                        };
-                                        for (value, core, edge) in [
-                                            (color.r, source.r, outline.r),
-                                            (color.g, source.g, outline.g),
-                                            (color.b, source.b, outline.b),
-                                        ] {
-                                            assert!(
-                                                (core.min(edge)..=core.max(edge)).contains(&value),
-                                                "edge colour is a core/outline mixture"
-                                            );
-                                        }
-                                        continue;
-                                    }
+                                } else {
+                                    // Round glyphs premix 32 coverage steps. The rest stay unmixed.
+                                    let steps = match state {
+                                        AttentionState::Working | AttentionState::NeedsInput => 1,
+                                        _ => 32,
+                                    };
+                                    let [mixed, core, edge] = [color, source, outline]
+                                        .map(|color| [color.r, color.g, color.b].map(f32::from));
                                     assert!(
-                                        color == SceneColor { r: 0, g: 0, b: 0 }
-                                            || color
-                                                == SceneColor {
-                                                    r: 255,
-                                                    g: 255,
-                                                    b: 255
-                                                }
+                                        (0..=steps).any(|step| {
+                                            let t = step as f32 / steps as f32;
+                                            (0..3).all(|i| {
+                                                mixed[i]
+                                                    == (edge[i] + (core[i] - edge[i]) * t).round()
+                                            })
+                                        }),
+                                        "{state:?} {color:?} is no blend of {source:?} and {outline:?}"
                                     );
-                                    assert!(contrast_ratio(color, source) >= 3.0);
+                                }
+                            }
+                            if resolved.is_none() && state != AttentionState::Working {
+                                for row in
+                                    quad_chunks(&actual.bytes).chunk_by(|a, b| a[4..8] == b[4..8])
+                                {
+                                    let ends = [&row[0], &row[row.len() - 1]]
+                                        .map(|quad| vertex_color(&quad[..24]));
+                                    assert_eq!(ends, [outline; 2], "unenclosed core, {state:?}");
                                 }
                             }
                             if let Some(color) = resolved {
@@ -7751,11 +7801,14 @@ mod tests {
                                 .iter()
                                 .any(|(_, color, a)| *color == outline && *a > 0.0)
                         );
+                        // Only the 12 px cross may leave a faint soft pixel there.
+                        let faint = state == AttentionState::Error && size == 12.0;
+                        let limit = if faint { 0.45 * 0.25 } else { 0.0 };
                         assert!(
                             !rects
                                 .iter()
-                                .any(|(r, _, a)| *a > 0.0 && r.contains(20.01, 20.01)),
-                            "no filled backing at the badge corner"
+                                .any(|(r, _, a)| *a > limit && r.contains(20.01, 20.01)),
+                            "no filled backing at the badge corner, {state:?} size={size}"
                         );
                         if state == AttentionState::Unavailable {
                             assert!(

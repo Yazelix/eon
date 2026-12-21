@@ -4231,37 +4231,6 @@ impl RectangleBatch {
         );
     }
 
-    /// A straight stroke `thickness` wide from `start` to `end`.
-    fn push_stroke(
-        &mut self,
-        start: CursorPoint,
-        end: CursorPoint,
-        thickness: f32,
-        color: SceneColor,
-        alpha: f32,
-    ) {
-        let (dx, dy) = (end.x - start.x, end.y - start.y);
-        let length = dx.hypot(dy).max(f32::EPSILON);
-        let (nx, ny) = (
-            -dy / length * thickness / 2.0,
-            dx / length * thickness / 2.0,
-        );
-        let offset = |point: CursorPoint, sign: f32| CursorPoint {
-            x: point.x + nx * sign,
-            y: point.y + ny * sign,
-        };
-        self.push_quad(
-            [
-                offset(start, 1.0),
-                offset(end, 1.0),
-                offset(end, -1.0),
-                offset(start, -1.0),
-            ],
-            color,
-            alpha,
-        );
-    }
-
     fn push_quad(&mut self, points: [CursorPoint; 4], color: SceneColor, alpha: f32) {
         if !alpha.is_finite()
             || !points

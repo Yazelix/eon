@@ -42,6 +42,9 @@ an old window ends its terminals, so save your work first.
 
 ### Changes
 
+- The finished check and error cross on tabs and in the Agents sidebar and
+  attention inbox now draw as smooth joined strokes, without the split at the
+  bottom of the check (`eon-pbpxs`).
 - Claude quota chips in the Eon Bar show Anthropic's official unaltered Claude
   Spark in Clay from the press kit at exact chip sizes in place of the
   third-party CodexBar alpha mask (`eon-px6nc`).
