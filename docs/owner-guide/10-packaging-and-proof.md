@@ -97,8 +97,8 @@ and candidate trees; missing required author evidence blocks landing
 
 > “What is reproducible, supported and proved, and who independently checked it?”
 
-Name the build and scoped observation. The source stage is Alpha; beta needs
-release-owner authorization. Linux Wayland is supported and Apple Silicon
+Name the build and scoped observation. The source stage is Beta (v0.2.0).
+Linux Wayland is supported and Apple Silicon
 macOS is a Nix-only preview
 ([product.rs:8](../../eon/crates/eon/src/product.rs),
 [docs/DISTRIBUTION.md:48](../DISTRIBUTION.md), [SECURITY.md:9](../../SECURITY.md)).

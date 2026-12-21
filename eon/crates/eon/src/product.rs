@@ -5,7 +5,7 @@ use eon_runtime::{
 };
 use eon_workspace_protocol::v52::{ALT, PopupGeometry, PopupKey, SHIFT, Shortcut};
 
-pub(crate) const RELEASE_STAGE: ReleaseStage = ReleaseStage::Alpha;
+pub(crate) const RELEASE_STAGE: ReleaseStage = ReleaseStage::Beta;
 
 pub(crate) fn inputs(launch: Result<eon_runtime::LaunchInputs, String>) -> Inputs {
     const MANIFEST: &str = include_str!("../../../../components/eon-v5.json");

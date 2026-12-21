@@ -93,8 +93,8 @@ the terminal caller field routes requests, rather than granting authority.
 [docs/CONTRACTS.md:3016](../CONTRACTS.md).
 
 **10. “What is supported and proved?”**
-Name the revision, artifact, platform and check. Alpha remains current; beta
-needs authorization. Linux Wayland is supported; Apple Silicon macOS is preview.
+Name the revision, artifact, platform and check. Beta (v0.2.0) is current.
+Linux Wayland is supported. Apple Silicon macOS is preview.
 Review complements scoped execution evidence.
 Hosted/local bit-for-bit parity remains unproven. The historical record does
 not identify its independent reviewers; request a change's review ledger.

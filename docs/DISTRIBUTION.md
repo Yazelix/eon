@@ -45,11 +45,10 @@ that number. A stage change updates that constant together with the Cargo
 version only at the explicitly authorized release cut:
 `ReleaseStage::Alpha`, `ReleaseStage::Beta`, or `ReleaseStage::Stable`. The bar
 shows `EON α0.1.24`, `EON β0.2.0`, or `EON 1.0.0`, respectively; CLI version
-output keeps its numeric form. Eon remains in alpha. v0.2.0 is the planned first
-beta; its version/stage switch requires the release owner's explicit go-ahead.
-The signing key, release workflow and download instructions are prepared for
-that cut; download commands require publication. `eon-igae` holds the scope
-for entering beta.
+output keeps its numeric form. v0.2.0 is Eon's first beta. Its cut requires
+the release owner's explicit go-ahead. The signing key, release workflow and
+download instructions are prepared for that cut. Download commands require
+publication. `eon-igae` holds the scope for the beta release.
 1.0.0 has no scheduled date: user reports, not a plan, decide when it comes.
 Orbit, Venus and Eon Runtime keep their own package versions, and EONW its
 protocol version, as compatibility identities.

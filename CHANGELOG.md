@@ -10,6 +10,30 @@ names the old key and its replacement.
 
 ## Unreleased
 
+## v0.2.0 (2026-12-21)
+
+### Upgrading from v0.1.29
+
+For channel-tracking Nix profiles, run `nix profile upgrade --refresh eon`
+(pinned tag installs follow the upgrade steps in `docs/USAGE.md`). This
+release advances EONW to v52, ORBS to v16, and Orbit management (ORBM and ORBR) to v11,
+so windows started before the upgrade keep running their old v0.1.29 build until
+quit from inside each old window (`Alt+Shift+Q` or `eon quit`). For a detached
+old window, run `eon window ls --json`, copy its full `id` and `generation`,
+and run `eon window stop ID --generation GEN`. Opening a fresh window from the
+upgraded launcher or an outside shell brings in v0.2.0. Quitting or stopping
+an old window ends its terminals, so save your work first.
+
+### Known issues
+
+- With the fcitx5 input method running on COSMIC, `Alt+J` and `Alt+K` type a
+  plain `j` or `k` in place of moving pane focus. Stopping fcitx5 restores
+  them (`eon-qg5co`).
+- macOS Retina (2x HiDPI) presentation is unverified in v0.2.0.
+- Graphical paste has no confirmation dialog in v0.2.0 (`eon-pcca5`).
+
+### Changes
+
 - Claude quota chips in the Eon Bar show Anthropic's official unaltered Claude
   Spark in Clay from the press kit at exact chip sizes in place of the
   third-party CodexBar alpha mask (`eon-px6nc`).
