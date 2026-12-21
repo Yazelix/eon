@@ -64,6 +64,8 @@ names the old key and its replacement.
   (`eon-2u82u`). Alt+Left and Alt+Right now move by word in Eon's pickers and in
   Zoxide's. The first letter can still be lost if you type while the screens
   change (`eon-theld`).
+- `eon report` can show the reason a desktop launch failed before the
+  supervisor opened its log (`eon-w65o2.1`).
 
 ## v0.2.0 (2026-12-21)
 

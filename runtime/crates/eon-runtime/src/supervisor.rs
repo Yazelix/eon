@@ -249,41 +249,46 @@ pub(super) fn launch_current(
         base: &base,
         root: &root,
     };
-    let target = if mode == LaunchMode::Workspace {
-        options.lifetime.as_deref()
-    } else {
-        None
-    };
-    if let Some(directory) = &options.directory {
-        workspace::validate_initial_directory(directory)?;
-    }
-    let build = current_generation(inputs)?;
-    if !namespace.ancestors_exist()? {
-        return Err(format!(
-            "cannot launch in {}: window ancestors are missing",
-            root.display()
-        ));
-    }
-    let require_owned = |id: &str| -> Result<(), String> {
-        if !super::generation::valid_generation(id) {
-            return Err(format!("invalid Eon lifetime {id:?}"));
-        }
-        if super::generation::active_build(&namespace.lifetime(id)?)?.as_ref() != Some(&build) {
-            return Err(format!("lifetime {id} is not controlled by build {build}"));
-        }
-        Ok(())
-    };
-    if let Some(id) = target {
-        require_owned(id)?;
-    }
-    prepare_runtime(&root)?;
     let mut preflight = None;
+    let mut reason = Some("launch preparation failed");
+    let mut selected_generation = None;
     let pre_log = (|| -> Result<ControlFlow<i32, _>, String> {
+        let target = if mode == LaunchMode::Workspace {
+            options.lifetime.as_deref()
+        } else {
+            None
+        };
+        if let Some(directory) = &options.directory {
+            workspace::validate_initial_directory(directory)?;
+        }
+        let build = current_generation(inputs)?;
+        if !namespace.ancestors_exist()? {
+            return Err(format!(
+                "cannot launch in {}: window ancestors are missing",
+                root.display()
+            ));
+        }
+        let require_owned = |id: &str| -> Result<(), String> {
+            if !super::generation::valid_generation(id) {
+                return Err(format!("invalid Eon lifetime {id:?}"));
+            }
+            if super::generation::active_build(&namespace.lifetime(id)?)?.as_ref() != Some(&build) {
+                return Err(format!("lifetime {id} is not controlled by build {build}"));
+            }
+            Ok(())
+        };
+        if let Some(id) = target {
+            require_owned(id)?;
+        }
+        prepare_runtime(&root)?;
         let mut missing_deadline = None;
         let (generation, runtime, lifecycle_lock, namespace_lock) = loop {
+            selected_generation = None;
+            reason = Some("namespace acquisition failed");
             let namespace_lock = (mode == LaunchMode::Workspace)
                 .then(|| super::generation::NamespaceLock::acquire(namespace))
                 .transpose()?;
+            reason = Some("lifetime selection failed");
             let generation = match (target, &namespace_lock) {
                 (Some(id), _) => {
                     require_owned(id)?;
@@ -297,21 +302,27 @@ pub(super) fn launch_current(
                     None => {
                         // A configuration the window cannot show allocates no lifetime; warns only
                         // on refusal or pre-log failure so post-log WindowSettings::read warns once.
+                        reason = Some("configuration preflight failed");
                         let parsed = preflight.insert(managed_environment::ParsedConfig::read(
                             &configuration_directory()?,
                         )?);
                         DisplaySettings::from_parsed(mode, parsed, inputs, options)?;
+                        reason = Some("lifetime allocation failed");
                         lock.allocate(inputs)?
                     }
                 },
                 (None, None) => build.clone(),
             };
+            selected_generation = Some(generation.clone());
+            reason = Some("lifetime setup failed");
             let lifecycle_lock_path = supervisor_lock_path(&root, &generation);
             let runtime = namespace.lifetime(&generation)?;
             let socket = runtime.join("eon.sock");
+            reason = Some("supervisor inspection failed");
             match probe_supervisor(inputs, &socket, &generation) {
                 Ok((active_mode, supervisor)) => {
                     missing_deadline = None;
+                    reason = None;
                     if active_mode != mode {
                         return Err(format!(
                             "generation {generation} already has a live {} mode; requested {} mode",
@@ -333,6 +344,7 @@ pub(super) fn launch_current(
                             Ok(code) => return Ok(ControlFlow::Break(code)),
                             Err(error) => error,
                         };
+                    reason = Some("supervisor presentation failed");
                     match probe_supervisor(inputs, &socket, &generation) {
                         Ok((_, current)) if current == supervisor => {
                             return Err(presentation_error);
@@ -347,11 +359,13 @@ pub(super) fn launch_current(
             }
             // A live supervisor holds its lifecycle lock for its whole life, so
             // re-probe a busy or starting one rather than wait for the lock.
+            reason = Some("supervisor lifecycle lock failed");
             let Some(lifecycle_lock) = try_lock_supervisor_lifecycle(&lifecycle_lock_path)? else {
                 let deadline = missing_deadline.get_or_insert_with(|| {
                     Instant::now() + SESSION_CLEANUP_TIMEOUT.saturating_add(Duration::from_secs(1))
                 });
                 if Instant::now() >= *deadline {
+                    reason = Some("supervisor lifecycle wait expired");
                     return Err(format!(
                         "timed out waiting for Eon supervisor lifecycle {}",
                         lifecycle_lock_path.display()
@@ -362,6 +376,7 @@ pub(super) fn launch_current(
                 thread::sleep(Duration::from_millis(25));
                 continue;
             };
+            reason = Some("supervisor inspection failed");
             match probe_supervisor(inputs, &socket, &generation) {
                 Err(error) if error.kind == EndpointFailureKind::Dead => {
                     break (generation, runtime, lifecycle_lock, namespace_lock);
@@ -373,6 +388,7 @@ pub(super) fn launch_current(
                 Err(error) => return Err(error.detail),
             }
         };
+        reason = Some("launch descriptor isolation failed");
         let display = isolate_launch_descriptors()
             .map_err(|error| format!("cannot isolate launch descriptors: {error}"))?;
         Ok(ControlFlow::Continue((
@@ -389,6 +405,9 @@ pub(super) fn launch_current(
         Err(error) => {
             if let Some(parsed) = preflight {
                 parsed.warn(None);
+            }
+            if let Some(reason) = reason {
+                DiagnosticLog::startup_failure(selected_generation.as_deref(), mode.name(), reason);
             }
             return Err(error);
         }
@@ -7326,84 +7345,188 @@ mod tests {
         }
     }
 
+    fn fixture_runtime(
+        inputs: &super::Inputs,
+        generation: &str,
+        available: bool,
+    ) -> super::Runtime {
+        super::Runtime {
+            created_build: generation.into(),
+            active_build: generation.into(),
+            generation: generation.into(),
+            terminal_inventory: Vec::new(),
+            venus: None,
+            name: None,
+            started_at: 1,
+            eon_version: inputs.version.into(),
+            workspace_protocol: super::VERSION,
+            component_report: inputs.component_report().unwrap().into(),
+            sessions: Vec::new(),
+            attach: super::Availability {
+                available,
+                reason: "registering".into(),
+            },
+            stop: super::Availability {
+                available: true,
+                reason: "starting".into(),
+            },
+            busy: None,
+        }
+    }
+
     #[test]
     fn busy_launch_process() {
         let Some(root) = std::env::var_os("EON_TEST_BUSY_LAUNCH_ROOT").map(PathBuf::from) else {
             return;
         };
+        let case = std::env::var("EON_TEST_BUSY_LAUNCH_CASE").unwrap();
+        let inputs = crate::fixtures::inputs();
         let result = super::launch_current(
-            &crate::fixtures::inputs(),
+            &inputs,
             LaunchMode::Terminal,
             &[],
-            false,
+            matches!(case.as_str(), "reuse" | "present"),
             false,
             "eon",
             &super::LaunchOptions::default(),
         );
         fs::write(root.join("launch-result"), format!("{result:?}")).unwrap();
+        if matches!(case.as_str(), "inspection" | "expiration") {
+            let window = crate::report::diagnostic_window(&inputs, true);
+            let facts = crate::report::report_facts(&inputs, window);
+            let tail = facts.log.map(|(_, tail)| tail).unwrap_or_default();
+            fs::write(root.join("report-result"), tail).unwrap();
+        }
+        if case != "inspection" {
+            let generation = current_generation(&inputs).unwrap();
+            let (_, tail, _) = crate::diagnostics::newest_log(Some(&generation), true, 40).unwrap();
+            assert_eq!(tail, "existing supervisor log\n");
+        }
     }
 
     #[test]
     fn launch_reprobes_a_busy_supervisor_that_keeps_its_lifecycle_lock() {
-        use eon_workspace_protocol::v52::{LifecycleResponse, encode_lifecycle_response};
-        use std::{io::Write, thread};
-        let root = TempDir::new();
-        let generation = current_generation(&crate::fixtures::inputs()).unwrap();
-        let runtime = root.join("runtime");
-        let directory = crate::generation::generation_directory(&runtime, &generation);
-        super::prepare_runtime(&directory).unwrap();
-        let socket = directory.join("eon.sock");
-        let (listener, queued) = eon_process::testing::busy_listener(&socket);
-        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-        let lock = super::supervisor_lock_path(&runtime, &generation);
-        let _held = super::lock_supervisor_lifecycle(&lock).unwrap();
-        let mut child = ChildGuard::new(
-            Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "supervisor::tests::busy_launch_process"])
-                .env("EON_TEST_BUSY_LAUNCH_ROOT", &root)
-                .env("EON_TEST_LIFECYCLE_MARKER", root.join("locking"))
-                .env("EON_RUNTIME_DIR", &runtime)
-                .spawn()
-                .unwrap(),
-        );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        // The launch met the full queue and reached the held lifecycle lock.
-        while !root.join("locking").exists() {
-            if child.try_wait().unwrap().is_some() {
-                let result = fs::read_to_string(root.join("launch-result"));
-                panic!("the launch returned before locking: {result:?}");
-            }
-            assert!(Instant::now() < deadline, "the launch never locked");
-            thread::sleep(Duration::from_millis(1));
-        }
-        drop(queued);
-        listener.set_nonblocking(true).unwrap();
-        let left = || {
-            Some(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .max(Duration::from_millis(1)),
-            )
+        use eon_workspace_protocol::v52::{
+            LifecycleResponse, encode_lifecycle_response, encode_response,
         };
-        while child.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "the launch did not return");
-            let Ok((mut stream, _)) = listener.accept() else {
-                thread::sleep(Duration::from_millis(5));
-                continue;
+        use std::{io::Write, thread};
+        for (case, expected, reason) in [
+            ("inspection", "inspection: private", "inspection failed"),
+            ("expiration", "timed out waiting", "lifecycle wait expired"),
+            ("reuse", "Ok(0)", ""),
+            ("refusal", "already has a live Eon supervisor", ""),
+            ("present", "cannot present", "presentation failed"),
+        ] {
+            let root = TempDir::new();
+            let inputs = crate::fixtures::inputs();
+            let generation = current_generation(&inputs).unwrap();
+            let logs = root.join("state/eon/logs");
+            let live = matches!(case, "reuse" | "refusal" | "present");
+            if case != "inspection" {
+                fs::create_dir_all(&logs).unwrap();
+                let existing = logs.join(format!("{generation}-1-1.log"));
+                fs::write(existing, "existing supervisor log\n").unwrap();
+            }
+            let runtime = root.join("runtime");
+            let directory = crate::generation::generation_directory(&runtime, &generation);
+            super::prepare_runtime(&directory).unwrap();
+            let socket = directory.join("eon.sock");
+            let (listener, queued) = eon_process::testing::busy_listener(&socket);
+            fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+            let lock = super::supervisor_lock_path(&runtime, &generation);
+            let _held = super::lock_supervisor_lifecycle(&lock).unwrap();
+            let mut child = ChildGuard::new(
+                Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "supervisor::tests::busy_launch_process"])
+                    .env("EON_TEST_BUSY_LAUNCH_ROOT", &root)
+                    .env("EON_TEST_BUSY_LAUNCH_CASE", case)
+                    .env("EON_TEST_LIFECYCLE_MARKER", root.join("locking"))
+                    .env("EON_RUNTIME_DIR", &runtime)
+                    .env("XDG_STATE_HOME", root.join("state"))
+                    .env_remove("EON_TERMINAL")
+                    .spawn()
+                    .unwrap(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(20);
+            // The launch met the full queue and reached the held lifecycle lock.
+            while !root.join("locking").exists() {
+                if child.try_wait().unwrap().is_some() {
+                    let result = fs::read_to_string(root.join("launch-result"));
+                    panic!("the launch returned before locking: {result:?}");
+                }
+                assert!(Instant::now() < deadline, "the launch never locked");
+                thread::sleep(Duration::from_millis(1));
+            }
+            drop(queued);
+            listener.set_nonblocking(true).unwrap();
+            let listener = (case != "expiration").then_some(listener);
+            let status = fixture_runtime(&inputs, &generation, true);
+            let mut requests = 0;
+            let left = || {
+                Some(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .max(Duration::from_millis(1)),
+                )
             };
-            stream.set_nonblocking(false).unwrap();
-            // I/O ends by the test's deadline; Darwin refuses the option only
-            // once the peer has hung up, which bound_io allows.
-            super::bound_io(&stream, stream.set_read_timeout(left())).unwrap();
-            // A drained client closed without a request.
-            if stream.read(&mut [0; 4096]).is_ok_and(|read| read > 0) {
-                let reply = LifecycleResponse::Failure(super::failure("fixture", "drained"));
-                super::bound_io(&stream, stream.set_write_timeout(left())).unwrap();
-                let _ = stream.write_all(&encode_lifecycle_response(&reply).unwrap());
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success(), "{case}: {status}");
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the launch did not return");
+                let Some((mut stream, _)) = listener
+                    .as_ref()
+                    .and_then(|listener| listener.accept().ok())
+                else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                // I/O ends by the test's deadline; Darwin refuses the option only
+                // once the peer has hung up, which bound_io allows.
+                super::bound_io(&stream, stream.set_read_timeout(left())).unwrap();
+                // A drained client closed without a request.
+                if stream.read(&mut [0; 4096]).is_ok_and(|read| read > 0) {
+                    requests += 1;
+                    // Probes ask status then mode (2 and 5), and 3 is present_at.
+                    let reply = if live && matches!(requests, 2 | 5) {
+                        encode_response(&super::Response::Failure(super::failure(
+                            "session-unavailable",
+                            "",
+                        )))
+                    } else if live && !(case == "present" && requests == 3) {
+                        encode_lifecycle_response(&LifecycleResponse::Runtime(status.clone()))
+                    } else {
+                        encode_lifecycle_response(&LifecycleResponse::Failure(super::failure(
+                            "fixture",
+                            "private-peer",
+                        )))
+                    };
+                    super::bound_io(&stream, stream.set_write_timeout(left())).unwrap();
+                    let _ = stream.write_all(&reply.unwrap());
+                }
+            }
+            let result = fs::read_to_string(root.join("launch-result")).unwrap();
+            assert!(result.contains(expected), "{case}: {result}");
+            let files: Vec<_> = fs::read_dir(&logs).unwrap().flatten().collect();
+            let expected = usize::from(case != "inspection") + usize::from(!reason.is_empty());
+            assert_eq!(files.len(), expected, "{case}");
+            if !reason.is_empty() {
+                let record = files
+                    .iter()
+                    .find(|entry| entry.file_name().to_string_lossy().starts_with("launch-"))
+                    .unwrap();
+                let raw = fs::read_to_string(record.path()).unwrap();
+                assert!(raw.contains(reason) && raw.contains(&generation), "{raw}");
+                assert!(raw.contains("eonbase mode, pid "), "{raw}");
+                assert!(!raw.contains("private-peer") && !raw.contains("supervisor started"));
+                if !live {
+                    let report = fs::read_to_string(root.join("report-result")).unwrap();
+                    assert_eq!(report, raw);
+                }
             }
         }
-        let result = fs::read_to_string(root.join("launch-result")).unwrap();
-        assert!(result.contains("inspection: drained"), "{result}");
     }
 
     #[test]
@@ -8012,28 +8135,7 @@ mod tests {
         let socket = root.join("eon.sock");
         let listener = control::ControlListener::bind(&socket).unwrap();
         let generation = "g1-00000000000000000000000000000001";
-        let starting = eon_workspace_protocol::v52::Runtime {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            terminal_inventory: Vec::new(),
-            venus: None,
-            generation: generation.into(),
-            name: None,
-            started_at: 1,
-            eon_version: inputs.version.into(),
-            workspace_protocol: eon_workspace_protocol::v52::VERSION,
-            component_report: inputs.component_report().unwrap().into(),
-            sessions: Vec::new(),
-            attach: eon_workspace_protocol::v52::Availability {
-                available: false,
-                reason: "registering".into(),
-            },
-            stop: eon_workspace_protocol::v52::Availability {
-                available: true,
-                reason: "starting".into(),
-            },
-            busy: None,
-        };
+        let starting = fixture_runtime(&inputs, generation, false);
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let log = super::DiagnosticLog::open_in(Ok(root.join("logs")), generation, "eon");
         let supervisor = std::thread::spawn(move || {

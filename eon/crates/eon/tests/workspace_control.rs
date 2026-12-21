@@ -2655,6 +2655,35 @@ fn report_prints_a_redacted_bug_report_without_preparing_anything() {
     let output = eon(built, &["report", "--help"]);
     assert!(output.status.success(), "{output:?}");
     assert!(stdout(&output).contains("  report "));
+
+    // A failed bare launch must leave a safe reason even without a lifetime.
+    let config_file = config.join("config.toml");
+    let original = fs::read(&config_file).unwrap();
+    fs::write(&config_file, format!("[terminal]\nfont_size = '{token}'\n")).unwrap();
+    let output = eon(built, &[]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("font_size"),
+        "{output:?}"
+    );
+    fs::write(&config_file, original).unwrap();
+    let failure = fs::read_dir(&logs)
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().starts_with("launch-"))
+        .unwrap()
+        .path();
+    let raw = fs::read_to_string(&failure).unwrap();
+    let line = "configuration preflight failed, generation unassigned, eon mode, pid ";
+    assert!(raw.contains(line), "{raw}");
+    assert!(!raw.contains(token) && !raw.contains("supervisor started"));
+    let before = tree_state(&root);
+    let report = check(&eon(built, &["report"]), "Other (install_kind: unmanaged)");
+    assert!(report.contains(line), "{report}");
+    assert_eq!(tree_state(&root), before);
+    assert_eq!(fs::read_dir(&runtime).unwrap().count(), 1);
+    let lock = fs::File::open(runtime.join("launch.lock")).unwrap();
+    assert!(lock.try_lock().is_ok());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -2858,11 +2887,13 @@ fn report_inside_eon_never_asks_a_supervisor_about_its_caller() {
         "unrelated live peer log\n",
     )
     .unwrap();
+    fs::write(logs.join("launch-3000-1.log"), "unrelated launch failure\n").unwrap();
     let output = eon(&["report"]);
     assert!(output.status.success(), "{output:?}");
     let report = stdout(&output);
     assert!(report.contains("orphaned caller log"), "{report}");
     assert!(!report.contains("unrelated live peer log"), "{report}");
+    assert!(!report.contains("unrelated launch failure"), "{report}");
     assert!(report.contains("### Window\nnone running\n"), "{report}");
 
     // After an in-place update only the generation's older log holds its adapter record. The
@@ -2877,6 +2908,11 @@ fn report_inside_eon_never_asks_a_supervisor_about_its_caller() {
     fs::write(&older, intel).unwrap();
     let peer = record("NVIDIA GeForce RTX 3070", "DiscreteGpu", false);
     fs::write(logs.join(format!("{current}-2000-1.log")), peer).unwrap();
+    fs::write(
+        logs.join("launch-3000-1.log"),
+        record("unrelated GPU", "Cpu", true),
+    )
+    .unwrap();
     let gpu = doctor_result(&eon(&["doctor", "--json"]), "gpu");
     assert_eq!(gpu["status"], "PASS", "{gpu}");
     let pass = "Eon draws on Intel(TGL GT1) (IntegratedGpu, Vulkan).";

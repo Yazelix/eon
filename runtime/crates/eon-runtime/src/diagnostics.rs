@@ -1,6 +1,5 @@
-//! The supervisor's persistent diagnostic log. Desktop launchers may discard the
-//! supervisor's stderr, which Eon Desktop inherits, so its exit and panic output
-//! needs a home that outlives the window.
+//! Persistent supervisor and startup-failure diagnostics. Desktop launchers may
+//! discard stderr, so failure output needs a home that outlives the launch.
 
 use super::{
     generation::valid_generation, managed_environment::nonempty_environment_path,
@@ -19,6 +18,9 @@ use std::{
 };
 
 const RETAINED_LOGS: usize = 20;
+/// Startup-failure records are pruned apart, so failed launches never evict supervisor logs.
+const RETAINED_LAUNCH_LOGS: usize = 5;
+const UNASSIGNED_LAUNCH: &str = "launch";
 const RETAINED_ORBIT_LOGS: usize = 100;
 const LOG_BYTES: u64 = 1 << 20;
 /// Copied output stops this far below the bound, so a full log still records
@@ -44,10 +46,7 @@ impl DiagnosticLog {
     /// Opens this supervisor's log in `$XDG_STATE_HOME/eon/logs`; a log that cannot
     /// be created is reported on stderr and leaves the supervisor without one.
     pub(super) fn open(generation: &str, mode: &str) -> Arc<Self> {
-        let directory = state_directory()
-            .map(|state| state.join("logs"))
-            .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is an absolute path".to_string());
-        Self::open_in(directory, generation, mode)
+        Self::open_in(Self::directory(), generation, mode)
     }
 
     pub(super) fn open_in(
@@ -55,6 +54,31 @@ impl DiagnosticLog {
         generation: &str,
         mode: &str,
     ) -> Arc<Self> {
+        let log = Self::open_sink(directory, generation);
+        log.record(&format!(
+            "supervisor started: generation {generation}, {mode} mode, pid {}",
+            process::id()
+        ));
+        log
+    }
+
+    pub(super) fn startup_failure(generation: Option<&str>, mode: &str, reason: &'static str) {
+        let generation = generation.filter(|id| valid_generation(id));
+        let generation = generation.unwrap_or("unassigned");
+        let log = Self::open_sink(Self::directory(), UNASSIGNED_LAUNCH);
+        log.record(&format!(
+            "startup failed: {reason}, generation {generation}, {mode} mode, pid {}",
+            process::id()
+        ));
+    }
+
+    fn directory() -> Result<PathBuf, String> {
+        state_directory()
+            .map(|state| state.join("logs"))
+            .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is an absolute path".to_string())
+    }
+
+    fn open_sink(directory: Result<PathBuf, String>, generation: &str) -> Arc<Self> {
         let orbit_directory = directory
             .as_ref()
             .map(|directory| directory.join("orbit"))
@@ -64,20 +88,15 @@ impl DiagnosticLog {
             .inspect_err(|error| {
                 let _ = writeln!(
                     io::stderr(),
-                    "eon: warning: {error}; continuing without a diagnostic log"
+                    "eon: warning: diagnostic log unavailable: {error}"
                 );
             })
             .ok();
-        let log = Arc::new(Self {
+        Arc::new(Self {
             sink: Mutex::new(sink),
             orbit_directory,
             noted: Mutex::default(),
-        });
-        log.record(&format!(
-            "supervisor started: generation {generation}, {mode} mode, pid {}",
-            process::id()
-        ));
-        log
+        })
     }
 
     pub(super) fn orbit_directory(&self) -> Result<&Path, &str> {
@@ -309,7 +328,13 @@ fn create_at(directory: &Path, generation: &str, start: u64) -> Result<Sink, Str
         .expect("at least one attempt")?;
     // The lock marks the log live, so no supervisor's pruning removes it.
     let _ = file.try_lock();
-    prune(directory, RETAINED_LOGS);
+    let launch = generation == UNASSIGNED_LAUNCH;
+    let keep = if launch {
+        RETAINED_LAUNCH_LOGS
+    } else {
+        RETAINED_LOGS
+    };
+    prune(directory, keep, launch);
     Ok(Sink {
         file,
         written: 0,
@@ -344,11 +369,13 @@ fn prune_by<K: Ord>(
     }
 }
 
-/// Deletes all but the newest `keep` Eon logs, skipping logs a live supervisor holds.
-fn prune(directory: &Path, keep: usize) {
+/// Deletes all but the newest `keep` supervisor logs, or with `launch` startup-failure
+/// records, skipping logs a live supervisor holds.
+fn prune(directory: &Path, keep: usize, launch: bool) {
     prune_by(directory, keep, |entry| {
-        let (_, seconds, pid, sequence) = log_fields(entry.file_name().to_str()?)?;
-        Some((seconds, pid, sequence))
+        let name = entry.file_name();
+        let (label, seconds, pid, sequence) = log_fields(name.to_str()?)?;
+        ((label == UNASSIGNED_LAUNCH) == launch).then_some((seconds, pid, sequence))
     });
 }
 
@@ -368,12 +395,12 @@ fn log_fields(name: &str) -> Option<(&str, u64, u32, u32)> {
     let seconds = fields.next()?.parse().ok()?;
     let generation = fields
         .next()
-        .filter(|generation| valid_generation(generation))?;
+        .filter(|generation| valid_generation(generation) || *generation == UNASSIGNED_LAUNCH)?;
     Some((generation, seconds, pid, sequence))
 }
 
 /// The Eon logs `names` that `generation` wrote, newest first. With `fallback`, a generation
-/// that wrote none, or none at all, takes the generation that wrote the newest log.
+/// that wrote none, or none at all, takes the label that wrote the newest log.
 fn generation_logs<'a>(
     names: &[&'a str],
     generation: Option<&str>,
@@ -387,6 +414,7 @@ fn generation_logs<'a>(
         std::cmp::Reverse((*seconds, *pid, *sequence))
     });
     let wanted = generation
+        .filter(|generation| valid_generation(generation))
         .filter(|generation| logs.iter().any(|((written, ..), _)| written == generation))
         .or_else(|| {
             logs.first()
@@ -408,7 +436,7 @@ fn tail(text: &str, lines: usize) -> String {
         .collect()
 }
 
-/// The newest supervisor log of `generation`, else with `fallback` the newest of any, its last
+/// The newest diagnostic log of `generation`, else with `fallback` the newest of any, its last
 /// `lines` lines and the GPU adapter its generation's logs last record. It creates and prunes
 /// nothing, and reads nothing without a `generation` or `fallback`.
 pub(super) fn newest_log(
@@ -419,9 +447,7 @@ pub(super) fn newest_log(
     if generation.is_none() && !fallback {
         return Err("no calling window".into());
     }
-    let directory = state_directory()
-        .map(|state| state.join("logs"))
-        .ok_or("neither XDG_STATE_HOME nor HOME is an absolute path")?;
+    let directory = DiagnosticLog::directory()?;
     let entries = fs::read_dir(&directory)
         .map_err(|error| format!("cannot list {}: {error}", directory.display()))?;
     let names: Vec<String> = entries
@@ -544,7 +570,8 @@ pub(super) fn bench_tracing() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        DiagnosticLog, GpuAdapter, LOG_BYTES, create, create_at, generation_logs, prune, tail,
+        DiagnosticLog, GpuAdapter, LOG_BYTES, RETAINED_LAUNCH_LOGS, RETAINED_LOGS,
+        UNASSIGNED_LAUNCH, create, create_at, generation_logs, prune, tail,
     };
     use std::{
         fs::{self, File},
@@ -600,7 +627,7 @@ mod tests {
             names
         };
 
-        prune(&logs, 2);
+        prune(&logs, 2, false);
 
         let mut expected = [name(0), name(1), name(4)]
             .into_iter()
@@ -615,13 +642,31 @@ mod tests {
         assert_eq!(mode(&logs), 0o700);
         assert_eq!(mode(&logs.join(&created[0])), 0o600);
 
-        prune(&logs, 0);
+        prune(&logs, 0, false);
 
         assert!(!left().iter().any(|name| name.ends_with(&own)));
         assert!(logs.join(name(1)).exists());
         assert!(!logs.join(name(4)).exists());
         assert!(root.join("target").exists());
         drop(live);
+    }
+
+    #[test]
+    fn failed_launches_prune_apart_and_never_evict_supervisor_logs() {
+        let root = crate::test_support::TempDir::new();
+        let logs = root.join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let pid = std::process::id() + 1;
+        let supervisor = |seconds| logs.join(format!("{GENERATION}-{seconds}-{pid}.log"));
+        let launch = |seconds| logs.join(format!("launch-{seconds}-{pid}.log"));
+        (1..=RETAINED_LOGS).for_each(|seconds| drop(File::create(supervisor(seconds)).unwrap()));
+        (100..100 + RETAINED_LAUNCH_LOGS).for_each(|at| drop(File::create(launch(at)).unwrap()));
+        let _launch = create_at(&logs, UNASSIGNED_LAUNCH, 105).unwrap();
+        assert!((1..=RETAINED_LOGS).all(|seconds| supervisor(seconds).exists()));
+        assert!(!launch(100).exists() && launch(101).exists());
+        let _supervisor = create_at(&logs, GENERATION, 21).unwrap();
+        assert!(!supervisor(1).exists() && supervisor(2).exists());
+        assert!((101..=104).all(|seconds| launch(seconds).exists()));
     }
 
     #[test]
@@ -634,6 +679,8 @@ mod tests {
             format!("{OTHER}-200-1.log"),
             "notes.log".to_string(),
             format!("{GENERATION}-300-x.log"),
+            "launch-300-1.log".to_string(),
+            "launch-250-1.log".to_string(),
         ];
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let pick = |generation| newest_log_name(&names, generation);
@@ -642,19 +689,19 @@ mod tests {
             Some(format!("{GENERATION}-100-9.log").as_str())
         );
         // A generation without logs, and no generation, take the newest of any.
-        let newest = format!("{OTHER}-200-1.log");
+        let newest = "launch-300-1.log";
         assert_eq!(
             pick(Some("g1-00000000000000000000000000000000")),
-            Some(newest.as_str())
+            Some(newest)
         );
-        assert_eq!(pick(None), Some(newest.as_str()));
+        assert_eq!(pick(None), Some(newest));
         assert_eq!(newest_log_name(&["notes.log"], None), None);
         // Without fallback, as for doctor, only the generation's own logs count, newest first.
         let strict = |generation| generation_logs(&names, generation, false);
         let own = ["100-9", "100-7", "99-50"].map(|name| format!("{GENERATION}-{name}.log"));
         assert_eq!(strict(Some(GENERATION)), own);
         assert!(strict(Some("g1-00000000000000000000000000000000")).is_empty());
-        assert!(strict(None).is_empty());
+        assert!(strict(None).is_empty() && strict(Some("launch")).is_empty());
 
         assert_eq!(tail("a\nb\nc\n", 2), "b\nc\n");
         assert_eq!(tail("a\nb", 5), "a\nb\n");
@@ -748,7 +795,7 @@ mod tests {
         assert!(!logs.join(format!("{GENERATION}-101-{pid}.log")).is_file());
 
         // Pruning the bare log while retaining .1.log must allocate .2.log above it.
-        prune(&logs, 1);
+        prune(&logs, 1, false);
         assert!(!logs.join(&first).exists());
         assert!(logs.join(&second).is_file());
         create_at(&logs, GENERATION, 100)
@@ -802,16 +849,16 @@ mod tests {
         for name in [&own_pre, &own_reopen, &later_same_sec, &next_sec_low_pid] {
             File::create(prune_dir.join(name)).unwrap();
         }
-        prune(&prune_dir, 3);
+        prune(&prune_dir, 3, false);
         assert!(!prune_dir.join(&own_pre).exists());
         assert!(prune_dir.join(&own_reopen).is_file());
         assert!(prune_dir.join(&later_same_sec).is_file());
         assert!(prune_dir.join(&next_sec_low_pid).is_file());
-        prune(&prune_dir, 2);
+        prune(&prune_dir, 2, false);
         assert!(!prune_dir.join(&own_reopen).exists());
         assert!(prune_dir.join(&later_same_sec).is_file());
         assert!(prune_dir.join(&next_sec_low_pid).is_file());
-        prune(&prune_dir, 1);
+        prune(&prune_dir, 1, false);
         assert!(!prune_dir.join(&later_same_sec).exists());
         assert!(prune_dir.join(&next_sec_low_pid).is_file());
     }

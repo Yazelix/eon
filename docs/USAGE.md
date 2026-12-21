@@ -2229,9 +2229,11 @@ arguments. A consumer that closes stdout early leaves the checks' exit status in
   their own (exit code, `128 + signal` with the signal number, Orbit's exit
   status or signal when Orbit exits without publishing a result, or unknown
   status when Orbit's exit cannot be observed), and how long each tab close
-  took. Eon keeps the newest 20 logs
-  plus those of running supervisors, and stops a log at 1 MiB. Orbit's own
-  diagnostics go to `$XDG_STATE_HOME/eon/logs/orbit`
+  took. Eon keeps the newest 20 logs plus those of running supervisors, and
+  stops a log at 1 MiB. A launch that fails before its supervisor opens a log
+  records the reason in `launch-SECONDS-PID.log`, and Eon keeps the newest 5 of
+  those separately, so failed launches never displace a supervisor log. Orbit's
+  own diagnostics go to `$XDG_STATE_HOME/eon/logs/orbit`
   (`~/.local/state/eon/logs/orbit` by default), named
   `GENERATION-TERMINAL-RUN.log`; Eon keeps the newest 100 plus those of running
   Orbit hosts. Log layout and names are INTERNAL, for troubleshooting.
@@ -2285,14 +2287,17 @@ the bug form's fields as Markdown: `eon versions`, the window from
 (outside Eon, the `w-default` window), the install route, distribution,
 compositor, the GPU and driver from the log's adapter record, configuration
 warnings, Doctor results and the last 40 lines of the newest
-supervisor log, which it names. A part it cannot determine reads `unknown`. It
-shows paths under your home as `~` and removes long environment values (8 bytes
-or more), except `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, the XDG base
-directories under your home (shown as `~` paths) and Eon's `EON_*` identifiers,
-and writes your user name as `[user]`. It reads no terminal content, but the log
-tail may still hold other private text, so read it before you share. Fill in the
-exact steps, and the expected and actual results yourself, and attach
-the whole log when asked. Commands offers it as **Show bug report**.
+diagnostic log, which it names. If startup fails before opening a window, run
+`eon report` from an outside shell to see the retained startup-failure reason
+when no Eon window is running and it is the newest log. A part it cannot
+determine reads `unknown`. It shows paths under your home as `~` and removes
+long environment values (8 bytes or more), except `XDG_CURRENT_DESKTOP`,
+`XDG_SESSION_TYPE`, the XDG base directories under your home (shown as `~`
+paths) and Eon's `EON_*` identifiers, and writes your user name as `[user]`. It
+reads no terminal content, but the log tail may still hold other private text,
+so read it before you share. Fill in the exact steps, and the expected and
+actual results yourself, and attach the whole log when asked. Commands offers
+it as **Show bug report**.
 
 ### Naming a pane
 
