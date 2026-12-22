@@ -955,6 +955,22 @@ fn json_errors_follow_the_commands_option_slots() {
         ),
         (&["tab", "create", "--dir", "--", "--json"], None),
         (&["pane", "create", "--tab", "--", "--json"], None),
+        (
+            &["session", "bogus", "new", "--name", "--json"],
+            Some(("invalid-arguments", 2)),
+        ),
+        (
+            &[
+                "session",
+                "--window",
+                "w-default",
+                "new",
+                "--name",
+                "--json",
+                "--bogus",
+            ],
+            None,
+        ),
         (&["import", "nova", "--from", "--json", "--bogus"], None),
         (
             &["--window", "w1", "anima", "--json"],

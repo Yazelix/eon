@@ -201,8 +201,9 @@ fn accepts_window(command: &str) -> bool {
 }
 
 /// Whether `arguments` select a command that recognizes `--json`: its path starts at the
-/// dispatch word and extends a help row's before `--`, read past options. Anima keeps its
-/// own output.
+/// dispatch word and extends past options until an unmatched positional word or `--`.
+/// Dispatch removes `--window` selectors before `pane --tab` pairs. Neither pair
+/// ends the path. Anima keeps its own output.
 fn wants_json_error(product: &str, arguments: &[OsString]) -> bool {
     if product == "eonbase" {
         // Lifecycle commands take `--` as an operand; only a launch ends its options there.
@@ -218,7 +219,8 @@ fn wants_json_error(product: &str, arguments: &[OsString]) -> bool {
     };
     let rows = || HELP_SECTIONS.iter().flat_map(|(_, rows)| rows.iter());
     let (mut path, mut rest, mut done) = (String::new(), arguments[..lead].to_vec(), false);
-    for word in &arguments[lead..] {
+    let mut words = arguments[lead..].iter().peekable();
+    while let Some(word) = words.next() {
         let longer = format!("{path} {}", word.to_string_lossy());
         let longer = longer.trim_start();
         done |= word == "--";
@@ -228,8 +230,16 @@ fn wants_json_error(product: &str, arguments: &[OsString]) -> bool {
         if matches && (root != "--window" || accepts_window(longer)) {
             path = longer.to_owned();
         } else {
-            done |= matches;
+            done |= !word.as_bytes().starts_with(b"-");
             rest.push(word.clone());
+            if !done && word == "--window" && accepts_window(&path) {
+                rest.extend(words.next().cloned());
+            } else if !done && word == "--tab" && (path == "pane" || path == "pane create") {
+                while words.next_if(|&word| word == "--window").is_some() {
+                    words.next();
+                }
+                rest.extend(words.next().cloned());
+            }
         }
     }
     let command = if path.is_empty() { root } else { path.as_str() };
@@ -5035,6 +5045,18 @@ mod tests {
             ("eon", "run --dir -- --json", false),
             ("eon", "session new --name --json --bogus", false),
             ("eon", "session new --name --json --json", true),
+            ("eon", "session bogus new --name --json", true),
+            (
+                "eon",
+                "--window w-default session bogus new --name --json",
+                true,
+            ),
+            ("eon", "session --window -- new --name --json", false),
+            (
+                "eon",
+                "session --window w-default bogus new --name --json",
+                true,
+            ),
             ("eon", "pane send p1 --key -- --json", true),
             ("eon", "pane send p1 -- --json", false),
             ("eon", "pane send -- --json", false),
@@ -5042,6 +5064,13 @@ mod tests {
             ("eon", "pane rename -- --json", false),
             ("eon", "files reveal -- --json", false),
             ("eon", "pane --tab --json create", false),
+            ("eon", "pane --tab t1 create --tab --json", false),
+            (
+                "eon",
+                "pane --tab --window w-default t1 create --tab --json",
+                false,
+            ),
+            ("eon", "pane create --tab --window w-default --json", false),
             ("eon", "pane --json create", true),
             ("eon", "update --check --prefix --json", false),
             ("eon", "doctor --window --json", true),
