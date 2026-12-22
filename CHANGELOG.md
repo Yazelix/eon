@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- EON-C32 becomes Partially proved on x86_64 Linux: installed proof of changed
+  CPU temperature thresholds, of the critical temperature level, of the opt-in
+  NVIDIA GPU chip, and of the level dots and red critical outline on a recorded
+  package is still open. Behavior is unchanged (`eon-so8o.4`).
 - Files in each Eon window now has its own Yazi DDS socket, so
   `eon files reveal PATH`, Files directory moves and `Alt+Z` keep working while
   another Eon version or another Yazi is running. Windows started before this

@@ -240,12 +240,15 @@ re-proved when that platform or feature is next touched.
     `plain_text_links_trim_punctuation_and_unopened_brackets`,
     `plain_text_links_join_soft_wrapped_rows_only`, and
     `explicit_links_and_non_uri_cells_bound_plain_text_links` in the Venus
-    suite; one isolated installed hover and Ctrl+click observation on headless
-    Sway recorded in `eon-nlcy`.
+    suite; one isolated installed hover and Ctrl+click observation of
+    `/nix/store/kj4lkcww8vdxrfbzyqg1zxnqmcwkvngz-eon-0.1.1` on headless Sway,
+    x86_64 Linux, recorded in `eon-nlcy`.
   - **Steady-under-output evidence (`eon-1u9e`):** the link steps of the
     ignored `live_output_keeps_application_input_admitted_before_repaint` on a
-    private headless Sway; one isolated installed observation on headless Sway
-    recorded in `eon-1u9e`: hover and hint stay steady while a pane redraws
+    private headless Sway; one isolated installed observation of
+    `/nix/store/0irplm13r9km7bm30fc0kx8spayd2fd8-eon-0.1.1` on headless Sway,
+    x86_64 Linux, recorded in `eon-1u9e`: hover and hint stay steady while a
+    pane redraws
     every 50 ms, and a Ctrl+click held across that output dispatches the URI.
   - **Override evidence (`eon-igae.10`):**
     `configured_popups_take_fixed_bindings_except_reserved_keys`; the installed
@@ -1319,37 +1322,46 @@ re-proved when that platform or feature is next touched.
   `other_columns_attach_their_expanded_panes_until_a_popup_covers_the_tab`,
   `direct_workspace_shortcuts_use_stable_eon_actions`,
   `structural_shortcuts_do_not_repeat_and_popup_focus_is_explicit` and
-  `each_column_keeps_forty_terminal_columns`. Isolated installed dogfood on a
+  `each_column_keeps_forty_terminal_columns`. Isolated installed dogfood of
+  `/nix/store/86755wd8yc9b63j6lwvic6grpslyg6kk-eon-0.1.1` on x86_64 Linux, on a
   private headless Sway (`eon-splits-opwv` slice 4) observed live columns,
   attachment swap and reconcile, per-column resize and both refusal notices.
   Pane close (`eon-close-pane-onwi`): the Alt+W mapping and its non-repeat by
   `direct_workspace_shortcuts_use_stable_eon_actions` and
   `structural_shortcuts_do_not_repeat_and_popup_focus_is_explicit`; isolated
-  dogfood of the built package on a private headless Sway
+  dogfood of `/nix/store/vqqswva66bd4cs67f42w366gjn1cr7jy-eon-0.1.1` on x86_64
+  Linux, on a private headless Sway
   (`eon-close-pane-onwi` slice B, 1280x720) showed the `close pane` hint and
   the refusal notice.
   Sideways pane moves (`eon-sideways-pane-moves-k9ca`): the Ctrl+Alt+H/L and
   Ctrl+Alt+Shift+H/L mappings and the edge-column predicate by
   `direct_workspace_shortcuts_use_stable_eon_actions` and
-  `sideways_moves_open_a_column_only_for_a_stacked_outer_pane`; isolated
-  dogfood of the built package on a private headless Sway (slice B, 1280x720)
+  `sideways_moves_open_a_column_only_for_a_stacked_outer_pane`; isolated dogfood
+  of `/nix/store/8qrdk3fj6y9jr2lrlgz09q0dnz8lvxd5-eon-0.1.1` on x86_64 Linux, on
+  a private headless Sway (slice B, 1280x720)
   delivered both chords with exact modifiers and showed the 40-column notice
   for a move that would open a third column.
   Fractional native scale remains to be dogfooded. Cards
   (`eon-gapped-rounded-cards-txco`, whose commit is the revision) are covered by
   `column_backgrounds_cover_the_gaps_between_cards` and the card geometry in
-  the scene tests above, and by isolated captures of the built package on a
+  the scene tests above, and by isolated captures of
+  `/nix/store/ynwck9giph648rs66phkwqdigs8jarmj-eon-0.1.1`, built before the
+  rebase that landed, on x86_64 Linux, on a
   private headless Sway at scale 1 in both frame modes. The header-colored
   frame remains covered by `frame_fills_everything_outside_the_cards`. At
-  `eon-tubj`, `framed_card_corners_stay_opaque` and the same captures also
-  covered it. Current direct corner-opacity coverage remains open. The tab inset
+  `eon-tubj`, `framed_card_corners_stay_opaque` and isolated captures of its own
+  build also covered it. Current direct corner-opacity coverage remains open. The tab inset
   (`eon-gv1r`, whose commit is the revision) is covered by
   `popup_outer_chrome_reuses_the_pane_stack_rectangle` at default and small
   typography, the original tiny-window cases in the scene tests above, and
-  isolated captures. Zoom (`eon-zoom-selected-pane-e2pv`, whose commit is the
+  isolated captures. For `eon-tubj` and the inset, their beads give only
+  shortened store paths (`x6g2bbh6` and `a4ixmmzg`), so the installed appearance
+  is unproved. Zoom (`eon-zoom-selected-pane-e2pv`, whose commit is the
   revision) is covered by `zoom_names_the_tab_column_count_and_selected_column`,
   the zoomed scene in `columns_sit_side_by_side_and_keep_the_selected_column_primary`
-  and `zoomed_tab_names_the_zoom_and_lists_only_its_column`; isolated dogfood of the built package on a private headless Sway
+  and `zoomed_tab_names_the_zoom_and_lists_only_its_column`; isolated dogfood of
+  `/nix/store/0xfszyi3wv2pkq3h01zrah9jxjdrb5z6-eon-0.1.1` on x86_64 Linux, on a private
+  headless Sway
   (1280x720) zoomed the second of two columns, showed the `· zoom` pill, sent
   typed input to the zoomed terminal, kept a counter in the hidden column
   printing (8 before, 24 after), restored both columns on Alt+Shift+Z, and
@@ -1822,10 +1834,12 @@ re-proved when that platform or feature is next touched.
   standing rule (plan v5, overseer decisions of 2026-11-10): Stack headings
   carry the right action notch too, holding VEN-C8's Close button.
   Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
-  activating the shown tab returns to its panes. The isolated installed
-  x86_64 Linux run at `492127bd08e2ad47e9565443d9ee23c218b8b6c1` covered
-  pointer activation. Venus tests cover AccessKit Click and Focus routing.
-  Native assistive-technology activation remains Candidate. See `eon-u788h`.
+  activating the shown tab returns to its panes. It landed in
+  `9368a6d3`. `eon-u788h` reports an isolated installed x86_64 Linux run of
+  tree `18f83d57539a1d7bf7070e1d9cb353f425d38e06` that covered pointer
+  activation. It records no package, so installed behavior is unproved. Venus
+  tests cover AccessKit Click and Focus routing. Native assistive-technology
+  activation remains Candidate.
   Amended on 2026-12-01 (approved by eon-desk, item 11) by `eon-28737`: single-terminal presentation for a shown popup.
 - **Consumer:** One person using a Venus workspace supplied through EONW v5.
 - **Trigger:** The active tab selects a popup, its selection changes, or the
@@ -2061,7 +2075,8 @@ re-proved when that platform or feature is next touched.
     workspace suite; dogfood checklist item 5.
   - **Override evidence (`eon-igae.10`):**
     `configured_popups_take_fixed_bindings_except_reserved_keys`; isolated
-    dogfood of the built package on a private headless Sway (1280x720), with a
+    dogfood of `/nix/store/pjkdvlw5f4mlbrvrfz313515cg86j2c7-eon-0.1.1` on x86_64
+    Linux, on a private headless Sway (1280x720), with a
     Files popup configured on Alt+Shift+N: the key opened and hid the popup
     without a second window, and Alt+/ listed `Open new Eon window (overridden
     by Files)`.
@@ -2101,8 +2116,11 @@ re-proved when that platform or feature is next touched.
     a private headless Sway (left, middle and right presses inside keep the
     viewer, outside close it with only the terminal's focus-in sent and no
     workspace action, and the same clicks with the viewer closed do reach the
-    terminal). Isolated dogfood of the built package on a private headless Sway
-    (1600x900), with p1 running a probe that turns on SGR mouse reporting and
+    terminal). Isolated dogfood of
+    `/nix/store/qvhwx6r7nk6h6rq17493585pk3gpw46v-eon-0.1.15` on x86_64 Linux,
+    built from tree `87cec8df67eba8726a582c492cff8200b80dc0ee` before the rebase
+    that landed, on a private headless Sway (1600x900), with p1 running a probe
+    that turns on SGR mouse reporting and
     echoes its input: each outside left, middle and right click closed the
     viewer and `eon pane read p1` was unchanged; with p1 focused, a key after
     an outside click reached p1; a click with the viewer closed echoed
@@ -2150,14 +2168,15 @@ re-proved when that platform or feature is next touched.
   values align before the reserved dot space. Both sentence replacements
   approved by eon-overseer under Lucca's standing delegation (2026-11-13:
   "auto-decide. i only decide major stuff"), following Lucca's option C choice
-  relayed by eon-desk on 2026-11-14. Proved with the isolated installed 1x/2x
-  x86_64 Linux Wayland candidate from render source
-  `a967a13555383e110b3a1fc7c78ae3a6065d63b1` (`eon-wuau8.9`).
+  relayed by eon-desk on 2026-11-14. It landed in `701af557`. Its installed
+  appearance is unproved: `eon-wuau8.9` reports 1x and 2x captures but records
+  no package for render source `a967a13555383e110b3a1fc7c78ae3a6065d63b1`.
   Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
-  the session label is read-only with passive hover. See `eon-u788h` for
-  the 1280×800 installed x86_64 Linux capture and pointer observation at
-  `492127bd08e2ad47e9565443d9ee23c218b8b6c1`, and the Venus tests for its
-  static AccessKit node and keyboard traversal.
+  the session label is read-only with passive hover. It landed in `9368a6d3`.
+  `eon-u788h` reports a 1280×800 installed x86_64 Linux capture and pointer
+  observation of tree `18f83d57539a1d7bf7070e1d9cb353f425d38e06`. It records no
+  package, so installed behavior is unproved. The Venus tests cover its static
+  AccessKit node and keyboard traversal.
   Amended on 2026-12-01 (approved by eon-desk, item 13) by `eon-28737`: quota and system reading ownership.
   Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-grp8v`: beta re-proof bead and host-label condition.
   Amended on 2026-12-09 (approved by Lucca) by `eon-t9ka2`: one shared icon box and gap for every bar chip (replacing the `eon-wuau8.9` value alignment).
@@ -2316,8 +2335,10 @@ re-proved when that platform or feature is next touched.
     `peer_quit_keeps_id_and_count_apart_from_a_long_name`,
     `window_menu_pointer_waits_for_matching_release_and_hover_never_scrolls`,
     `window_menu_application_routes_input_and_lifecycle`, and the isolated
-    installed pointer, keyboard, AT-SPI, Quit and Detach observation recorded
-    on the bead, x86_64 Linux Wayland, 2026-11-07.
+    installed pointer, keyboard, AT-SPI, Quit and Detach observation of
+    `/nix/store/ip5jlsns19k3awxkwdbbkbyb58ks31mr-eon-0.1.21`, built from tree
+    `b187f2273f0801bc212c8a5a02716488c6eebf3c` before the last review fixes,
+    recorded on the bead, x86_64 Linux Wayland, 2026-11-07.
   - **Environment:** Automated and installed.
   - **Evidence:** `eon_bar_controls_reuse_existing_actions_and_local_viewer`,
     `eon_bar_keeps_tabs_controls_and_drag_hits_disjoint_under_pressure`,
@@ -2352,14 +2373,19 @@ re-proved when that platform or feature is next touched.
     `local_clock_yields_first_and_has_no_actions`,
     `readings_yield_after_the_clock_and_have_no_actions` and
     `eon_orders_and_omits_bar_items` updated to the new order; the isolated
-    installed observation recorded in `eon-369s`.
+    installed x86_64 Linux observation of
+    `/nix/store/md46ngv8x41a05i964brb2mkdmj5v4mg-eon-0.1.14`, built from tree
+    `370b0f65e982183098d5a1ff933763b294f87764`, recorded in `eon-369s`.
   - **Logo room per reported window (`eon-nfrbn`):** added checks
     `a_full_bar_with_room_shows_the_icon` and
     `quota_windows_keep_their_room_until_the_next_read` (renamed from
     `scoped_windows_keep_their_room_until_the_next_read`);
     `live_items_never_show_or_hide_the_icon_or_move_the_tabs` and
     `quota_facts_and_windows_appearing_may_hide_the_icon_once` updated; the
-    isolated installed observation recorded in `eon-nfrbn`. The approved
+    isolated installed x86_64 Linux observation of
+    `/nix/store/5hqa3v4wj0hdl8pg44n90fbw3ahih4v2-eon-0.1.15`, built from tree
+    `81863abf9841499aaae6f898af9a7c9f14a8d43a` before the rebase that landed,
+    recorded in `eon-nfrbn`. The approved
     Window menu amendment retires this reserved-window hiding rule, its
     reservation-only memory and its dedicated test; menu-priority proof is above.
   - **Version in the hints bar (`eon-e3a1z.1`):** added checks
@@ -2373,8 +2399,10 @@ re-proved when that platform or feature is next touched.
     `eon_icon_leads_the_bar_and_survives_tab_overflow`,
     `local_clock_yields_first_and_has_no_actions`,
     `readings_yield_after_the_clock_and_have_no_actions` and
-    `eon_orders_and_omits_bar_items`; the isolated installed observation
-    recorded in `eon-e3a1z.1`.
+    `eon_orders_and_omits_bar_items`; the isolated installed x86_64 Linux
+    observation of `/nix/store/il5kajf68lamb4cd6d6ydw7c38z8qwh0-eon-0.1.18`,
+    built from tree `5cfd8deffbae329f0af4324dc3629a4e01cfb800` before a
+    test-only fix, recorded in `eon-e3a1z.1`.
   - **Clock in the hints bar (`eon-e3a1z.2`):**
     `footer_centres_full_name_keycaps_and_keeps_the_version_clear` extended to
     the clock and the four widths; `local_clock_leads_the_bottom_bar_and_has_no_actions`
@@ -2382,8 +2410,10 @@ re-proved when that platform or feature is next touched.
     `readings_yield_disk_first_and_have_no_actions` (renamed from
     `readings_yield_after_the_clock_and_have_no_actions`) updated, with
     `local_clock_names_minute_date_and_offset` and
-    `eon_orders_and_omits_bar_items`; the isolated installed observation
-    recorded in `eon-e3a1z.2`.
+    `eon_orders_and_omits_bar_items`; the isolated installed x86_64 Linux
+    observation of `/nix/store/fj5xwc6pvxibhm2zx6v8jrniqyy9a432-eon-0.1.18`,
+    built from tree `0187a74ab07adc6431f105efff7f8dc0542c0501` before the review
+    fixes, recorded in `eon-e3a1z.2`.
   - **Plain clock and title-less popup (`eon-e3a1z.3`):**
     `hint_popup_sits_above_its_keycap_inside_the_window` updated to the
     title-less popup at 1280, 800, 400 and 330 pixels;
@@ -2391,15 +2421,18 @@ re-proved when that platform or feature is next touched.
     clock's mirrored inset and row, and
     `local_clock_leads_the_bottom_bar_and_has_no_actions` its text-wide rect;
     the clock and version share one draw call; the isolated
-    installed observation recorded in `eon-e3a1z.3`.
+    installed x86_64 Linux observation of
+    `/nix/store/x677z0m4mpz31mg6ii8g6m7f36jda389-eon-0.1.18`, recorded in
+    `eon-e3a1z.3`.
   - **Keys popup in sections (`eon-e3a1z.4`):**
     `hint_popup_sits_above_its_keycap_inside_the_window` rewritten for the
     Actions and Popups columns: eight lines at 1280, 800, 400 and 330 pixels
     wide, and wrapped columns ending in `Alt+/ lists all` at 330x200; added
     checks `hint_popup_sections_wrap_into_columns`,
     `hint_popup_keeps_the_pointer_and_shows_a_row_in_full_above` and
-    `hint_popup_full_text_counts_every_wrapped_line`; the isolated installed
-    observation recorded in `eon-e3a1z.4`.
+    `hint_popup_full_text_counts_every_wrapped_line`; `eon-e3a1z.4`
+    reports isolated installed captures but records no package, so the
+    installed appearance is unproved.
   - **Workspace label (`eon-workspace-switching-shn4.7`):** added checks
     `workspace_label_leads_the_tabs_and_opens_the_picker`,
     `eon_bar_controls_reuse_existing_actions_and_local_viewer` and
@@ -2561,7 +2594,8 @@ re-proved when that platform or feature is next touched.
     remains open automated proof. Installed evidence is in checklist item 10.
   - **Override evidence (`eon-igae.10`):**
     `configured_popups_take_fixed_bindings_except_reserved_keys`; isolated
-    dogfood of the built package on a private headless Sway (1280x720), with a
+    dogfood of `/nix/store/pjkdvlw5f4mlbrvrfz313515cg86j2c7-eon-0.1.1` on x86_64
+    Linux, on a private headless Sway (1280x720), with a
     Files popup configured on Alt+Shift+N: the key opened and hid the popup
     without a second window, and Alt+/ listed `Open new Eon window (overridden
     by Files)`.
@@ -2700,7 +2734,10 @@ re-proved when that platform or feature is next touched.
   Amended by `eon-0ntg1`, approved by Lucca through eon-overseer on
   2026-11-12: no backing at any opacity, conditional glyph contour, and
   font-sized sidebar/inbox badges; tab/bar sizes and the popup marker stay
-  unchanged. Scale-1 installed proof is recorded in `eon-0ntg1`;
+  unchanged. Scale-1 installed proof on x86_64 Linux ran
+  `/nix/store/zd3v4bjj7wj64ji76s3kxjg75838f0pr-eon-0.1.24`, built from tree
+  `e6d3c776938ab245bf1602d936fd61d552c6d9a6` before a review fix to the row dot
+  size (`eon-0ntg1`);
   Lucca's live look remains pending.
   Amended by `eon-sidebar-app-icons-y99b7.9`, approved by eon-overseer under
   Lucca's delegation on 2026-11-14: sidebar/inbox badge and app-mark sizing and
@@ -2972,6 +3009,10 @@ re-proved when that platform or feature is next touched.
   - no previews, no priority reordering and no notifications.
 - **Proof:** The checks and observations below; Open proof lists what they
   leave out.
+  - **Environment:** Automated: x86_64 Linux, the checks and owning proof beads
+    listed below. Installed: x86_64 Linux Wayland. Each entry below names its
+    package and display.
+  - **Evidence:** The automated and installed entries below.
   - **Automated:** `eon-agent-sidebar-yx8.3` adds
     `agent_sidebar_pushes_columns_hides_for_width_and_shows_its_empty_state`,
     `agent_sidebar_region_follows_the_header_and_names_its_empty_state`,
@@ -3189,7 +3230,7 @@ re-proved when that platform or feature is next touched.
 
 ## VEN-C31 — Static terminal images
 
-- **Status:** Proven on x86_64 Linux. A budget refusal and its resync have
+- **Status:** Partially proved on x86_64 Linux. A budget refusal and its resync have
   not been observed in a running Eon. Device-loss recovery evidence is scoped
   to the renderer host and platform named in Proof.
 - **Consumer:** A person viewing an Orbit terminal in an Eon window, in a pane
@@ -3352,6 +3393,13 @@ re-proved when that platform or feature is next touched.
   file, and in the pane when Yazi quit. Tab switch, popup hide and window
   detach reattached the terminal, and its images drew again, after window
   detach at a larger configured font size. No capture showed a marker.
+  - **Environment:** x86_64 Linux. Automated: sandboxed `nix develop -c
+    eon-test`, and the live image regression on isolated Sway with lavapipe,
+    both on code tree `dd18b8729dbd2b98c10a9eacd0f48f494c72ddc3`, landed in
+    `7dc3509`. Installed: the package, headless Sway 1.12 and Intel GPU named
+    above.
+  - **Evidence:** The CPU tests, live regression and installed observation
+    described above.
 - **Open proof:** The Desk approved Rune recovery on 2026-11-29 (eon-yp6vg.74).
   `rune_recovery_native` and `every_short_recovery_order_preserves_input_admission`
   cover the selected terminal. Rune `3bff6449` (tree `47582a50`) recovered from
@@ -3437,6 +3485,11 @@ re-proved when that platform or feature is next touched.
   scoped to `eon-configurability-qkq8.12`.
 - **Proof:** The checks and observations below; Open proof lists what they
   leave out.
+  - **Environment:** x86_64 Linux Wayland. Automated: the Eon Runtime and Venus
+    `eon-test` suites on candidate tree
+    `8cb5fa9128b3862087def670efdab639d159fd91`, landed in `1dabfde`. Installed:
+    the entry below names its package and display.
+  - **Evidence:** The automated and installed entries below.
   - **Automated (`eon-ngwf.2`, commit `1dabfde`):**
     `attention_inbox_binding_opens_under_every_sidebar`,
     `attention_inbox_keeps_the_queue_filter_and_entry_across_refreshes` and

@@ -413,8 +413,8 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 ## EON-C5 — Direct bundle lifecycle
 
-- **Status:** Pending re-proof in this repository (proven before consolidation
-  for the unpublished Linux slice)
+- **Status:** Candidate, pending re-proof in this repository (proven before
+  consolidation for the unpublished Linux slice).
   Amended on 2026-11-11 by `eon-igae.15.7`.
   Preflight amendment approved in `eon-update-button-f10d1.8`.
 - **Consumer:** A user installing Eon without adopting an unrelated toolchain.
@@ -464,8 +464,8 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 ## EON-C6 — Shared graph across distribution channels
 
-- **Status:** Pending re-proof in this repository (proven before consolidation
-  for the manual and installed Linux slices)
+- **Status:** Candidate, pending re-proof in this repository (proven before
+  consolidation for the manual and installed Linux slices).
 - **Consumer:** The Nix channel and any later approved distribution channel.
 - **Trigger:** A channel composes an Eon product artifact.
 - **Result:** Every channel consumes the same accepted EON-C2 component graph
@@ -1196,7 +1196,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   (renamed from
   `columns_sit_side_by_side_and_keep_the_selected_column_primary`),
   `direct_workspace_shortcuts_use_stable_eon_actions` and
-  `each_column_keeps_forty_terminal_columns`; isolated installed dogfood on a
+  `each_column_keeps_forty_terminal_columns`; isolated installed dogfood of
+  `/nix/store/86755wd8yc9b63j6lwvic6grpslyg6kk-eon-0.1.1` on x86_64 Linux, on a
   private headless Sway (`eon-splits-opwv` slice 4) observed live columns,
   traversal into tabs, click selection, per-column resize, column removal,
   detach and reattach, popups over columns, and both refusal notices.
@@ -1216,20 +1217,25 @@ names its socket. CLI JSON names a session `session` and a terminal
   `columns_sit_side_by_side_and_keep_the_selected_column_primary`,
   `eon_workspace_becomes_one_bounded_native_accordion`,
   `shared_popup_projection_keeps_hidden_work_and_one_input_surface` and
-  `each_column_keeps_forty_terminal_columns`; isolated captures of the built
-  package on a private headless Sway (1920x1080, scale 1) observed one, two,
+  `each_column_keeps_forty_terminal_columns`; isolated captures of
+  `/nix/store/ynwck9giph648rs66phkwqdigs8jarmj-eon-0.1.1`, built before the
+  rebase that landed, on x86_64 Linux, on a private headless Sway (1920x1080,
+  scale 1) observed one, two,
   stacked and four columns, hidden hints, a popup and `false`, with painted
   gaps and no corner meeting a window edge, tab pill, label or the footer.
   The bar-colored frame (`eon-tubj`, whose commit is the revision): Venus
   `frame_fills_everything_outside_the_cards` and
-  `framed_card_corners_stay_opaque`; the same isolated captures
-  sampled the top bar, gaps, outside the corner curves and the footer band at
+  `framed_card_corners_stay_opaque`; isolated captures of its own build
+  (`x6g2bbh6`, a shortened store path) sampled the top bar, gaps, outside the
+  corner curves and the footer band at
   `#0a0d14`, the cards darker, and `false` unchanged. The tab inset
   (`eon-gv1r`, whose commit is the revision): Venus
   `popup_outer_chrome_reuses_the_pane_stack_rectangle` at default and small
   typography plus the original tiny-window cases; captures put the first pill
   and first card both 8 pixels from the left edge, the pill 8 from the top and
-  8 above the cards.
+  8 above the cards. For the frame and the inset, their
+  beads give only shortened store paths (`x6g2bbh6` and `a4ixmmzg`), so the
+  installed appearance is unproved.
   Pane close (`eon-close-pane-onwi`): runtime
   `pane_close_targets_exact_ids_and_prunes_like_an_exit` (renamed from
   `pane_close_targets_the_active_tab_and_prunes_like_an_exit`), the real-binary
@@ -1238,8 +1244,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   `messages_keep_their_wire_bytes`,
   `requests_keep_their_tags_and_reject_malformed_actions`,
   `close_parsers_require_one_stable_identity` and Venus
-  `direct_workspace_shortcuts_use_stable_eon_actions`; isolated dogfood of the
-  built package on a private headless Sway (1280x720) closed a column's only
+  `direct_workspace_shortcuts_use_stable_eon_actions`; isolated dogfood of
+  `/nix/store/vqqswva66bd4cs67f42w366gjn1cr7jy-eon-0.1.1` on x86_64 Linux, on a
+  private headless Sway (1280x720) closed a column's only
   pane, a stacked pane and a non-final tab's only pane with Alt+W, each pruned
   as a natural exit, and refused the final pane with the rejected-action
   notice.
@@ -1253,8 +1260,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   `messages_keep_their_wire_bytes`,
   `reorder_parser_accepts_only_each_workspace_axis` and Venus
   `direct_workspace_shortcuts_use_stable_eon_actions` and
-  `sideways_moves_open_a_column_only_for_a_stacked_outer_pane`; isolated
-  dogfood of the built package on a private headless Sway (1280x720) split
+  `sideways_moves_open_a_column_only_for_a_stacked_outer_pane`; isolated dogfood
+  of `/nix/store/8qrdk3fj6y9jr2lrlgz09q0dnz8lvxd5-eon-0.1.1` on x86_64 Linux, on
+  a private headless Sway (1280x720) split
   stacked panes into new right and left columns, left a lone edge pane in
   place, joined a lone pane below the neighbour's expanded pane, showed
   the 40-column notice for a third column, refused a move under the Git popup
@@ -1263,7 +1271,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   Zoom (`eon-zoom-selected-pane-e2pv`, whose commit is the revision): Venus
   `zoom_names_the_tab_column_count_and_selected_column`, the zoomed scene in
   `columns_sit_side_by_side_and_keep_the_selected_column_primary` and
-  `zoomed_tab_names_the_zoom_and_lists_only_its_column`; isolated dogfood of the built package on a private headless Sway
+  `zoomed_tab_names_the_zoom_and_lists_only_its_column`; isolated dogfood of
+  `/nix/store/0xfszyi3wv2pkq3h01zrah9jxjdrb5z6-eon-0.1.1` on x86_64 Linux, on a private
+  headless Sway
   (1280x720) zoomed the second of two columns, showed the `· zoom` pill, sent
   typed input to the zoomed terminal, kept a counter in the hidden column
   printing (8 before, 24 after), restored both columns on Alt+Shift+Z, and
@@ -1620,15 +1630,18 @@ names its socket. CLI JSON names a session `session` and a terminal
     both shells activate, and that each skips when it is missing, fails, or
     `mise = false`; Nushell's pre_prompt hook and its condition are evaluated
     outside a REPL. The bead records an installed observation of a real mise
-    in an isolated Eon terminal.
+    in an isolated Eon terminal, on x86_64 Linux with
+    `/nix/store/qj5qz9z5jkjbsqsvvnq63cxnzpdbw7a2-eon-0.1.1`.
   - **Agent session:** `eon-geigu` adds
     `children_drop_the_launching_agent_session_and_keep_agent_settings`
     (every removed name, and kept settings and markers),
     `orbit_uses_configured_argv_only_for_default_sessions` (default shells and
     explicit commands), `venus_receives_workspace_endpoint_only_in_workspace_mode`
     (both Venus modes) and `quota_reads_carry_no_terminal_or_agent_session`.
-    Installed observation, x86_64 Linux, private headless Sway in an isolated
-    root, twice: a supervisor started with ten removed names and three agent
+    Installed observation of
+    `/nix/store/fajlrid6aj33rx3l928gwqh2c5cp4shr-eon-0.1.11`, x86_64 Linux,
+    private headless Sway in an isolated root, twice: a supervisor started with
+    ten removed names and three agent
     settings in its environment; Venus, the default Nushell terminal, a CLI
     pane, the Files and Commands popups and both quota readers carry none of
     the removed names and all three settings with their values.
@@ -1870,8 +1883,12 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Amendment 2026-11-11:** Approved by Lucca, relayed by eon-overseer, in
   `eon-g3vdz` / `eon-l4e7s`: startup failures report stage observations,
   cleanup confirmation and command replay uncertainty. Proof is scoped to
-  those beads' exact staged-tree checks and isolated Linux observations; this
-  does not upgrade the contract's overall proof status.
+  the automated x86_64 Linux checks of tree
+  `6b982caf4baa4006a64007b8a9fae6c4052955b8`, landed in `283bf76a`, and to
+  isolated observations of
+  `/nix/store/g275nr936szmx8fwwr4v4q9xxxscf6v0-eon-0.1.22`, built from tree
+  `171452008c1ca9ba7ed0b0c3200c5643e4d30f33` before the review fixes. This does
+  not upgrade the contract's overall proof status.
 
 - **Amendment 2026-11-12:** Approved by Lucca under his "auto-decide"
   delegation, relayed by eon-overseer, in `eon-jbr1w`: complete window-build
@@ -2022,9 +2039,11 @@ names its socket. CLI JSON names a session `session` and a terminal
   `eon-cq38r`: `eon column close` and Runtime-owned sidebar show/hide on EONW v39.
   The `eon keys [--json]` keymap inspection clause is Candidate (`eon-configurability-qkq8.4`).
   Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
-  tab activation to reveal panes follows VEN-C18. The isolated installed
-  x86_64 Linux run at `492127bd08e2ad47e9565443d9ee23c218b8b6c1` checked
-  tab switching and popup dismissal through the CLI. See `eon-u788h`.
+  tab activation to reveal panes follows VEN-C18. It landed in
+  `9368a6d3`. `eon-u788h` reports an isolated installed x86_64 Linux run of
+  tree `18f83d57539a1d7bf7070e1d9cb353f425d38e06` that checked tab switching
+  and popup dismissal through the CLI. It records no package, so installed
+  behavior is unproved.
   Amended on 2026-12-01 (approved by eon-desk, item 2) by `eon-grp8v`: Editor-popup replies, confirmed session close and History framing.
   Amended on 2026-12-06 (pre-v0.2.0 cleanup approved by Lucca under
   `eon-57jc3`) by `eon-57jc3.2`: `eon workspace` and `eon workspaces` are
@@ -3434,7 +3453,10 @@ names its socket. CLI JSON names a session `session` and a terminal
     `help_skill_and_usage_name_sessions_and_old_commands_are_invalid`, and
     `literal_shortcut_defaults_preserve_both_platforms` (with `yazelix-venus`
     delegating `Alt+/` rendering to `viewer_groups` and pinning byte-identical
-    Linux and macOS fixtures). Installed observations checked live `Alt+/`
+    Linux and macOS fixtures). Installed observations of
+    `/nix/store/6naj21qwkd1bvgpkwcb18g4wqk6xykib-eon-0.1.24`, built from tree
+    `bcd32104614cb5fe7ce137b5475a60aa9345d087` before the rebase that landed,
+    checked live `Alt+/`
     against `eon keys` and `eon keys --json` inside the session across all 45
     rows (including `Alt+M` overriding `Create pane` and unbound `Editor`
     omitted from `Alt+/`) plus semantic configuration validation
@@ -3548,8 +3570,12 @@ popup or automatic tutorial launch.
 - **Amendment 2026-11-11:** Approved by Lucca, relayed by eon-overseer, in
   `eon-g3vdz` / `eon-l4e7s`: separate terminal start and cleanup budgets,
   retain failed-start cleanup owners, and extend client waits through initial
-  Files fallback; Reserved Stop bytes stay unchanged. Proof is scoped to those
-  beads' exact staged-tree checks and isolated Linux observations; this does
+  Files fallback; Reserved Stop bytes stay unchanged. Proof is scoped to the
+  automated x86_64 Linux checks of tree
+  `6b982caf4baa4006a64007b8a9fae6c4052955b8`, landed in `283bf76a`, and to
+  isolated observations of
+  `/nix/store/g275nr936szmx8fwwr4v4q9xxxscf6v0-eon-0.1.22`, built from tree
+  `171452008c1ca9ba7ed0b0c3200c5643e4d30f33` before the review fixes. This does
   not upgrade the contract's overall proof status.
 
 - **Amendment 2026-11-12:** Approved by Lucca under his "auto-decide"
@@ -4228,8 +4254,11 @@ popup or automatic tutorial launch.
 - **Launcher record proof:** `eon-reattach-after-upgrade-n5qv`; that bead's
   commit is its revision.
   - **Environment:** Automated tier; isolated installed tier (private headless
-    Sway, x86_64 Linux), builds of that revision and of it plus a comment-only
-    change.
+    Sway, x86_64 Linux), builds of candidate `bec810f` (tree `3553ded`,
+    `/nix/store/29j46v161wv6hlg4893lhzci6l81m34h-eon-0.1.1`) and of `b1aa8ae`,
+    which adds a comment-only change
+    (`/nix/store/ihpfdj4lc3664ann3qdknpzrga81c868-eon-0.1.1`). The rebase that
+    landed changed only documentation.
   - **Evidence:** `window_attach_runs_the_build_that_started_its_generation`.
     Installed: a detached window was presented again by a later build's
     `eon window attach ID` and by the `eon` its generation recorded; see
@@ -4292,7 +4321,9 @@ popup or automatic tutorial launch.
 - **Amendment proof (`eon-7cf0y.17`, Reserved Stop):** the `eon-7cf0y.17`
   commit.
   - **Environment:** sandboxed `nix develop -c eon-test`, x86_64 Linux;
-    isolated installed observation recorded on the bead.
+    isolated installed observation of
+    `/nix/store/ai0lir2k8i4fjq6n92zln4jzf6zd5zb5-eon-0.1.21`, recorded on the
+    bead.
   - **Evidence:** `reserved_stop_keeps_its_bytes`,
     `reserved_stop_rejects_forged_bounds`,
     `handle_client_answers_the_reserved_stop_in_its_framing`,
@@ -4357,7 +4388,9 @@ popup or automatic tutorial launch.
     `eonbase attach` and exact Stop; `--no-decorations` started.
 - **Rename proof:** `eon-rename-eonterm-eonbase-jpbm`; that bead's commit is its
   revision.
-  - **Environment:** Automated tier; isolated installed eonbase on a private
+  - **Environment:** Automated tier; isolated installed
+    `/nix/store/s6bi189cknck9g8ccd5k6lmqwhk84pxl-eonbase-0.1.1` and
+    `/nix/store/r0a4w97idjykcm3s1a77pi61m1cznph6-eon-0.1.1` on a private
     headless Sway 1.12 on x86_64 Linux.
   - **Evidence:** the renamed tests and `eonbase-closure` check;
     `eonbase_reopens_without_workspace_or_a_second_session` also rejects the
@@ -4398,9 +4431,12 @@ popup or automatic tutorial launch.
 - **Amendment 2026-11-11:** Approved by Lucca, relayed by eon-overseer, in
   `eon-g3vdz` / `eon-l4e7s`: fresh failed-start rollback, retained Child
   ownership through bootstrap/empty topology/Stop, and fallback-aware client
-  waits. Proof is scoped to those beads' exact staged-tree checks and isolated
-  Linux observations; this does not upgrade the contract's overall proof
-  status.
+  waits. Proof is scoped to the automated x86_64 Linux checks of tree
+  `6b982caf4baa4006a64007b8a9fae6c4052955b8`, landed in `283bf76a`, and to
+  isolated observations of
+  `/nix/store/g275nr936szmx8fwwr4v4q9xxxscf6v0-eon-0.1.22`, built from tree
+  `171452008c1ca9ba7ed0b0c3200c5643e4d30f33` before the review fixes. This does
+  not upgrade the contract's overall proof status.
 
 - **Status:** Partially proved; the pre-Bend Linux baseline is candidate
   evidence, and installed Linux supervisor-loss adoption remains pending.
@@ -5189,7 +5225,8 @@ popup or automatic tutorial launch.
   - **Override evidence (`eon-igae.10`):** Runtime
     `popup_configuration_owns_defaults_overrides_and_collisions` and Venus
     `configured_popups_take_fixed_bindings_except_reserved_keys`; isolated
-    dogfood of the built package on a private headless Sway (1280x720), with a
+    dogfood of `/nix/store/pjkdvlw5f4mlbrvrfz313515cg86j2c7-eon-0.1.1` on x86_64
+    Linux, on a private headless Sway (1280x720), with a
     Files popup configured on Alt+Shift+N: the key opened and hid the popup
     without a second window, and Alt+/ listed `Open new Eon window (overridden
     by Files)`.
@@ -5609,7 +5646,8 @@ popup or automatic tutorial launch.
     checklist item 10.
 - **JSON batch Stop proof:** `eon-igae.13`; that bead's commit is its revision.
   - **Environment:** Automated tier; isolated installed tier (private headless
-    Sway, x86_64 Linux).
+    Sway, x86_64 Linux) on
+    `/nix/store/p0mq03d6p6r41w83qsjczjv7mw2avpps-eon-0.1.1`.
   - **Evidence:** The JSON batch in
     `new_windows_keep_independent_supervisors_and_stop_by_window_id`. Installed:
     `eon window stop all --json` stopped two windows with one result object
@@ -5620,9 +5658,12 @@ popup or automatic tutorial launch.
 - **Reattach across builds proof:** `eon-reattach-after-upgrade-n5qv`; that
   bead's commit is its revision.
   - **Environment:** Automated tier; isolated installed tier (private headless
-    Sway, x86_64 Linux), with a build of that revision (B1), B1 plus a
-    comment-only change for a new generation (B2), and a pre-change EONW 18
-    build.
+    Sway, x86_64 Linux), with a build of candidate `bec810f` (tree `3553ded`,
+    B1, `/nix/store/29j46v161wv6hlg4893lhzci6l81m34h-eon-0.1.1`), B1 plus a
+    comment-only change for a new generation (B2, `b1aa8ae`,
+    `/nix/store/ihpfdj4lc3664ann3qdknpzrga81c868-eon-0.1.1`), and a pre-change
+    EONW 18 build `/nix/store/r18mya95p393gbd2jsmhmjw785cazk4g-eon-0.1.1`. The
+    rebase that landed changed only documentation.
   - **Evidence:** `window_attach_runs_the_build_that_started_its_generation`
     and the record assertions in
     `new_windows_keep_independent_supervisors_and_stop_by_window_id`.
@@ -5803,13 +5844,17 @@ popup or automatic tutorial launch.
     that bead's commit is its revision. Reading only the providers whose chips
     `[bar] widgets` lists (`eon-igae.14.3`) is proved by the same test, extended
     to hide and show chips (a chip shown again keeps its provider's spacing),
-    and by one isolated installed observation recorded in that bead: a hidden
+    and by one isolated installed x86_64 Linux observation of
+    `/nix/store/m7wmbylv1hwk76glw0ghqj5rwn7jy0i7-eon-0.1.1`, recorded in that
+    bead: a hidden
     provider is never called, a provider first shown on reopen reads at once,
     and hiding every chip stops every read; that bead's commit is its revision.
     Stored readings that outlive the supervisor
     (`eon-eon-quota-survives-restart-dfof`) are proved by
     `stored_readings_outlive_the_supervisor_and_bad_ones_are_ignored` and by
-    one isolated installed observation recorded in that bead: a supervisor
+    one isolated installed x86_64 Linux observation of
+    `/nix/store/20iapmrjxpp43y4yqz847jm6cvhdnhbm-eon-0.1.1`, recorded in that
+    bead: a supervisor
     whose every read fails with Claude's rate-limit error shows the Codex and
     Claude readings an earlier supervisor stored; that bead's commit is its
     revision.
@@ -6766,8 +6811,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 
 ## EON-C32 — Eon Bar items and order
 
-- **Status:** Proven on x86_64 Linux Wayland. Amended on 2026-10-31 (approved
-  by Lucca, relayed by eon-overseer) by `eon-hjtns`: the CPU and RAM load
+- **Status:** Partially proved on x86_64 Linux Wayland. Amended on 2026-10-31
+  (approved by Lucca, relayed by eon-overseer) by `eon-hjtns`: the CPU and RAM load
   levels. Amended on 2026-10-31 (approved by Lucca, relayed by eon-overseer) by
   `eon-d7itl`: the disk widget. Amended on 2026-10-31 (approved by Lucca,
   relayed by eon-overseer) by `eon-wc119`: a leftover `show_version` loads as
@@ -6788,17 +6833,20 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   by `eon-7cf0y.6`: the leading icon opens the Window menu; proven with an
   isolated installed x86_64 Linux Wayland candidate on 2026-11-07.
   Amended on 2026-11-07 (pre-approved by Lucca in
-  `eon-cpu-tooltip-detail-6mnd1`): the CPU temperature threshold keys; installed
-  proof of this amendment is pending.
+  `eon-cpu-tooltip-detail-6mnd1`): the CPU temperature threshold keys. The
+  default warning level was observed on x86_64 Linux with
+  `/nix/store/15bzkmhq6c5d28p9waj79f76sxg6w0s2-eon-0.1.21` at `8754407`, when
+  it still coloured the whole chip. Changed thresholds and the critical level
+  remain unproved.
   Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
   by `eon-chip-grade-60-21mnn`: common notice, warning and critical percentage
   levels for CPU, RAM and disk.
   Amended 2026-11-13 by `eon-o9f3h.3` under Lucca's approved eon-w31ps
   decision: exact Google selectors and lossless launch arguments.
   Amended on 2026-11-13 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-wuau8.8`: the configured grades colour the capsule outline; proved
-  with an isolated installed x86_64 Linux Wayland candidate on 2026-11-14
-  (render source `f1e37f1a0107a1326e5fc68fe34f3b927371536b`).
+  by `eon-wuau8.8`: the configured grades colour the capsule outline. It landed
+  in `c1b89205`. Its installed appearance is unproved: no package is recorded
+  for render source `f1e37f1a0107a1326e5fc68fe34f3b927371536b`.
   The same render source passed the two-run local Tier 2 render gate
   on 2026-11-14 (`eon-wuau8.8` proof).
   Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation,
@@ -6810,9 +6858,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-11-14 by `eon-wuau8.9`: Lucca via eon-desk: "A is too noisy",
   then "C" (2026-11-14); amendment text approved by eon-overseer under Lucca's
   standing delegation. Grades colour a right-aligned dot; the neutral capsule
-  outline turns red only at critical. Proved with the isolated installed
-  x86_64 Linux Wayland candidate at 1x and 2x on 2026-11-14, from render source
-  `a967a13555383e110b3a1fc7c78ae3a6065d63b1` (`eon-wuau8.9` installed proof).
+  outline turns red only at critical. It landed in `701af557`. Its installed
+  appearance is unproved: `eon-wuau8.9` reports 1x and 2x captures on 2026-11-14
+  but records no package for render source
+  `a967a13555383e110b3a1fc7c78ae3a6065d63b1`.
   The same source completed four balanced parent/candidate render-completion
   pairs. Variable ordinary-time load limits timing conclusions; the historical
   r1 absolute gate was waived by eon-overseer (`eon-4porr`), not passed here.
@@ -6933,9 +6982,47 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   and removal of every selector through `eon window reload default`, stopping
   reads without erasing retained disk facts. This adds no default Google
   selector or proof for unrelated bar amendments.
-- **Proof:** `eon-igae.14.2`, for the load levels `eon-hjtns` and
-  `eon-0oh9v`, and for the disk widget `eon-d7itl`
-  - **Environment:** Automated; one isolated installed observation.
+- **Proof:** the slices below. Each names its landing commit, the package it was
+  observed on, the tree of that package and the suites that ran.
+  - **Environment:** x86_64 Linux. Automated: `eon-test` in the Nix development
+    shell. Installed: isolated installed observations on a private headless Sway
+    with the pixman renderer.
+    - Order and refusals, `eon-igae.14.2` (`ddc6c446`):
+      `/nix/store/g095qk196iilmbhk0wwcy3bp1pmhc50b-eon-0.1.1`, code tree
+      `24790fbe`. Runtime and Eon suites on that tree.
+    - CPU and RAM load levels, `eon-hjtns` (`cac461ca`):
+      `/nix/store/ynshygzdvb558k40swmmjl48lxnj1hl2-eon-0.1.9`, tree
+      `5805c35eef39fa5f2ea40db4ef1e539786478b0d`. Venus, Runtime and Eon suites
+      on that tree.
+    - CPU colour by the shown use, `eon-0oh9v` (`a75e6402`):
+      `/nix/store/4jjjq4kii24hi9shswr3pjvbhyy0s1r1-eon-0.1.9`, tree
+      `60f78cfc7a9fcf3afc3e2cfba7f8aca0941808ed`, before the rebase that landed.
+      Whole workspace on that tree and on the rebased tree
+      `aadaee977d5545a42e23a213b6cb9aa8a9437250`.
+    - Disk, `eon-d7itl` (`7516e8e2`):
+      `/nix/store/jid805m5say08hicm0k6b08vwndg6nsn-eon-0.1.9`, tree
+      `2c0d29dc5338cb887f70a1a2d1a6e40f637ed74f`. Venus, Runtime and Eon suites
+      on that tree.
+    - Eon icon, `eon-369s` (`ea8b5580`):
+      `/nix/store/md46ngv8x41a05i964brb2mkdmj5v4mg-eon-0.1.14`, tree
+      `370b0f65e982183098d5a1ff933763b294f87764`. Runtime suite on that tree.
+      Venus and Eon suites on the earlier tree
+      `f8b2933a0ba89ddaf946c1a8032f8bcb985ea603`.
+    - Version in the hints bar, `eon-e3a1z.1` (`787feb88`):
+      `/nix/store/il5kajf68lamb4cd6d6ydw7c38z8qwh0-eon-0.1.18`, tree
+      `5cfd8deffbae329f0af4324dc3629a4e01cfb800`. Venus and Eon suites on that
+      tree. Venus suite again on `5f893f39e95c5014fa9bd100d7f32ee9de2e8568`
+      after a test-only fix.
+    - Clock in the hints bar, `eon-e3a1z.2` (`987a0f60`):
+      `/nix/store/fj5xwc6pvxibhm2zx6v8jrniqyy9a432-eon-0.1.18`, tree
+      `0187a74ab07adc6431f105efff7f8dc0542c0501`, before its review fixes.
+      Venus, Runtime and Eon suites on the fixed tree
+      `b60e95996147bad65f26aa43d2cb8b87c9c3c661`.
+    - Window menu, `eon-7cf0y.6` (`d82e3b79`):
+      `/nix/store/ip5jlsns19k3awxkwdbbkbyb58ks31mr-eon-0.1.21`, tree
+      `b187f2273f0801bc212c8a5a02716488c6eebf3c`, before its last review fixes.
+      Whole workspace on that tree. Venus suite on the fixed tree
+      `8d0999015c0b2976165efa953fc090a44e0b6faa`.
   - **Evidence:** `version_badge_uses_supervising_product_and_visibility_at_each_launch`
     and `invalid_presentation_configuration_precedes_supervisor_generation_and_children`;
     the installed observation recorded in `eon-igae.14.2`: a reordered list
@@ -6988,8 +7075,16 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     neutral, yellow, orange and red on every chip over dark and light terminal
     backgrounds, using configured levels to select each grade. Installed
     defaults confirmed 60/75/90 and the unchanged 85/95 °C thermal levels.
-    Exact source tree, Nix artifact, settings and environment are recorded in
+    The captures ran `/nix/store/xy0j6nk17rcasvkn4dmfd0abdgrqx466-eon-0.1.21`,
+    built from tree `e3acbf1141702f2ba53fa257cb5d80906751e3b6` before the review
+    fixes. The whole workspace passed on that tree and on the fixed tree
+    `867560bc44bc9f6fc1113cbf7aecba0f61079c3a`, landed in `ae378955`. The review
+    and landing record is in
     the bead.
+- **Open proof:** Installed proof of changed CPU temperature thresholds, of the
+  critical temperature level and of the GPU amendment (`eon-bvcru`), and, on a
+  recorded package, of the grade dot and critical-only red outline
+  (`eon-igae.7.4.1`).
 
 ## EON-C33 — Several sessions in one window
 
@@ -7044,7 +7139,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   recovery guarantees.
   Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
   the session label is read-only and previews the picker shortcut. See
-  VEN-C21 and `eon-u788h` for the installed hover, click and capture evidence.
+  VEN-C21 for the hover, click and capture evidence. The installed run of
+  `eon-u788h` records no package, so the installed behavior of the label is
+  unproved.
   Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
   Rex API comparison, exact text approved under the owner's delegation on
   2026-12-11): A stale ID cannot resolve as a display name.
@@ -8243,6 +8340,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     fresh creation exited 1, and a healthy restart registered a new ID.
   - The landed change built with `nix build .#default`, package suites
     included: `/nix/store/a9qf9fc46mc28fgjklk1b11sajjwlcyj-eon-0.1.22`.
+  - **Environment:** x86_64 Linux. Automated: isolated `eon-test`. Installed:
+    private headless Sway with an isolated Eon root.
+  - **Evidence:** The source checks and installed observation above.
 - **Open proof:** One installed observation of rows I1–I3 of the acceptance
   matrix in [`REMOTE-WORKSPACES.md`](REMOTE-WORKSPACES.md) on the beta
   candidate (`eon-igae.7`). Interrupted writes and lost replies stay proved
@@ -8625,6 +8725,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   source. Claude's exact PID and all isolated processes were stopped;
   the live profile and user's windows were untouched. This installed proof
   covers Linux; Darwin subscription/slow-reader behavior is not claimed here.
+  - **Environment:** x86_64 Linux. Automated: isolated `eon-test`. Installed:
+    private headless Sway 1.12 with a fresh HOME and an isolated Eon root.
+  - **Evidence:** The source checks and installed observation above.
 - **Open proof:** `eon-ciwn.9` implements and proves `eon pane wait` with a
   real agent pane. Installed Darwin subscription/slow-reader proof remains
   open; this contract is Candidate.
@@ -9808,7 +9911,14 @@ reference to existing pane creation, not by the unapproved targeting beads.
   A's two-pane window/build/layout intact and makes a fresh launcher use B.
   A real external removal after the final recheck upgrades no other entry
   and reports failed/unknown selection, proving the advisory-lock limit.
-  Exact artifacts, attempts and results are recorded in the bead's proof.
+  This observation ran on x86_64 Linux with the helper
+  `/nix/store/53xf26rj0hvaim5x2xrrl4r6la49xa5c-eon-0.1.21`, built from tree
+  `24ffad347a1b4a331eefc1eeae5e6bbdab38e9fd` before the review fixes, and proves
+  only that build. It passed again with
+  `/nix/store/7jkfa36c7228b2jx3xbj9l0mgn404hb1-eon-0.1.21`, built from tree
+  `aad672a22fdc84b5869590c0518c096f8e56f779` after the first review round. Later
+  fixes had only focused checks. `eon-update-button-f10d1.3` summarises the
+  results.
   Prefix and native macOS Install/HTTPS proof remain open.
 - **Open proof:** Cheapest falsifiers for the clauses above:
   - Product helper/Trigger: argument fixtures reject mixed/implicit package
@@ -10508,7 +10618,9 @@ reference to existing pane creation, not by the unapproved targeting beads.
 - **Proof:** Schema only (`eon-s0oj.1`); named-key editing remains unimplemented.
   - **Environment:** Automated tier, x86_64 Linux, isolated `eon-test` with
     this repository's pinned development environment and Cargo test binaries.
-    The exact staged tree, commands and results are recorded with the bead.
+    The whole-workspace `eon-test` passed on tree
+    `4844d8bc0ebba8f067325775b7a8912f18041155`, as recorded in `eon-s0oj.1`
+    (landed in `adea2efb`).
   - **Evidence:** `configuration_schema_matches_derived_defaults_and_every_key_parses`
     ties keys/defaults to the exhaustive config structs and generates a document
     with every editable key. `configuration_schema_bounds_and_choices_match_validation`

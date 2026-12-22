@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- VEN-C31 becomes Partially proved: a budget refusal and its resync in a running
+  Eon and three device-loss recovery cases are still open. Behavior is unchanged
+  (`eon-so8o.4`).
+
 - VEN-C21: judged quota dots follow a continuous green-to-red pace scale
   (`eon-mp94i`, approved by eon-desk 2026-12-18).
 

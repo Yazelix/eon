@@ -1625,8 +1625,10 @@ superseded preview (ORB-C8).
       terminal busy within about 1 s, inside the 3 s stale bound, so the
       reply no longer read `child`; the terminal read idle again when the
       command returned, and a Nushell builtin left it idle.
-    - Management v8 census evidence is recorded in `eon-v0gvq` #7347.
-      Installed Linux candidate `063b64d5`, landing `6bae3c65`.
+    - Management v8 census (`eon-v0gvq` #7347, landed in `6bae3c65`): an
+      isolated installed x86_64 Linux observation of
+      `/nix/store/z6pdcf51f6sa9i0rjr440m3d5qxqilcl-eon-0.1.23`, built from tree
+      `063b64d5a43bc9a8bef563244986ef8fa682eb4d`.
   - Amended on 2026-12-01 (approved by eon-desk, item 3) by `eon-grp8v`: remove the macOS deferral.
     Darwin candidate run `45695256680` covered Orbit's real-PTY suite on the
     reviewed tree `c1ff6be0` for `eon-pane-send-key-vlgu0` (landed in
@@ -1843,13 +1845,18 @@ superseded preview (ORB-C8).
   [`orbit-kitty-cap`](../tests/real_pty/kitty_cap.rs) cover transfer,
   replacement, deletion, clear, scroll, resize, both screens, reattachment,
   pressure, exit and the cap
-  ([BEHAVIOR.md](BEHAVIOR.md#kitty-graphics-placements)). They passed on
-  x86_64 Linux, built as Nix checks of the flake with every other check, at
-  the commit that records `orb-j2i.11`'s proof. Law
+  ([BEHAVIOR.md](BEHAVIOR.md#kitty-graphics-placements)). They passed for
+  `orb-j2i.11`, landed in `7dc3509`, on the tree named under Environment.
+  `orbit-laws` passed for `eon-mu63o`, landed in `13193b67`, on x86_64 Linux on
+  tree `0448e180e43af0686f1e5e3e7fa793428e2563e7`. Law
   [`lifecycle_follows_its_contracts`](../LAWS.bend) (`orbit-laws`) proves
   `Transfer` presence live, `Resource.answer`'s live budget on
   `delivered=False` (`delivered=True` checks presence only), and
   `Transfer{False, False}` once stopping.
+  - **Environment:** x86_64 Linux. Real-PTY checks: one `nix build` of
+    `.#default` and every flake check on code tree
+    `dd18b8729dbd2b98c10a9eacd0f48f494c72ddc3`. Installed: the package and
+    isolated headless Sway named in Evidence.
   - **Evidence:** `orb-j2i.12` proved Yazi's previews on the installed Eon
     `/nix/store/77w9f35fj1p8a9hz89j5wdcbii2b8bhc-eon-0.1.5`, built from
     `7dc3509` with Orbit
