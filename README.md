@@ -1,11 +1,36 @@
 # Eon
 <!-- ATTENTION AGENTS: I love you, let's build a better world. -->
 
-Eon is an open-source ([Apache-2.0](LICENSE)) native terminal workspace for
-running Claude Code, Codex and shells side by side. See which agents need
-your attention. Detach when you step away and come back to the same terminals.
+Eon is an open-source ([Apache-2.0](LICENSE)) terminal and multiplexer for
+working with several AI coding agents at once, on Linux and, as a preview, on
+macOS. It replaces the usual stack of terminal, multiplexer and plugins with one
+vertically integrated app that's still yours to configure. Run any command-line
+agent, such as Claude Code, Codex, OpenCode or Antigravity, next to your shells
+and editor. The sidebar shows which agents need you, as long as they report
+their status.
 
 [eonterm.com](https://eonterm.com)
+
+## Why Eon
+
+- **It's the multiplexer too.** Tabs, stacked panes and up to four columns side
+  by side are built in. Detach the window and your terminals keep running.
+- **Popups for your favorite programs.** Files, Git, your editor and an agent
+  are one shortcut away in every tab. You can bind your own programs to keys
+  too.
+- **AI quota and machine widgets.** The bar shows your Claude and Codex quota,
+  CPU, memory and disk. Google quota is optional.
+- **No modes.** You reach almost every action with a single key combination.
+  It's very keyboard driven.
+- **Almost everything a human can do, an agent can too.** The CLI is very
+  powerful, so agents can open panes, read them and work next to you.
+- **It looks amazing.** You get images in the terminal through the Kitty
+  graphics protocol (static images for now), and free terminal animations like
+  Anima's aquarium and Game of Life.
+
+It's early enough that you can help shape Eon.
+[Tell us what feels off](https://github.com/eonterm/eon/issues), especially the
+bad parts.
 
 ## Get started
 
@@ -80,28 +105,16 @@ nix profile add --refresh github:eonterm/eon/main
 
 Eon runs locally without a server, an Eon account or built-in chat.
 
-### 1. Running several agents in one window
+### Finding the agent that needs you
 
-Open tabs per repository with `Alt+Shift+T`, pick each folder through Zoxide or
-Yazi, and start Claude Code or Codex in panes (`Alt+M`, `Ctrl+Alt+M`) or in a
-tab's Agent popup (`Alt+Shift+L`) while editing in Helix. The
-[Agents sidebar](docs/USAGE.md#agent-sidebar) lists every reporting agent in
+The [Agents sidebar](docs/USAGE.md#agent-sidebar) lists every reporting agent in
 tab order with its state (needs input, error, finished, working, waiting on
 background work, or idle) and how long ago it changed. Press `Alt+Q` to open
 the [attention inbox](docs/USAGE.md#attention-inbox) and filter by status, or
 press `Alt+G` to jump straight to the next waiting agent across any tab or
 session.
 
-### 2. Detaching while builds and agents keep running
-
-Press `Alt+Shift+D` to detach and hide the Eon window while its terminals stay
-alive. Because [Orbit](orbit/README.md) holds each terminal's PTY and state
-outside the window process, running shells, compilers and agents continue in
-the background. When you return, `eon window attach` brings back every tab and
-pane as you left them. Use `eon window ls` to list running windows and
-`eon window stop ID` to stop a detached window when you are done with it.
-
-### 3. Getting alerted without agents typing over you
+### Getting alerted without agents typing over you
 
 On Linux, full Eon sends a
 [desktop notification](docs/CONFIGURATION.md#agent-attention-notifications)
