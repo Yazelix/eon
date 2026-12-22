@@ -19,6 +19,7 @@ use crate::checkpoint::{
 };
 use crate::managed_environment::{PopupCatalog, PopupDefinition};
 use crate::session_registry::Registry;
+use crate::sessions::session_number;
 use eon_workspace_protocol::v52::Failure;
 use std::{
     collections::VecDeque,
@@ -399,11 +400,7 @@ fn restore_tab(
 
 /// A slot's terminal and its derived endpoint.
 fn session(runtime: &Path, run: &Run) -> Result<Session> {
-    let number = run
-        .terminal_id
-        .strip_prefix("terminal-")
-        .and_then(|number| number.parse().ok())
-        .ok_or(Error::Invalid("terminal id"))?;
+    let number = session_number(&run.terminal_id).ok_or(Error::Invalid("terminal id"))?;
     Ok(Session {
         id: run.terminal_id.clone(),
         endpoint: terminal_endpoint(runtime, number),
