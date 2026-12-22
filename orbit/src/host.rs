@@ -2045,7 +2045,7 @@ fn contain_with<T>(
 fn finish_error(
     error: io::Error,
     stop_failed: bool,
-    run: &str,
+    (run, mut stderr): (&str, impl Write),
     contained: io::Result<bool>,
     number: i32,
     finish_host: impl FnOnce() -> io::Result<()>,
@@ -2067,12 +2067,19 @@ fn finish_error(
         if stop_failed {
             return Err(fail("management stop", error));
         }
-        return Ok(if contained? { 0 } else { 128 + number as u32 });
+        let reaped = contained?;
+        if error.kind() != io::ErrorKind::Interrupted {
+            let _ = writeln!(
+                stderr,
+                "orbit: signal {number}; the host saw: {error}; {run}"
+            );
+        }
+        return Ok(if reaped { 0 } else { 128 + number as u32 });
     }
     match died {
         Some(status) if clean || !status.success() => {
             let _ = writeln!(
-                io::stderr(),
+                stderr,
                 "orbit: worker ended ({status}); the host saw: {error}; {run}"
             );
             Ok(status_code(status))
@@ -2163,7 +2170,8 @@ pub fn run(worker: &Path, arguments: &[OsString]) -> io::Result<u32> {
                 host.finish_management(TerminationReason::ExplicitStop)
             };
             let reap = || reap_worker(&mut bend.worker, poll, || drop(bend.facts));
-            finish_error(error, sf, &run, contained, number, finish_host, reap)
+            let output = (run.as_str(), io::stderr());
+            finish_error(error, sf, output, contained, number, finish_host, reap)
         }
     }
 }
@@ -3192,20 +3200,27 @@ mod tests {
                 rec = true;
                 Ok(())
             };
-            let out = finish_error(errno(code), stop, "r", c.map_err(errno), sig, h, rw);
+            let mut log = Vec::new();
+            let output = ("r", &mut log);
+            let out = finish_error(errno(code), stop, output, c.map_err(errno), sig, h, rw);
             assert_eq!((rec, out.map_err(err)), want);
+            String::from_utf8(log).unwrap()
         };
         let (sc, ms, un) = ("shutdown containment", "management stop", 128 + term as u32);
         let m = |op, c, t: &str| Err((errno(c).kind(), format!("{op} failed: {}; r{t}", errno(c))));
         let saw = m(sc, e, &format!("; the host saw: {}", errno(pipe)));
-        fin(ei, false, Err(p), term, None, (false, m(sc, p, "")));
+        assert!(fin(ei, false, Err(p), term, None, (false, m(sc, p, ""))).is_empty());
         let stall = libc::ETIMEDOUT;
         let stalled = m(sc, e, &format!("; the host saw: {}", errno(stall)));
-        fin(stall, false, Err(e), term, None, (false, stalled));
+        assert!(fin(stall, false, Err(e), term, None, (false, stalled)).is_empty());
         fin(ec(se), sf_m, reaped, term, None, (false, m(ms, p, "")));
         fin(ec(r1), sf_w, reaped, term, None, (false, m(ms, e, "")));
-        fin(ec(r2), sf_s, fg_ok, term, None, (true, Ok(0)));
-        fin(ei, false, f, term, None, (false, Ok(un)));
+        assert!(fin(ec(r2), sf_s, fg_ok, term, None, (true, Ok(0))).is_empty());
+        assert!(fin(ei, false, f, term, None, (false, Ok(un))).is_empty());
+        let error = errno(pipe);
+        let line = format!("orbit: signal {term}; the host saw: {error}; r\n");
+        assert_eq!(fin(pipe, false, t, term, None, (true, Ok(0))), line);
+        assert_eq!(fin(pipe, false, f, term, None, (false, Ok(un))), line);
         fin(pipe, false, t, 0, Some(z), (false, Ok(0)));
         fin(pipe, false, Err(e), 0, Some(z), (false, saw));
         fin(p, sf_m, t, 0, Some(z), (false, m(ms, p, "")));
