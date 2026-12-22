@@ -50,18 +50,6 @@ pub(crate) fn pipe(nonblocking: bool) -> io::Result<(File, File)> {
     Ok((reader, writer))
 }
 
-/// Writes one byte to `fd`; async-signal-safe, for a signal handler's wake.
-fn wake(fd: RawFd) {
-    // SAFETY: errno is this thread's live storage. write is async-signal-safe,
-    // reads static storage and retains no pointer; invalid/full pipes only fail.
-    unsafe {
-        let location = errno_location();
-        let saved = *location;
-        libc::write(fd, b"x".as_ptr().cast(), 1);
-        *location = saved;
-    }
-}
-
 /// Reads the nonblocking `fd` until it is empty.
 fn drain(fd: impl AsFd) {
     let fd = fd.as_fd();
@@ -71,13 +59,17 @@ fn drain(fd: impl AsFd) {
 
 /// The termination signal the host received, or 0.
 static TERMINATION_SIGNAL: AtomicI32 = AtomicI32::new(0);
-static SIGNAL_WRITE: AtomicI32 = AtomicI32::new(-1);
 /// Both ends live for the process; only this module can access the writer.
 static SIGNAL_PIPE: OnceLock<(File, File)> = OnceLock::new();
 
 extern "C" fn note_termination(number: c_int) {
     TERMINATION_SIGNAL.store(number, Ordering::Relaxed);
-    wake(SIGNAL_WRITE.load(Ordering::Relaxed));
+    // Only a nonblocking lookup is signal-safe. A full pipe is already readable.
+    if let Some((_, writer)) = SIGNAL_PIPE.get() {
+        let saved = errno::errno();
+        let _ = rustix::io::write(writer, b"x");
+        errno::set_errno(saved);
+    }
 }
 
 pub(crate) fn termination_signal() -> c_int {
@@ -110,28 +102,11 @@ pub(crate) fn on_termination() -> io::Result<()> {
     if SIGNAL_PIPE.get().is_none() {
         let _ = SIGNAL_PIPE.set(pipe(true)?);
     }
-    let (reader, writer) = SIGNAL_PIPE.get().unwrap();
-    drain(reader);
-    SIGNAL_WRITE.store(writer.as_raw_fd(), Ordering::Relaxed);
+    drain(termination_reader().unwrap());
     install_signals(
         &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP],
         note_termination as *const () as libc::sighandler_t,
     )
-}
-
-fn errno_location() -> *mut c_int {
-    // SAFETY: both accessors return this thread's live errno storage without
-    // allocation or locking, including when called in a signal handler.
-    unsafe {
-        #[cfg(target_os = "linux")]
-        {
-            libc::__errno_location()
-        }
-        #[cfg(target_os = "macos")]
-        {
-            libc::__error()
-        }
-    }
 }
 
 /// Waits up to `timeout` milliseconds, or forever when it is -1, for one of
@@ -522,13 +497,10 @@ extern "C" fn forward_signal(sig: c_int) {
     };
     let pid = JOB_CHILD.load(Ordering::Acquire);
     if pid > 0 {
-        // SAFETY: errno_location is this thread's live storage; kill is async-signal-safe.
-        unsafe {
-            let location = errno_location();
-            let saved = *location;
-            libc::kill(-pid, out);
-            *location = saved;
-        }
+        let saved = errno::errno();
+        // SAFETY: kill is async-signal-safe and pid is a positive group ID.
+        unsafe { libc::kill(-pid, out) };
+        errno::set_errno(saved);
     } else if pid != JOB_RETIRED && pid != -libc::SIGKILL {
         JOB_CHILD.store(-out, Ordering::Release);
     }
@@ -758,17 +730,12 @@ mod descriptor_tests {
     use std::io::{Read, Write};
 
     fn observe_errno(operation: impl FnOnce()) -> c_int {
-        // SAFETY: the pointer is this thread's errno. The supplied operation
-        // only invokes our non-panicking handler; restore errno before returning.
-        unsafe {
-            let location = errno_location();
-            let saved = *location;
-            *location = libc::EDOM;
-            operation();
-            let observed = *location;
-            *location = saved;
-            observed
-        }
+        let saved = errno::errno();
+        errno::set_errno(errno::Errno(libc::EDOM));
+        operation();
+        let observed = errno::errno();
+        errno::set_errno(saved);
+        observed.0
     }
 
     #[test]
@@ -796,7 +763,6 @@ mod descriptor_tests {
         let ready = poll([(termination_reader(), POLLIN)], 0).unwrap();
         on_termination().unwrap();
         let drained = poll([(termination_reader(), POLLIN)], 0).unwrap();
-        let installed = SIGNAL_WRITE.load(Ordering::Relaxed);
         note_termination(libc::SIGINT);
         let mut byte = [0];
         let read = rustix::io::read(termination_reader().unwrap(), &mut byte);
@@ -804,7 +770,6 @@ mod descriptor_tests {
         assert_eq!(signal, libc::SIGTERM);
         assert_eq!(ready, [POLLIN]);
         assert_eq!(drained, [0]);
-        assert_eq!(installed, descriptors.1);
         let (reader, writer) = SIGNAL_PIPE.get().unwrap();
         assert_eq!((reader.as_raw_fd(), writer.as_raw_fd()), descriptors);
         assert_eq!(read.unwrap(), 1);
@@ -812,33 +777,39 @@ mod descriptor_tests {
     }
 
     #[test]
+    fn forward_signal_preserves_errno_when_the_group_is_missing() {
+        let saved_child = JOB_CHILD.swap(i32::MAX, Ordering::AcqRel);
+        let observed = observe_errno(|| forward_signal(libc::SIGTERM));
+        JOB_CHILD.store(saved_child, Ordering::Release);
+        assert_eq!(observed, libc::EDOM);
+    }
+
+    #[test]
     fn termination_wake_preserves_errno_even_when_the_pipe_is_full() {
         let _guard = crate::test_support::FORK_AND_SOCKET_TEST.lock().unwrap();
-        // eon-test also isolates each nextest test in its own process.
-        let (mut reader, writer) = pipe(true).unwrap();
-        let bytes = [0];
+        on_termination().unwrap();
+        let (reader, writer) = SIGNAL_PIPE.get().unwrap();
         loop {
-            match rustix::io::write(&writer, &bytes) {
+            match rustix::io::write(writer, &[0]) {
                 Ok(_) => {}
                 Err(rustix::io::Errno::AGAIN) => break,
                 result => panic!("fill wake pipe: {result:?}"),
             }
         }
-        let saved_write = SIGNAL_WRITE.swap(writer.as_raw_fd(), Ordering::Relaxed);
         let saved_signal = TERMINATION_SIGNAL.swap(0, Ordering::Relaxed);
+        // Linux rustix uses a raw syscall, so only Darwin sets errno here. forward_signal covers both.
         let full_errno = observe_errno(|| note_termination(libc::SIGTERM));
         let full_signal = termination_signal();
-        drain(&reader);
+        drain(reader);
         let ready_errno = observe_errno(|| note_termination(libc::SIGINT));
         let ready_signal = termination_signal();
-        SIGNAL_WRITE.store(saved_write, Ordering::Relaxed);
         TERMINATION_SIGNAL.store(saved_signal, Ordering::Relaxed);
         assert_eq!(full_errno, libc::EDOM);
         assert_eq!(full_signal, libc::SIGTERM);
         assert_eq!(ready_errno, libc::EDOM);
         assert_eq!(ready_signal, libc::SIGINT);
         let mut byte = [0];
-        reader.read_exact(&mut byte).unwrap();
+        assert_eq!(rustix::io::read(reader, &mut byte).unwrap(), 1);
         assert_eq!(&byte, b"x");
     }
 

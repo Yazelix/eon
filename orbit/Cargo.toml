@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 eon-process = { path = "../eon/crates/eon-process" }
+errno = "=0.3.14"
 libc = "=0.2.189"
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs.git", rev = "4466c0f45f51f964f86d1974a50502dbec7cb0de", features = ["pkg-config"] }
 orbit-protocol = { path = "crates/protocol" }

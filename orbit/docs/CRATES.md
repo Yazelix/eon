@@ -68,8 +68,9 @@ dependency gate, and Beads retain the full candidate evidence.
 - **Selected shape:** `rustix` 1.1.4, pinned `=1.1.4` with default features off
   and `event`, `net`, `process`, `pty` (which enables `fs`), `std`, `termios` and
   `time`, plus Linux-only `param` and `std::io::pipe` on both platforms, in the host's one platform seam,
-  [`src/platform.rs`](../src/platform.rs). `libc` 0.2.189 remains for fixed-fd
-  worker dup2, signal handlers/errno,
+  [`src/platform.rs`](../src/platform.rs). `errno` pinned to `=0.3.14` saves and restores
+  the interrupted thread's errno. `libc` 0.2.189 remains for fixed-fd
+  worker dup2, signal dispositions and forwarding,
   Darwin foreground groups and child listing, and errno names; the host's opt-in trace uses rustix's
   monotonic clock. Fork-hook registration uses std's `CommandExt::pre_exec`. Peer
   credentials and process-start queries live in the shared leaf crate `eon-process`
@@ -95,10 +96,10 @@ dependency gate, and Beads retain the full candidate evidence.
   regression checks; no additional runtime abstraction or platform backend is
   introduced.
   Lucca approved replacing the direct-libc decision in `eon-c828u` (2026-11-10).
-  The workspace already locks rustix, bitflags 2.13.1, errno 0.3.14 and Linux's
-  linux-raw-sys 0.12.1; the lockfile adds only Orbit's rustix edge, no package or
-  version. Linux adds rustix and linux-raw-sys to Orbit's normal graph; Darwin
-  adds rustix and errno. Bitflags and libc are already in Orbit's graph through
+  The workspace already locked rustix, bitflags 2.13.1, errno 0.3.14 and Linux's
+  linux-raw-sys 0.12.1 when Orbit adopted rustix. That change added rustix and
+  linux-raw-sys to Orbit's normal graph on Linux and rustix and errno on Darwin.
+  Bitflags and libc are already in Orbit's graph through
   its existing dependencies. Build cost is unmeasured.
   Rustix is licensed MIT OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception. Exit is
   a per-call replacement; version changes require a bead and Linux/Darwin proof.
@@ -112,8 +113,17 @@ dependency gate, and Beads retain the full candidate evidence.
   with errno set) as OS error -1; `eon-c828u.10` records the accepted narrow
   failure-detail difference, with startup failure and descriptor cleanup intact.
   The test seam retains Darwin mkfifo because this pin exposes neither mknodat
-  nor mkfifoat on Apple. No signal-registration dependency or PTY abstraction
-  is needed.
+  nor mkfifoat on Apple.
+  In `eon-30imz`, `errno` (MIT OR Apache-2.0) becomes a direct dependency on
+  both platforms, adding one Linux runtime crate and no lockfile packages.
+  Its Unix accessors only load and store through `__errno_location` on Linux
+  and `__error` on Darwin. The termination handler borrows the permanent writer
+  via `SIGNAL_PIPE.get()` and calls `rustix::io::write` once (Linux syscall,
+  Darwin `write`). Neither path allocates or locks. A full pipe already wakes
+  the reader. This removes the raw descriptor copy and three unsafe blocks.
+  `signal-hook` would add registration machinery for handlers Orbit already
+  installs. Recheck these paths on upgrades and drop `errno` if std or rustix
+  supplies equivalent signal-safe access.
   The earlier `orb-bi4.2` gate measured a separate Orbit lockfile: its rustix
   candidate also included rustix-openpty and new packages, while direct libc
   kept Cargo unchanged. Those historical package/LOC comparisons do not describe

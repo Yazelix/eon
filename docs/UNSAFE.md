@@ -33,7 +33,7 @@ only for tests.
 | File | Sites | Allowances | Why |
 | --- | --- | --- | --- |
 | `orbit/src/lib.rs` | none | mod platform | Declares Orbit's platform module. |
-| `orbit/src/platform.rs` | 12 blocks, 1 test block | none | Setup in the forked child before `exec`, which needs `pre_exec` (and `dup2` for reserved worker/sync descriptors). Signal installation (`install_signals`), the termination wake handler, and the `--resume-stops` job-control parent: validating and taking the writable sync pipe at fd 3, forwarding `SIGHUP`/`SIGTERM`/`SIGUSR1` to the command's group (preserving errno), resetting signals in the forked command before `exec`, and re-raising the child's terminating signal. macOS child listing (`proc_listchildpids`). The macOS foreground group, which can be PID 0; rustix's safe types cannot hold PID 0. |
+| `orbit/src/platform.rs` | 10 blocks | none | Setup in the forked child before `exec`, which needs `pre_exec` (and `dup2` for reserved worker/sync descriptors). Signal installation (`install_signals`) and the `--resume-stops` job-control parent, which takes the validated sync pipe at fd 3, forwards signals to the command's group (only `libc::kill` in `forward_signal`), resets signals in the forked command before `exec`, and re-raises the child's terminating signal. macOS child listing (`proc_listchildpids`). The macOS foreground group, which can be PID 0; rustix's safe types cannot hold PID 0. |
 | `runtime/crates/eon-runtime/src/lib.rs` | none | mod platform | Declares the Runtime's platform module. |
 | `runtime/crates/eon-runtime/src/platform.rs` | 25 blocks, 2 test blocks | none | Inspecting and taking exact inherited descriptors, CLOEXEC auditing and fresh-launch isolation (`PROC_PIDLISTFDS`, `F_GETFD`, `F_SETFD`), child-only display descriptor inheritance, same-PID execve, Darwin listener inspection. Signal handlers and dispositions, `_exit` from a handler, and a new session before `exec`. A macOS monotonic clock and libproc descriptor queries. `localtime_r`. The unsent-bytes `ioctl`. The home-directory lookup (`getpwuid_r`). `kevent` for a Darwin terminal's hangup watch, which rustix offers only as an unsafe call. |
 | `eon/crates/eon/src/main.rs` | 1 block | mod platform, in fn main: 1 statement | Declares the platform module, and clears launch variables once at single-threaded startup. |
@@ -69,8 +69,6 @@ only for tests.
 
 Some of these sites could use a safe API from a crate that Eon does not depend on directly:
 
-- **Orbit's termination handler**: its errno save and its wake write could use `errno`, or the
-  handler could use `signal-hook`.
 - **Runtime's `localtime_r`**: `jiff` could replace it.
 - **Runtime's home-directory lookup and Orbit's test helpers**: `nix` could replace them.
 - **rota's signal handlers**: `signal-hook` could replace them.

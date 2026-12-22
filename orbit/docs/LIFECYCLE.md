@@ -129,7 +129,7 @@ use them keep their policy: [src/pty.rs](../src/pty.rs) the PTY child,
 include PTY opening and slave acquisition, Darwin's foreground-group lookup,
 Linux's death signal and dumpable flag, the zero-length send's flags, clocks,
 process-tree reads, peer credentials, process-start identities, and
-device-number and errno access. They stay inside the seam and the shared
+device-number access. They stay inside the seam and the shared
 `eon-process` leaf ([BEHAVIOR.md](BEHAVIOR.md#macos-evidence)). The Bend
 worker sees only facts and never a `libc` value.
 

@@ -54,6 +54,57 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Orbit selects `errno` (`eon-30imz`)
+
+For `eon-30imz` over `d91d09fa`, `orbit/Cargo.toml` adds the already locked
+`errno = "=0.3.14"` as a direct dependency on every platform. `Cargo.lock` adds
+one edge from `eon-orbit` to `errno` and changes no package identity, version or
+checksum.
+
+Orbit's runtime tree grows from 9 to 10 identities and its normal/build tree
+from 17 to 18. The only addition in both is `errno 0.3.14` (features `default`,
+`std`). In the exact producer source and vendor,
+`cargo tree --edges normal,no-proc-macro --invert errno@0.3.14` prints one path:
+`eon-orbit` itself. The shared `eon-workspace-deps-0` build that the producer
+links from compiles `errno v0.3.14`. The audit record for `errno` is therefore
+covered by the runtime tree, and Orbit's unselected exception for it is removed.
+`propose-audit-renewal` refuses the old file with
+`orbit: changed exception identities need fresh evidence`.
+
+The six host-only identities (`int-enum`, `proc-macro2`,
+`proc-macro2-diagnostics`, `quote`, `syn`, `unicode-ident`) stay absent from the
+runtime tree. Every inverted normal/build path of theirs crosses the proc-macro
+`int-enum 1.2.0`, a dependency of `libghostty-vt`. Orbit has 6 host-only and 0
+unselected exceptions.
+
+Eon's and Venus's canonical graphs change only in the shared lock's new edge.
+Their runtime, native feature and audited package sets are identical to the
+preceding accepted ones. Each host-only identity is absent from the runtime tree
+and present in the normal/build tree. Each unselected identity is absent from
+both trees and from the producer's build log. The counts stay 12 host / 3
+unselected for Eon and 20 / 10 for Venus. The other producers' graphs are
+unchanged. That includes the installer's `064b1b27`, where `errno` is still in
+neither tree, so its unselected exception stays.
+
+- Producer source: `/nix/store/v8lj4rkn7b44c6ka5r6rdagkw8r9kdj5-source` (before this renewal's own edits).
+- Vendor: `/nix/store/jky2bicwjpx58w72w9kkxq07ypmlc9gs-cargo-vendor-dir`.
+- Orbit observation: `/nix/store/1j9lfr1rapdk01lsxsdbbmhxaddwnnxw-orbit-cargo-notices-0.1.0/audit`.
+  Binary: `/nix/store/k6hh21q2bdvnj2ym8mzlm95xbml8jnh1-eon-orbit-0.1.0/bin/eon-orbit`
+  with SHA-256 `ea9a8b99d3a095c3e33089e9f574177679641e579f7ae1a9fdd3a8fc16bc7de0`.
+- Eon observation: `/nix/store/kz41xg7c2df8hrba0vd9430gkh5v9731-eon-cargo-notices-0.2.0/audit`.
+- Venus observation: `/nix/store/ih1wgpih11vryaayb6iyg40198qbnaz9-venus-cargo-notices-0.1.0/audit`.
+- Target: `x86_64-unknown-linux-gnu`, default features, no added root features.
+- Actual producer flags: `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package` for the respective root.
+
+With Orbit's `errno` entry removed, `archive-notices propose-audit-renewal`
+against realized notice input
+`/nix/store/3iv5dx8b03sid6cr4asgw0ny4j8jrcxw-eon-archive-notice-input.json`
+exited 0 and produced a proposal JSON-equal to the renewed exceptions. Only the
+three workspace graph hashes change: Eon `a3399bee` to `17b7f8c3`, Orbit
+`c4c141cc` to `7dbf1045`, and Venus `25bc0b88` to `a6bcb61d`. `errno` is
+licensed MIT OR Apache-2.0, which the inventory already accepts, so there is no
+new license decision.
+
 ### NVIDIA ICD cache hashing (`eon-yp6vg.97`)
 
 The Linux stager hashes its cache key with the already locked `sha2 0.10.9`.
