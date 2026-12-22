@@ -707,7 +707,8 @@ fn split_hard_break_carry<'t>(
             (start_ref, first_y, end_ref, seg(start_ref, end_ref, false)?)
         }
         None => {
-            let total = u32::try_from(terminal.scrollbar().ok()?.total).ok()?;
+            // With scrollback disabled, CSI 22 J can leave rows beyond the scrollbar.
+            let total = u32::try_from(terminal.total_rows().ok()?).ok()?;
             if total == 0 {
                 return finish(&bytes);
             }

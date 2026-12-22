@@ -18,6 +18,9 @@ names the old key and its replacement.
   terminal server on its own, and `nix develop github:eonterm/eon#orbit` opens a
   shell with it, Rust and Orbit's native build inputs. Apple Silicon macOS is
   not yet proved.
+- Alternate-screen history reads now return only the live area. After a screen
+  erase, they no longer include erased rows, repeat a character or lose the
+  last line.
 
 ## v0.2.0 (2026-12-21)
 

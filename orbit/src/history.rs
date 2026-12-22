@@ -1,10 +1,9 @@
-//! ORB-C17's history read: the active screen's retained history followed by
-//! its live area as lossy plain text, which libghostty's plain-text formatter
-//! extracts in one pass over the whole screen. It reads the terminal only: no
-//! terminal, viewport, selection or presentation state changes, and nothing
-//! reaches the PTY.
+//! ORB-C17's history read uses libghostty's plain-text formatter. It changes
+//! no terminal, viewport, selection or presentation state and sends nothing
+//! to the PTY.
 
 use crate::frame::{plain_text, title_and_directory};
+use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::{Terminal, screen::Screen as GhosttyScreen};
 use orbit_protocol::{
     management::{HistoryText, MAX_HISTORY_TEXT_BYTES, Screen},
@@ -27,7 +26,16 @@ pub(crate) fn read(terminal: &Terminal<'static, '_>, revision: u64) -> Option<Hi
         GhosttyScreen::Alternate => Screen::Alternate,
         _ => Screen::Primary,
     };
-    let text = plain_text(terminal, None, true)?;
+    let text = match screen {
+        Screen::Primary => plain_text(terminal, None, true)?,
+        Screen::Alternate if rows == 0 || columns == 0 => String::new(),
+        Screen::Alternate => {
+            let at = |x, y| terminal.grid_ref(Point::Active(Coordinate { x, y })).ok();
+            let last = at(columns - 1, (rows - 1).into())?;
+            let selection = terminal.select(at(0, 0)?, last, false);
+            plain_text(terminal, Some(selection), true)?
+        }
+    };
     let (omitted_lines, cut_bytes, text) = fit(&text, MAX_HISTORY_TEXT_BYTES);
     let title = title_and_directory(terminal).0.to_owned();
     let directory = terminal.pwd().ok()?.to_vec();
@@ -150,6 +158,27 @@ mod tests {
         let history = text(&terminal);
         assert_eq!(history.screen, Screen::Alternate);
         assert_eq!(history.text, "full");
+    }
+
+    #[test]
+    fn alternate_screen_after_erase_keeps_the_last_line_once() {
+        let lines = b" x".map(|last| {
+            let mut terminal = Terminal::new(4, 3).unwrap();
+            terminal.vt_write(b"\x1b[?1049hxxxx    abcd\x1b[22J            ");
+            terminal.vt_write(&[last]);
+            read(&terminal, 0).unwrap().text
+        });
+        assert_eq!(lines, ["", "        x"]);
+    }
+
+    #[test]
+    fn primary_without_scrollback_keeps_the_live_tail_after_erase() {
+        let mut terminal = Terminal::new(4, 3).unwrap();
+        terminal.set_scrollback_max_bytes(Some(0)).unwrap();
+        terminal.vt_write(b"xxxx    abcd\x1b[22J            x");
+        let history = text(&terminal);
+        assert_eq!(history.screen, Screen::Primary);
+        assert_eq!(history.text.lines().next_back(), Some("        x"));
     }
 
     /// Output the history budget evicted is not part of the terminal: the
