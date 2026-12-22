@@ -1314,7 +1314,8 @@ re-proved when that platform or feature is next touched.
     gap is under Open proof.
 - **Open proof:** Columns (`eon-splits-opwv`): layout, column attachments and
   the 40-column threshold are covered by
-  `columns_sit_side_by_side_and_keep_the_selected_column_primary`,
+  `columns_sit_side_by_side_and_zoom_only_the_selected_pane` (renamed from
+  `columns_sit_side_by_side_and_keep_the_selected_column_primary`),
   `other_columns_attach_their_expanded_panes_until_a_popup_covers_the_tab`,
   `direct_workspace_shortcuts_use_stable_eon_actions`,
   `structural_shortcuts_do_not_repeat_and_popup_focus_is_explicit` and

@@ -1193,7 +1193,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   `create_column_in_a_popup_only_tab_never_overfills_a_neighbor`,
   `column_moves_stay_in_their_column_popups_skip_columns_and_the_cli_reports_positions`
   and the v10 codec tests; Venus layout, the create-column mapping and the 40-column
-  threshold by `columns_sit_side_by_side_and_keep_the_selected_column_primary`,
+  threshold by `columns_sit_side_by_side_and_zoom_only_the_selected_pane`
+  (renamed from
+  `columns_sit_side_by_side_and_keep_the_selected_column_primary`),
   `direct_workspace_shortcuts_use_stable_eon_actions` and
   `each_column_keeps_forty_terminal_columns`; isolated installed dogfood on a
   private headless Sway (`eon-splits-opwv` slice 4) observed live columns,
@@ -1230,7 +1232,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   and first card both 8 pixels from the left edge, the pill 8 from the top and
   8 above the cards.
   Pane close (`eon-close-pane-onwi`): runtime
-  `pane_close_targets_the_active_tab_and_prunes_like_an_exit`, the real-binary
+  `pane_close_targets_exact_ids_and_prunes_like_an_exit` (renamed from
+  `pane_close_targets_the_active_tab_and_prunes_like_an_exit`), the real-binary
   Stop, deduplication and final-pane refusal in
   `delayed_second_cli_receives_committed_workspace_and_controls_three_sessions`,
   `messages_keep_their_wire_bytes`,
