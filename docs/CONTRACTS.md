@@ -9187,8 +9187,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     entries default to refusing unavailable quota unless explicitly opted in.
     `min_remaining` is inclusive unless `strictly_above_min` is true;
     `max_used` is exclusive. Named rules select stable window keys; `*`
-    checks every returned window. `allow_missing` permits absent named
-    windows only within an otherwise valid nonempty reading. Every failing
+    checks every returned window. A named window missing from an otherwise
+    valid nonempty reading holds admission unless the backend declares it
+    absent (`absent_windows`). Every failing
     window and supplied reset is reported. `allow_unknown_quota` permits
     unavailable data but never bypasses a valid reading's limit failure. No missing
     fact becomes zero use; credits or paid overage are not inferred.

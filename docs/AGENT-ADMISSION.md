@@ -275,11 +275,11 @@ equivalence, arbitrary wrapper behavior, sign-out or switches at the same path.
 | `...quota.parser` | Required for command; agy/claude_text/claude_json/remaining_json | No Eon JSON parser or implicit custom auth adapter. |
 | `...quota.agy_group` | String; `Claude and GPT models` for agy | Only accepted with agy parser; nonempty trimmed single-line group. |
 | `...quota.timeout_seconds` | Integer 1..300; 30 for command | Native reader keeps EON-C27 10-second/64-KiB bounds, cadence and backoff; rejects this override. Custom output cap is fixed 1 MiB. |
+| `...quota.absent_windows` | String array; `[]` | Windows the account does not have. In a valid nonempty reading, a limit naming a missing window holds unless it is listed here. A key `DURATIONm` without an index covers every native window of that duration. Unavailable-source policy is separate. |
 | `...limits.implement`, `...limits.review` | Tables; default limits below for built-ins, empty for custom entries | Same configured role limits govern interactive and headless admission. |
 | `...limits.ROLE.min_remaining` | Finite 0..100 percentage map; `{}` | Inclusive minimum; `*` is all returned windows. |
 | `...limits.ROLE.max_used` | Finite 0..100 percentage map; `{}` | Exclusive used maximum, compared from validated remaining values. |
 | `...limits.ROLE.strictly_above_min` | Boolean; false | Makes minimum exclusive. Threshold boundary math must not accidentally flip a decimal equality. |
-| `...limits.ROLE.allow_missing` | Boolean; false | Permits absent named windows in a valid nonempty reading; unavailable-source policy is separate. |
 | `...cap` | Optional table; absent, including built-ins | No implicit concurrency cap. Configured caps fail closed on unreadable/unsupported observation; built-in popup defaults do not require Linux observation on Mac. |
 | `...cap.max` | Positive integer, at most 256; required when cap present | Same-user matching processes across roles, windows and unmanaged starts. No implicit unlimited fallback override. |
 | `...cap.executable` | Required executable basename | Matched with resolved executable identity. |
@@ -454,6 +454,7 @@ C27's window/reset/freshness rules rather than becoming a permanent prohibition.
 All failed limit windows and supplied resets are reported; credits/overage are
 never inferred. No automatic refresh, login or model turn.
 
-This unavailable-source policy is a new explicit product rule; rota's existing
-allow_missing only skips absent named windows and did not ignore reader errors.
+This unavailable-source policy is a new explicit product rule. Listing a window
+in `absent_windows` only excuses that missing window and never ignores reader
+errors.
 Guard/account/cap failures are separate and never become quota warnings.
