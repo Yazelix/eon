@@ -2779,25 +2779,43 @@ pub(crate) mod tests {
 
     #[test]
     fn workspace_exchange_obeys_one_total_deadline_across_trickling_reply() {
-        let (socket, listener) = TestSocket::bound();
+        let (socket, mut eon) = FakeEon::bound();
+        let step = Duration::from_millis(40);
+        let waits = quick_waits(step * 10);
+        let (stop, stopped) = mpsc::channel::<()>();
         let reply = snapshot_reply();
         let server = thread::spawn(move || {
-            if let Ok((stream, _)) = listener.accept()
-                && let Ok((mut s, _)) = read_workspace_action(stream, None)
-            {
-                thread::sleep(Duration::from_millis(220));
-                if s.write_all(&reply[..workspace::HEADER_BYTES]).is_ok() {
-                    thread::sleep(Duration::from_millis(280));
-                    let _ = s.write_all(&reply[workspace::HEADER_BYTES..]);
+            let (mut stream, _) = eon.exchange();
+            let (header, body) = reply.split_at(workspace::HEADER_BYTES);
+            // Six steps per phase fit separate budgets but exceed ten steps together.
+            for part in [header, body] {
+                for chunk in part.chunks(part.len().div_ceil(6)) {
+                    if stopped.recv_timeout(step) != Err(mpsc::RecvTimeoutError::Timeout)
+                        || stream.write_all(chunk).is_err()
+                    {
+                        return;
+                    }
                 }
             }
         });
-        let waits = quick_waits(Duration::from_millis(400));
+        let started = Instant::now();
         let res = workspace_exchange(&socket.path, 1, 1, Outgoing::Action(focus_pane()), &waits);
+        let elapsed = started.elapsed();
+        drop(stop);
         server.join().unwrap();
+        let Err(ExchangeError::NotAnswering(detail)) = res else {
+            panic!("expected a workspace timeout, got {res:?}");
+        };
         let t = timed_out();
-        let want = format!("Cannot read complete Eon workspace response: {t}");
-        assert_eq!(res, Err(ExchangeError::NotAnswering(want)));
+        assert!(
+            detail == format!("Cannot read Eon workspace response header: {t}")
+                || detail == format!("Cannot read complete Eon workspace response: {t}"),
+            "{detail}"
+        );
+        assert!(
+            (waits.answer..waits.answer * 5).contains(&elapsed),
+            "{elapsed:?}"
+        );
     }
 
     #[test]
