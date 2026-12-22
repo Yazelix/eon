@@ -197,9 +197,9 @@ they differ, do not sign: stop and file a bead, since bit-for-bit parity of the
 hosted and local builds is unproven until a rehearsal shows it. The
 [custody policy](DISTRIBUTION.md#release-signing-custody-and-recovery) requires
 the owner to sign in a separate context, with the private key outside the
-development environment (see that record for the one-time dev-host signing of
-`v0.1.29-rc.1`). A signature authenticates the checksums. It does not
-prove that the source, build or local comparison is safe from compromise.
+development environment (see that record for the dev-host signings of
+`v0.1.29-rc.1` and `v0.2.0`). A signature authenticates the checksums. It does
+not prove that the source, build or local comparison is safe from compromise.
 
 Only the release owner performs the tag and signing steps below; agents must
 not run them. This procedure requires the owner's explicit go-ahead. Before

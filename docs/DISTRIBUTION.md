@@ -132,26 +132,32 @@ surface, and one marked preview pin, in the test suite and flake checks.
 
 ### Release signing custody and recovery
 
-Custody assurance from the release owner, 2026-11-16 (updated 2026-12-20): the
+Custody assurance from the release owner, 2026-11-16 (updated 2026-12-22): the
 OpenSSH Ed25519 private key for identity `eon-release`, namespace `eon-bundle`,
 lives in owner-controlled cloud storage. The release signing key is kept off
-development and agent environments, with one exception: on 2026-12-20, the
-release owner signed `v0.1.29-rc.1` by hand on the development host. That
-signing was done very carefully under these precautions: a plain shell with no
-history, the private key held only in a memory-only file deleted right after
-loading it into a 5-minute `ssh-agent` that was stopped right after signing,
-the clipboard cleared, and the signature verified against the published public
-key. Because agents run on that host as the same user, this record cannot prove
-that no other process could have reached the key or agent socket during that
-window. Only the release owner signs, by hand. A backup exists, though this
-record establishes neither its location nor a recovery rehearsal. Authenticated
-cloud-session reachability from the development environment remains **not
-independently verified**.
+development and agent environments, with two exceptions where the release owner
+signed by hand on the development host:
 
-Because the key was briefly handled on a host that runs same-user agents for
-`v0.1.29-rc.1` and was kept for `v0.2.0`, this record cannot guarantee that no
-same-user process retained a copy during that window. The owner must
-approve the exact checksums through the
+- **2026-12-20 (`v0.1.29-rc.1`):** a plain shell with no history, the private
+  key held only in a memory-only file deleted right after loading it into a
+  5-minute `ssh-agent` that was stopped right after signing, the clipboard
+  cleared, and the signature verified against the published public key.
+- **2026-12-22 (`v0.2.0`):** COSMIC Terminal, with a command line that an agent
+  prepared and the release owner ran. The private key went from the clipboard
+  into a memory-only file without being shown on screen, no `ssh-agent` was
+  used, the file was deleted and the clipboard cleared when the command ended,
+  and the signature was verified against the published public key.
+
+Because agents run on that host as the same user, this record cannot prove that
+no other process could have reached the key, clipboard or agent socket during
+either signing. Only the release owner signs, by hand. A backup exists, though
+this record establishes neither its location nor a recovery rehearsal.
+Authenticated cloud-session reachability from the development environment
+remains **not independently verified**.
+
+The same key stays in use after both signings, so this record cannot guarantee
+that no same-user process retained a copy. The owner must approve the exact
+checksums through the
 [release-assets procedure](INSTALLER.md#release-assets). A signature
 authenticates those checksums under the trusted release key; it does not prove
 safe source or an uncompromised build. A compromised worker could alter source,
