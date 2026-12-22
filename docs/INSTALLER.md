@@ -311,7 +311,9 @@ the installer refuses to adopt an unmarked directory.
 
 The retained Nix-free qualification used earlier development archives
 (`eon-qualify-nix-free-linux-public-beta-lm9p`). These checks do not qualify
-later release assets; each candidate needs its own proof (`eon-igae.15.3`):
+later release assets; each candidate needs its own proof (`eon-igae.15.3`).
+The published v0.2.0 archive passed an install and launch check on Fedora 44.
+The limits are:
 
 - **Machines:** checked only in QEMU virtual machines with software rendering
   (Mesa lavapipe). A physical GPU is expected to work but is not yet tested

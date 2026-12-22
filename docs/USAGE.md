@@ -56,8 +56,7 @@ exits 0, storage failures 1 and invalid arguments 2. See
 
 ## Supported environment
 
-v0.2.0 is Eon's first beta, and its cut requires explicit release approval. The
-prepared download commands require a published GitHub release.
+v0.2.0 is Eon's first beta.
 On Linux it installs without Nix or through Nix. The
 supported product target is **x86_64 Linux on native Wayland**. From v0.2.0, Apple Silicon Macs
 with macOS 14 or later run Eon as a preview; the
@@ -338,8 +337,8 @@ selection. Old payloads and running terminals remain in place; rollback stays
 an explicit installer command. `--prefix` replaces any configured Nix target
 and excludes `--profile`/`--entry`.
 
-Only builds from this release on carry the source receipt that ties an
-installed build to its revision. An older build reports its provenance as
+Nix releases since v0.1.28 carry the source receipt that ties an installed
+build to its revision. A build without a valid receipt reports its provenance as
 unknown: it is never current and never shown an update as available until it
 is upgraded once. For a pre-transfer entry, an upgrade alone does not establish
 `eonterm/eon` provenance: [re-select it once](#move-a-pre-transfer-nix-entry).

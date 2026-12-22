@@ -191,8 +191,8 @@ separate extracted copy. Its index records the glibc startup and GCC runtime
 exceptions; the host supplies dynamic glibc, while startup objects may still be
 embedded. Source and exception texts are included. Source inspection and extraction
 need no Nix; rebuilding through the supplied recipes can use Nix and fetch normal
-build tools. This does not claim that a draft release has been exercised or that
-other redistribution and beta qualification gates are complete.
+build tools. This does not claim that the redistribution and beta
+qualification gates are complete.
 
 The archive and the default Nix package ship the same
 [50 Helix grammars](../nix/helix-default-grammars.json). The standalone

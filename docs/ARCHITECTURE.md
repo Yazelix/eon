@@ -27,7 +27,7 @@ seam.
 | Eon | Eon orchestrator | Eon and eonbase assembly, version, defaults, component selection, updates, integration checks, distribution | In-tree subsystems, exact external revisions, and their declared artifacts |
 | Eon (`runtime/`) | Runtime library and EONW | Invocation, terminal lifecycle, session topology, strict configuration parsing, generation identity and canonical EONW codecs | In-tree runtime and canonical codec packages |
 
-Rune is Venus's only native host on `edge` (`eon-yp6vg.54`). Eon's fork,
+Rune is Venus's only native host (`eon-yp6vg.54`). Eon's fork,
 `Yazelix/eon-rune`, runs on Eon's pinned `winit` and provides native windowing
 and the AccessKit tree. Venus retains the terminal grid and painted chrome
 including the Eon Bar and Agents sidebar. Releases through `v0.1.29` use the

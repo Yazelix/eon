@@ -21,9 +21,9 @@ the source, not proof that all graphics drivers or desktop environments work
 ([venus/Cargo.toml:7](../../venus/Cargo.toml),
 [venus/Cargo.toml:25](../../venus/Cargo.toml),
 [venus/src/render.rs:10](../../venus/src/render.rs)).
-On `edge`, Venus hosts its window through Eon's Rune fork, which runs on
-`winit` ([venus/Cargo.toml:36](../../venus/Cargo.toml),
-[venus/src/lib.rs:10](../../venus/src/lib.rs)). Releases through `v0.1.29`
+From v0.2.0, Venus hosts its window through Eon's Rune fork, which runs on
+`winit` ([venus/Cargo.toml:37](../../venus/Cargo.toml),
+[venus/src/lib.rs:17](../../venus/src/lib.rs)). Releases through `v0.1.29`
 use the direct `winit` host this chapter's verified source shows.
 
 The code distinguishes rebuilding content from updating moving cursors. A
@@ -35,8 +35,8 @@ change while constructing current cursor geometry
 
 <!-- owner-only:start -->
 Owner terminology: “the Rune move” names a renderer-migration topic in the
-class brief. The verified source predates its outcome: on `edge`, Rune is
-Venus's only native host (`eon-yp6vg.54`), and no release ships it yet. The
+class brief. The verified source predates its outcome: from v0.2.0, Rune is
+Venus's only native host (`eon-yp6vg.54`). The
 renderer you inspect here imports wgpu/glyphon and declares winit/wgpu
 dependencies. Claims about the Rune host need their own source and proof
 ([venus/src/render.rs:10](../../venus/src/render.rs),

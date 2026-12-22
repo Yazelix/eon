@@ -45,10 +45,8 @@ that number. A stage change updates that constant together with the Cargo
 version only at the explicitly authorized release cut:
 `ReleaseStage::Alpha`, `ReleaseStage::Beta`, or `ReleaseStage::Stable`. The bar
 shows `EON α0.1.24`, `EON β0.2.0`, or `EON 1.0.0`, respectively; CLI version
-output keeps its numeric form. v0.2.0 is Eon's first beta. Its cut requires
-the release owner's explicit go-ahead. The signing key, release workflow and
-download instructions are prepared for that cut. Download commands require
-publication. `eon-igae` holds the scope for the beta release.
+output keeps its numeric form. v0.2.0, published on
+2026-12-22, is Eon's first beta.
 1.0.0 has no scheduled date: user reports, not a plan, decide when it comes.
 Orbit, Venus and Eon Runtime keep their own package versions, and EONW its
 protocol version, as compatibility identities.
@@ -58,7 +56,7 @@ A release bumps the product version, tags that commit `vX.Y.Z`
 ([Git Workflow](AGENT-RULES.md#git-workflow)). The earlier
 `linux-alpha-2026-10-14` tag is version 0.1.0, and the first numbered
 release is `v0.1.1`. Installing without Nix is a delivery milestone, not a
-stage; publishing it gates beta.
+stage.
 Eon's product version is bumped at least whenever EONW's protocol version
 changes, so one version never names builds that cannot control each other
 (`eon-7sjm`, decided 2026-10-24).
@@ -230,8 +228,9 @@ Silicon macOS. Build and runtime proof there remain pending. Set
 [`[editor] command`](CONFIGURATION.md#editor) in `config.toml`, for example
 `command = ["nvim"]` under `[editor]`. With the setting unset, Eon uses the
 `VISUAL` or `EDITOR` value inherited when the window starts. Desktop launches
-may have neither variable. Use Nix to upgrade the profile entry. Support for
-this variant in `eon update` is tracked in `eon-igae.17.4`.
+may have neither variable. For a profile entry from
+`github:eonterm/eon/main#no-helix` or its `edge` counterpart,
+[`eon update --install`](USAGE.md#update) upgrades this variant.
 
 On Apple Silicon macOS the same package contains
 `Applications/Eon.app`, with its version, Eon icon, launch dispatcher and
