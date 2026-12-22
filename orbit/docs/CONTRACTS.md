@@ -1206,7 +1206,8 @@ superseded preview (ORB-C8).
     - Laws [`lease_authority_follows_its_contract`](../LAWS.bend) and
       [`lifecycle_follows_its_contracts`](../LAWS.bend) (`orbit-laws`)
     - Workspace suite
-    - Eon consumes management v2 in this repository.
+    - Eon consumed management v2 in this repository at the
+      `eon-agent-sidebar-yx8.5` commit.
     - Both lifecycle checks passed on macOS for the previous Rust server; the
       managed run's `/proc` check that the PTY child inherits no Orbit
       listener is Linux-only.

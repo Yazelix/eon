@@ -2357,8 +2357,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     The pane runs the configured editor argv with FILE's absolute path appended
     as its last argument, preserving raw Unix bytes. The result names the popup
     or pane that shows FILE. Editor argv and sockets are runtime policy and do
-    not cross EONW. EONW v44 distinguishes this edit result from earlier builds
-    that assume pane creation.
+    not cross EONW. The current EONW protocol distinguishes this edit result
+    from earlier builds that assume pane creation.
   - `eon pane create [--json] -- COMMAND [ARGS...]`, run from an Eon terminal,
     opens a new pane exactly where `pane create` would for that caller, with
     the tab directory as its working directory, running COMMAND and its
@@ -3009,8 +3009,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   fzf list of the popup's window's sessions (EON-C33's picker); Commands >
   Switch session runs the same list in the Commands popup. Each row shows
   the session's name, or its `sN` when unnamed, its tab count, and
-  ` · needs input` when its EONW v44 `attention` is needs input. Rows run by
-  EONW v44 `recency`, most recently shown first, with the shown session last
+  ` · needs input` when its EONW `attention` is needs input. Rows run by
+  EONW `recency`, most recently shown first, with the shown session last
   and marked ` · shown`, and the query matches only that name or `sN`. Enter on the highlighted row,
   including on an empty query, runs `eon session switch sN` once the CLI
   has checked again that the `sN` is live; otherwise it changes nothing and
@@ -4138,9 +4138,10 @@ popup or automatic tutorial launch.
     where `window` is the non-null EON-C23 ID of the accepted generation.
     A routed reply follows the selected launcher's contract.
     `accepted:true` confirms that the supervisor accepted the request. On
-    EONW v44, `replaced:null` and `config_reloaded:null` mean this reply does
-    not confirm Venus replacement or configuration rereading; neither null
-    means false. A supervisor implementing `eon-u199d.3` replaces Venus with
+    the current EONW protocol (EON-C10), `replaced:null` and
+    `config_reloaded:null` mean this reply does not confirm Venus
+    replacement or configuration rereading; neither null means false. A
+    supervisor implementing `eon-u199d.3` replaces Venus with
     current configuration arguments on success. Earlier supervisors still
     accept without rereading configuration at the same executable path;
     those windows need one move to a fresh window for this fix. The CLI's text
@@ -7390,9 +7391,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - Exit 2: invalid arguments.
   - No failure carries terminal content.
 - **Owner:**
-  - Eon Runtime: policy, target resolution, the EONW v26 request (v33 for
-    `history`, v34 for `--edit`), the Scrollback popup (EON-C10) and the CLI
-    projection;
+  - Eon Runtime: policy, target resolution, the EONW request (introduced in
+    v26, in v33 for `history` and in v34 for `--edit`), the Scrollback popup
+    (EON-C10) and the CLI projection;
   - Orbit: ORB-C17.
 - **Boundary:** None of the following:
   - styles, streaming or waiting (eon-cli-action-discovery-ogzi), and

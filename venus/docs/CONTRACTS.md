@@ -214,7 +214,7 @@ re-proved when that platform or feature is next touched.
   status and native clipboard owners project them. Linux `gio open` on the host
   PATH dispatches the exact URI as one argument to the desktop's registered
   handler. One launch runs at a time with a ten-second dispatcher deadline.
-- **Consumes:** Orbit `ORB-C6` through ORBF v2 / ORBS v13.
+- **Consumes:** Orbit `ORB-C6` through canonical ORBF/ORBS.
 - **Boundary:** No detection of other schemes, other bare hosts, file paths, or
   a URL whose start is above the visible rows; no file/custom-scheme opening,
   URI rewrite beyond the `http://` prefix of a loopback target, browser
@@ -320,7 +320,7 @@ re-proved when that platform or feature is next touched.
   or accessibility state.
 - **Owner:** Venus Scene, renderer, and cursor-animation state; Orbit retains
   terminal and cursor authority.
-- **Consumes:** Orbit `ORB-C4` and `ORB-C6` through canonical ORBF v2 / ORBS v13
+- **Consumes:** Orbit `ORB-C4` and `ORB-C6` through canonical ORBF/ORBS
   and the in-tree `orbit-protocol` 0.1.0.
 - **Boundary:** Fractional/HiDPI native quality remains outside the proof.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`
@@ -401,7 +401,7 @@ re-proved when that platform or feature is next touched.
   requested for that geometry.
 - **Owner:** Venus native input and geometry owners, and its native-effects
   boundary; Orbit encodes terminal behavior.
-- **Consumes:** Orbit `ORB-C5` through canonical ORBS v13.
+- **Consumes:** Orbit `ORB-C5` through canonical ORBS.
 - **Boundary:** Letter, digit and punctuation keys stay physical, so letter
   shortcuts stay layout-independent, and keymaps that place letters on
   unrelated keycodes (some virtual keyboards) remain unsupported for chords.
@@ -490,7 +490,7 @@ re-proved when that platform or feature is next touched.
 - **Owner:** Venus connection/retry and native event-loop lifecycle; Orbit owns
   Session survival.
 - **Consumes:** Orbit `ORB-C1`, `ORB-C3`, `ORB-C4`, and `ORB-C7` through canonical
-  ORBS v13.
+  ORBS.
 - **Boundary:** Broader Linux compositor coverage remains unproved.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, with the `eon-10qt`
   commit for output-burst backpressure
@@ -540,7 +540,7 @@ re-proved when that platform or feature is next touched.
   presented input. If Venus cannot encode ordinary input, it shows a bounded
   notice and leaves the current attachment usable.
 - **Owner:** Venus connection state, notice projection, and renderer lifecycle.
-- **Consumes:** Orbit `ORB-C3`, `ORB-C4`, and `ORB-C7` through canonical ORBS v13.
+- **Consumes:** Orbit `ORB-C3`, `ORB-C4`, and `ORB-C7` through canonical ORBS.
 - **Boundary:** Compositor title-bar visibility and broader Linux compositor
   proof remain outside the accepted slice.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`
@@ -1071,7 +1071,7 @@ re-proved when that platform or feature is next touched.
     is false, the close is sent at once.
     A Stack's Close button always asks first, whatever the Stack runs, however
     many panes it holds and whatever the `--warning-close-last-tab` launch
-    argument is. It sends one EONW v44 column close (EON-C8) naming that
+    argument is. It sends one EONW column close (EON-C8) naming that
     column's expanded `pN` with no consent, which stops nothing, and when
     Runtime answers `Confirm` Venus shows the close prompt worded from that
     answer alone. For the end `column`: "Close Stack N?" ("Close Stack?" with
@@ -1179,7 +1179,7 @@ re-proved when that platform or feature is next touched.
   semantic pane labels and pins; Orbit owns terminal metadata and Session lifetime.
 - **Consumes:** Eon `EON-C10`, `EON-C17`, `EON-C18`, canonical EONW through the
   in-tree `eon-workspace-protocol` 0.1.0, and Orbit terminal presentation in
-  ORBS v13 through the in-tree `orbit-protocol` 0.1.0.
+  canonical ORBS through the in-tree `orbit-protocol` 0.1.0.
 - **Boundary:** Other Linux Wayland compositors remain outside the current
   proof.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`
@@ -1940,7 +1940,7 @@ re-proved when that platform or feature is next touched.
   catalog, geometry settings, commands, cwd, popup/tab lifecycle, selection,
   action admission and cleanup. Orbit owns terminal Sessions and PTYs.
 - **Consumes:** Canonical EONW through the in-tree `eon-workspace-protocol`
-  0.1.0; ORBF v2 / ORBS v13 through the in-tree `orbit-protocol`.
+  0.1.0; canonical ORBF/ORBS through the in-tree `orbit-protocol`.
 - **Boundary:** No local command launch, chooser-mode recognition, cwd or
   dismissal policy, second schema, compatibility negotiation, Eon runtime
   activation, or additional platform.
@@ -2543,8 +2543,8 @@ re-proved when that platform or feature is next touched.
   PATH lookup.
 - **Owner:** Venus owns native key capture, help, command invocation, and local
   failure notice. Eon owns `EON_NEW_WINDOW_EXECUTABLE` and all window policy.
-- **Consumes:** EON-C23 and canonical EONW; Orbit ORBF v2 / ORBS v13 remains the
-  unchanged terminal owner.
+- **Consumes:** EON-C23 and canonical EONW; Orbit through canonical ORBF/ORBS
+  remains the unchanged terminal owner.
 - **Boundary:** This creates another Venus process and Eon window, not a
   second view of an Orbit terminal or a multi-window Venus event loop. The
   composed macOS product remains unproved.
@@ -2743,7 +2743,7 @@ re-proved when that platform or feature is next touched.
   admitted under VEN-C8 and VEN-C20, Alt+G and Alt+Shift+G work under `Off` too.
 - **Trigger:**
   - Alt+Shift+H when admitted (VEN-C8, VEN-C20);
-  - a new EONW v32 snapshot;
+  - a new EONW snapshot;
   - the pointer, keyboard or AccessKit acts on the sidebar;
   - the window is resized.
 - **Result:**
@@ -2960,7 +2960,7 @@ re-proved when that platform or feature is next touched.
   (`quota_refresh_and_workspace_failures_preserve_structure`); a change in the
   sidebar's visibility resizes the columns as Layout says. VEN-C8 and EON-C8
   carry this clause.
-- **Consumes:** EONW v32 attention records. The app-to-artwork mapping is
+- **Consumes:** Canonical EONW attention records. The app-to-artwork mapping is
   Venus-owned presentation, shared by sidebar and attention inbox rows;
   it does not reuse quota-provider identity.
 - **Boundary:**
@@ -3374,7 +3374,7 @@ re-proved when that platform or feature is next touched.
   `sidebar` value.
 - **Trigger:**
   - Alt+Q when bound (VEN-C20) and unlocked (VEN-C8);
-  - a new EONW v32 snapshot while the inbox is open;
+  - a new EONW snapshot while the inbox is open;
   - the pointer, keyboard or AccessKit acts on the inbox;
   - the window is resized.
 - **Result:**
@@ -3429,7 +3429,7 @@ re-proved when that platform or feature is next touched.
   - **Venus** owns the inbox's open state, filter, highlight, scene, rendering, input and
     accessibility.
   - **Eon** owns the queue, its order and classes, and the jump (EON-C31).
-- **Consumes:** EONW v32 (`attention_queue`, `workspaces`) and the agent sidebar's row
+- **Consumes:** Canonical EONW (`attention_queue`, `workspaces`) and the agent sidebar's row
   presentation (VEN-C30).
 - **Boundary:** no sorting, text search, multi-select, previews, notifications, kept filter, or
   Runtime state for opening. EON-C20 allows release of Alt+Q. Remapping it remains
