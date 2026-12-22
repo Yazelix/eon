@@ -688,7 +688,6 @@ fn split_hard_break_carry<'t>(
     }
     let at = |x, y| terminal.grid_ref(Point::Screen(Coordinate { x, y })).ok();
     let row = |y| at(0, y)?.row().ok();
-    let is_cont = |y| row(y)?.is_wrap_continuation().ok();
     let is_spacer =
         |r: GridRef<'_>| Some(r.cell().ok()?.wide().ok()? == GhosttyCellWidth::SpacerHead);
     let pos = |r| terminal.point_from_grid_ref(r, Space::Screen).ok()?;
@@ -727,10 +726,18 @@ fn split_hard_break_carry<'t>(
         }
         let y = first_y.checked_add(u32::try_from(offset).ok()?)?;
         if let Some(y_prev) = prev
-            && is_cont(y)?
+            && row(y)?.is_wrap_continuation().ok()?
         {
             let prev_wrapped = row(y_prev)?.is_wrapped().ok()?;
-            if !(y_prev + 1..y).try_fold(prev_wrapped, |ok, m| Some(ok && is_cont(m)?))? {
+            let mut connected = prev_wrapped;
+            for m in y_prev + 1..y {
+                if !connected {
+                    break;
+                }
+                let blank = row(m)?;
+                connected = blank.is_wrap_continuation().ok()? && blank.is_wrapped().ok()?;
+            }
+            if !connected {
                 splits.push((y_prev, y, prev_wrapped));
             }
         }
@@ -1085,7 +1092,7 @@ fn mark(rows: &mut [Row], marks: &[Marks], below: Below) {
         }
         text |= last_kept.is_some();
         kept = last_kept.is_some() || (!breaks && kept);
-        carry = row.wrap_continuation && (kept || (!has_text && carry));
+        carry = row.wrap_continuation && (kept || (!has_text && row.wrapped && carry));
     }
 }
 
@@ -2292,6 +2299,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn blank_continuation_ending_a_wrap_drops_trailing_blanks() {
+        let mut terminal = Terminal::new(4, 4).unwrap();
+        terminal.vt_write(b"ABCDE\x1b[?2J\x1b[HAB\x1b[3r\x1b[4;4Habcdef");
+        let history = crate::history::read(&terminal, 0).unwrap().text;
+        select(&terminal, (0, 0), (3, 3));
+        let copy = format_selection(&terminal).unwrap();
+        assert_eq!([history, copy], ["AB\nbcdef"; 2]);
+        let mut extractor = FrameExtractor::new(false).unwrap();
+        let frame = extractor.frame(1, &terminal).unwrap();
+        assert_eq!(masks(&frame), ["##", ".", "####", "#"]);
     }
 
     #[test]

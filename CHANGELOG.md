@@ -21,6 +21,8 @@ names the old key and its replacement.
 - Alternate-screen history reads now return only the live area. After a screen
   erase, they no longer include erased rows, repeat a character or lose the
   last line.
+- Fixed extra spaces in history and copied text when a blank row ends a
+  wrapped line. Selection highlights now omit those spaces too.
 
 ## v0.2.0 (2026-12-21)
 
