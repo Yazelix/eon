@@ -23,6 +23,8 @@ names the old key and its replacement.
   last line.
 - Fixed extra spaces in history and copied text when a blank row ends a
   wrapped line. Selection highlights now omit those spaces too.
+- Fixed terminal frames that still marked a row as continuing the one above
+  after characters on the preceding row were deleted or erased.
 
 ## v0.2.0 (2026-12-21)
 

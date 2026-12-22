@@ -377,7 +377,13 @@ impl FrameExtractor {
         for y in 0..rows {
             fit.size.add_row().map_err(|_| errno(libc::EOVERFLOW))?;
             let row = row_iter.next().ok_or_else(|| errno(libc::EPROTO))?;
-            let raw_row = row.raw_row().map_err(|_| errno(libc::EIO))?;
+            // Ghostty can clear this row's continuation without marking it dirty
+            // when the previous row unwraps, leaving the render snapshot stale.
+            let at = Point::Viewport(Coordinate { x: 0, y: y.into() });
+            let raw_row = terminal
+                .grid_ref(at)
+                .and_then(|r| r.row())
+                .map_err(|_| errno(libc::EIO))?;
             let range = row.selection().map_err(|_| errno(libc::EIO))?;
             let (mut last_written, mut last_kept) = (None, None);
             let mut cell_iter = self.cells.update(row).map_err(|_| errno(libc::EIO))?;
@@ -1997,6 +2003,39 @@ mod tests {
         assert!(reflowed.rows.iter().filter(|row| row.wrapped).count() >= 2);
         assert!(cells().any(|cell| cell.style.protected));
         assert!(cells().any(|cell| cell.hyperlink == "https://example.test"));
+    }
+
+    #[test]
+    fn reused_frames_clear_the_continuation_when_the_previous_row_unwraps() {
+        let flags = |row: &Row| (row.wrapped, row.wrap_continuation);
+        let cases = [
+            ("abc", "\x1b[P"),
+            ("abc", "\x1b[K"),
+            ("abc", "\x1b[2K"),
+            ("a界", "\x1b[2K"),
+        ];
+        let results = cases.map(|(input, edit)| {
+            let mut terminal = Terminal::new(2, 2).unwrap();
+            terminal.vt_write(input.as_bytes());
+            terminal.vt_write(b"\x1b[H");
+            let mut extractor = FrameExtractor::new(false).unwrap();
+            let before = extractor.frame(1, &terminal).unwrap();
+            assert!(before.rows[0].wrapped && before.rows[1].wrap_continuation);
+
+            if input == "a界" {
+                assert_eq!(before.rows[0].cells[1].width, CellWidth::SpacerHead);
+            }
+            terminal.vt_write(edit.as_bytes());
+            let reused = extractor.frame(2, &terminal).unwrap();
+            let mut fresh = FrameExtractor::new(false).unwrap();
+            let fresh = fresh.frame(2, &terminal).unwrap();
+            let direct = direct_row(&extractor, &terminal, 1, 2);
+            assert!(!reused.rows[0].wrapped);
+            reused.encode().unwrap();
+            assert_eq!(fresh.rows[1], direct);
+            (flags(&reused.rows[1]), flags(&direct))
+        });
+        assert_eq!(results, [((false, false), (false, false)); 4]);
     }
 
     /// A frame's scroll position follows libghostty's viewport through output
