@@ -11,13 +11,12 @@ your attention. Detach when you step away and come back to the same terminals.
 
 ### Linux, without Nix
 
-For x86_64 Linux on native Wayland. The signed installer will be available
-once v0.2.0 is published. Use Nix below today.
+For x86_64 Linux on native Wayland. v0.2.0 is published with a signed installer.
 
 <details>
 <summary>Signed installer commands</summary>
 
-The Linux archive and static installer will be available as
+The Linux archive and static installer are available as
 [GitHub release assets](https://github.com/eonterm/eon/releases), with SHA-256
 checksums signed by the Eon release key and GitHub build attestations for the
 archive, its source companion, the installer and the checksum file. Your system
@@ -181,8 +180,8 @@ eon window stop ID       # end one window's terminals
 
 ## Status and limits
 
-v0.2.0 is Eon's first beta, cut only on the release owner's explicit go-ahead.
-The release signing key and Linux install route are prepared for it.
+v0.2.0 is Eon's first beta, published on 2026-12-22 with a signed Linux
+installer.
 Until the macOS launch or the first public announcement, whichever comes
 first, releases may change commands, configuration and behavior. See
 [Upgrades and compatibility](docs/DISTRIBUTION.md#upgrades-and-compatibility)
@@ -193,7 +192,7 @@ The **Planned** column below records intent only, with no dates or promises.
 | Works today | Being wired up | Planned |
 |---|---|---|
 | Native x86_64 Linux Wayland workspace (`wgpu` on Vulkan): multiple sessions per window (`Alt+Shift+S`), project tabs, up to four columns per tab, persistent Orbit terminals, `Alt+Shift+D` detach and `eon window attach`. On `edge`, [Venus](venus/README.md) uses Rune as its sole native host. Releases through `v0.1.29` use the earlier direct Winit host ([Architecture](docs/ARCHITECTURE.md#product-boundary)). | **Apple Silicon macOS 14+ preview (Nix-only):** [EON-C7](docs/CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos) records the native receipts and open proof. Known gaps are listed below. | **SSH remote workspaces:** a local Eon window driving terminals, editor and agents on a headless Linux server. First milestone after beta ([Remote access](docs/ARCHITECTURE.md#remote-access)). |
-| Agents sidebar, attention inbox (`Alt+Q`), `Alt+G` attention walk across sessions, background-work tracking and Linux desktop attention notices (`[attention] notify`). | **Nix-free Linux installer and signed archive:** prepared for v0.2.0, Eon's first beta. Earlier archives were checked on Fedora 44 and Ubuntu 26.04 VMs under Sway. Release-asset qualification is pending ([installer limits](docs/INSTALLER.md#limits-of-the-published-install)). | **0.x upgrade compatibility guarantee ([EON-C37](docs/CONTRACTS.md#eon-c37--upgrades-within-0x)) and in-place updates:** the guarantee starts at the public announcement. Today, existing windows stay on their older build after an update. |
+| Agents sidebar, attention inbox (`Alt+Q`), `Alt+G` attention walk across sessions, background-work tracking and Linux desktop attention notices (`[attention] notify`). | **Nix-free Linux installer and signed archive:** published with v0.2.0, Eon's first beta. Earlier archives were checked on Fedora 44 and Ubuntu 26.04 VMs under Sway. Release-asset qualification is pending ([installer limits](docs/INSTALLER.md#limits-of-the-published-install)). | **0.x upgrade compatibility guarantee ([EON-C37](docs/CONTRACTS.md#eon-c37--upgrades-within-0x)) and in-place updates:** the guarantee starts at the public announcement. Today, existing windows stay on their older build after an update. |
 | Pinned Helix, Yazi, LazyGit, Nushell, Starship, Zoxide and Anima, with per-tab Files, Git, Editor, Agent, Commands and Scrollback popups plus `eon tutor` lessons. | **Managed agent admission (`eon agent`, Linux preview):** Linux-only CLI for admitting interactive and headless agent runs against live quota and project caps ([Agent commands](docs/USAGE.md#agent-commands), [EON-C40](docs/CONTRACTS.md#eon-c40--managed-agent-admission-and-execution)). Preview: commands, flags and `agent.toml` keys may change in any release. | **Worktree tabs ([EON-C42](docs/CONTRACTS.md#eon-c42--worktree-tabs)):** creating, listing and removing Git worktree tabs directly through `eon tab create --worktree` and `eon worktree`. |
 | Eon Bar with Codex and Claude [quota](docs/CONFIGURATION.md#agent-quota) chips (Google opt-in via `agy`), system chips, clock, bottom shortcut hints and `Alt+/` Shortcuts viewer. | **Desk-style agent orchestration workflows (experimental):** multi-agent coordination on top of `eon agent`, slot scheduling and `eon events` for supervising worker fleets from one host. Experimental: workflows and surfaces may change without a deprecation period. CHANGELOG still names each change. | **Full macOS support and notification sounds:** closing Apple Silicon preview gaps (physical Retina, physical Finder and Dock clicks, second display, VoiceOver, macOS notices) and Linux sound playback where compositors mute theme hints. |
 | Scriptable `eon` CLI (`eon session --json`, `eon pane read`/`send`, `eon events`, `eon keys`, `eon update --check`/`--install`, `eon window reload`, `eon import nova`) and embedded `eon --skill`. | **Full desktop re-proof:** installed checks cover headless Sway and a brief COSMIC launch. Full COSMIC proof remains pending. | **Schema-aware config editing ([EON-C44](docs/CONTRACTS.md#eon-c44--configuration-schema-and-named-key-editing)) and verified tutor checks:** named-key editing through Ratconfig and optional verification for `eon tutor`. |

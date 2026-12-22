@@ -218,8 +218,7 @@ runtime commands, configuration paths, and detach behavior live in the Eon
 binary rather than the Nix wrapper.
 
 Install Eon without Helix from the same flake with `nix profile add .#no-helix`.
-Use `github:eonterm/eon/main#no-helix` from v0.2.0 or
-`github:eonterm/eon/edge#no-helix` before that release. This variant is
+Use `github:eonterm/eon/main#no-helix` for the latest release. This variant is
 available through Nix on x86_64 Linux. Its Nix output evaluates on Apple
 Silicon macOS. Build and runtime proof there remain pending. Set
 [`[editor] command`](CONFIGURATION.md#editor) in `config.toml`, for example

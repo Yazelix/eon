@@ -19,9 +19,8 @@ commands are unnecessary on the target machine. `ssh-keygen`, `curl` and
 
 ## Install a release
 
-The commands below are prepared for v0.2.0, Eon's first beta. Its cut requires
-the release owner's explicit approval, and these commands require that release
-to be published.
+The commands below install v0.2.0, Eon's first beta, from its published GitHub
+release.
 
 A release's directory, `https://github.com/eonterm/eon/releases/download/vVERSION/`,
 holds the exact archive `eon-VERSION-x86_64-linux.tar.zst`, the installer,
