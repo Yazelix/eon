@@ -433,7 +433,12 @@ Nix-free archive and installer on GitHub releases (approved by Lucca,
 managed-agent core `rota-cli` on crates.io is approved (Lucca, 2026-11-16,
 `eon-eon-agent-lr8sx.40`) as a separate product, not an Eon channel: it does
 not consume Eon's component manifest, and its packaged `Cargo.lock` is its own
-version graph (EON-C40). Nix stays
+version graph (EON-C40). The standalone Orbit libraries `eon-orbit-protocol`
+and `eon-orbit-client` (`Apache-2.0`) are likewise their own product, not an
+Eon channel (ORB-C19, eon-desk under Lucca's delegation, 2026-12-21,
+`eon-9ef7p`). They do not consume Eon's component manifest and need no EON-C6
+exemption. The `eon-orbit` server and its Nix output stay in Eon's shared
+graph. Publishing either crate needs Lucca's explicit go. Nix stays
 the one composition channel: it builds the Nix-free archive from the same
 component graph. Keep runtime ownership distribution-neutral:
 Nix may supply store paths as opaque component launch inputs, but Eon code must

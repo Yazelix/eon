@@ -41,7 +41,8 @@ that budget under its own bound (ORB-C16).
 
 ORBS v7 through v16 are breaking, exact-version boundaries with no
 compatibility window or adapter. Orbit's real-PTY and lifecycle tests, Venus,
-Eon Runtime and Eon consume the canonical crate in this repository.
+Eon Runtime and Eon consume the canonical crate in this repository. Outside
+embedders are a further consumer class under ORB-C19.
 ORBS v15 carries ORBF v3, including ORB-C16's graphics, and adds a direction
 to the host-selection tick (ORB-C8 and ORB-C9). ORB-C16's PTY pixel size
 rule keeps its wire representation. ORBS v16 adds the typed failure for a
@@ -50,7 +51,9 @@ superseded preview (ORB-C8).
 ## ORB-C1 — Session survival across client loss
 
 - **Status:** Proved
-- **Consumer:** One local graphical client attached to a running Orbit Session.
+- **Consumer:** One local graphical client, or one local terminal embedder
+  through ORB-C19, attached to a running Orbit Session. ORB-C19 holds the
+  embedder's open proof.
 - **Trigger:** The client disconnects and a later client attaches.
 - **Result:**
   - The PTY and foreground process remain live while Orbit remains running.
@@ -82,6 +85,8 @@ superseded preview (ORB-C8).
     - Workspace suite
     - On macOS the stale-socket check passed for the previous Rust server; the
       transient PTY EIO check is Linux-only.
+  - Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
+    `eon-9ef7p.2`: a terminal embedder in Consumer. The Result is unchanged.
 
 ## ORB-C2 — Sole terminal-state authority
 
@@ -2000,6 +2005,118 @@ superseded preview (ORB-C8).
   (Child A of `eon-tlam2`). Use the indexed visible-text, history, lease-input,
   management codec and Bend law checks. Advance the proof revision once the
   v11 results are recorded.
+
+## ORB-C19 — Standalone embedder distribution
+
+- **Status:** Planned
+- **Consumer:** A local outside Rust embedder.
+- **Trigger:** Installing the server, depending on the libraries, launching or
+  attaching to a session, detaching, or exiting.
+- **Result:**
+  1. **Separate product.** The library crates `eon-orbit-protocol` and
+     `eon-orbit-client`, both `Apache-2.0`, publish from `orbit/` in this
+     repository and nowhere else. They ship together as a separate product for
+     outside embedders, following the `rota-cli` precedent (EON-C40), and need
+     no EON-C6 exemption. An outside app can build either library with plain
+     `cargo build` on Linux and macOS using a Rust toolchain alone, without
+     Nix, a native toolchain or a `build.rs` build script. The server ships as
+     the `eon-orbit` binary through the Nix outputs `packages.<system>.orbit`
+     and `devShells.<system>.orbit` on every product target. The server and
+     its standalone Nix output remain in the shared Eon component graph under
+     EON-C6.
+  2. **Exact versions.** Each crate minor version names exactly one
+     ORBS/ORBF/ORBM triple. The crate-to-server table records compatible Eon
+     server releases and the launch CLI from clause 8. There is no adapter and
+     no compatibility window.
+  3. **Version mismatch.** A mismatch is a typed client error and never a
+     guessed decode. An ORBS v16 server that decodes an arriving peer's
+     handshake and finds an unsupported version drops the connection with no
+     bytes. A connection that closes with no bytes before `Attached` is
+     `Error::Refused`, and the crate promises no server revision number in
+     that case, because the server sends none. A connection that arrives while
+     another peer is still negotiating receives Busy before Orbit reads its
+     version. When a header does arrive, it determines the typed error:
+     `Error::Busy` for Busy in the client's own revision, or
+     `Error::Protocol(UnsupportedVersion { version })` for any header of
+     another revision.
+  4. **Attachment.** Outside clients get ORB-C3's attachment to a run without
+     management. They use a UID-owned real mode-0700 socket parent and a
+     non-reserved basename. Both launch and connect reject names beginning
+     with ASCII `~` before touching the endpoint. A caller handing over an
+     already-connected stream validates the address and peer according to its
+     own policy before the handshake.
+  5. **Exclusive launch.** A successful launcher returns only after observing
+     a new listening socket identity and checking that its own child has not
+     exited. The caller must exclusively coordinate all launchers and pathname
+     publishers for that endpoint from before the initial identity read until
+     launch returns, with no unrelated pathname replacement or mutation in
+     that interval. Concurrent launch of the same endpoint, including by other
+     programs, is outside the client guarantee, because identity polling can
+     mistake a competing publisher's socket for this child's. ORB-C1 still
+     governs the host's concurrent claims. The caller retains responsibility
+     for later pathname changes. The launcher never consumes an attachment to
+     probe readiness.
+  6. **Survival.** On both product targets, a successfully launched server
+     survives dropping the launch handle or attachment, ordinary embedder exit,
+     and hangup of the embedder's controlling terminal, because the launcher
+     isolates it from that hangup. The guarantee excludes the session's own
+     end, when its command exits, as well as independent external shutdown and
+     host termination. A later attachment reaches the same session while the
+     server remains running. Restart persistence remains outside ORB-C1.
+  7. **Reaping.** While the embedder lives, the launcher reaps its exited
+     server without requiring the caller to hold a handle or poll. The caller
+     must leave this child available for the launcher's wait, with no competing
+     child waiter, SIGCHLD auto-reaping or disposition change, and launches an
+     ordinary same-user compatible `eon-orbit` executable. After embedder exit,
+     normal OS reparenting owns reaping. A returned PID is informational and
+     may be reused after exit.
+  8. **Launch CLI.** Each client minor version relies on the unmanaged CLI
+     `eon-orbit serve SOCKET -- COMMAND`, with COMMAND and its arguments passed
+     as an argv vector. Omitting the command or passing an empty argv omits
+     `-- COMMAND` and uses Orbit's default shell, `$SHELL` or `/bin/sh` if
+     unset. The crate-to-server table versions this CLI alongside the triple
+     and names compatible server releases. A server that rejects these
+     arguments and exits before readiness returns `Error::Exited(ExitStatus)`.
+     An incompatible change to the relied-on CLI requires a client
+     minor-version bump and an updated table.
+- **Important failures:**
+  - Busy, refused or incompatible handshake, bad address, startup exit, socket
+    observation failure, timeout, and reaper startup failure are explicit
+    errors.
+  - After spawning, every unsuccessful launch, including a polling or
+    reaper-thread startup failure, kills its own child if still live and waits
+    for it before returning. It never kills a competing server or removes an
+    unrelated socket.
+  - The timeout bounds readiness polling, and cleanup may finish after it.
+- **Owner:** Orbit. Its protocol crate, `orbit-protocol` until `eon-9ef7p.4`
+  renames it, owns wire values. Its client crate owns launch and attachment.
+  The launcher owns only its direct server child, and the host retains its PTY
+  and worker containment obligations.
+- **Consumes:** ORB-C1 survival, ORB-C3 admission without management,
+  ORB-C4 frames, and ORB-C10 terminal identity, all unchanged.
+- **Boundary:** The exact triple and the versioned launch CLI define
+  compatibility. Outside clients get no management and no ORB-C17 reads. A
+  crates.io server is excluded (`eon-9ef7p.6`). Stability: the documented API
+  of the two crates (excluding `orbit_protocol::management`), the ORBS and ORBF
+  versions that API speaks, the standalone Orbit Nix outputs, and
+  `eon-orbit serve SOCKET -- COMMAND` (also with the command omitted) on a
+  socket the outside caller owns are Experimental on x86_64 Linux and
+  aarch64-darwin. ORBM, `orbit_protocol::management`, EONW, every other
+  component argument, and the socket paths, sockets and terminals that Eon
+  itself runs stay Internal. ORBM appears in the triple only as a
+  compatibility-table entry.
+- **Proof:** none
+  - Approved on 2026-12-21 by eon-desk under Lucca's delegation, with the
+    `Apache-2.0` license decided by Lucca (`eon-9ef7p.2`).
+- **Open proof:**
+  - `eon-9ef7p.3`: the `orbit-standalone-package` check, and native
+    `nix build .#orbit` and `nix develop .#orbit` records on both targets.
+  - `eon-9ef7p.4`: the client unit tests, the `orbit-client-embed` real-PTY
+    check, both examples, and the packaged-tarball build and dry-run records.
+  - `eon-9ef7p.5`: both example smokes and the exact-revision outside-project
+    trial on both targets.
+  - Clean registry builds of the published versions, after Lucca approves
+    crates.io publication.
 
 ## Focused terminal conformance corpus
 

@@ -1493,6 +1493,8 @@ Raw wire frames (`EONW`, `ORBS`, `ORBF`, `ORBM`), component launch argv,
 Orbit socket paths, and runtime and state storage paths are INTERNAL: they may
 change in any release. Scripts and agents use `eon` commands, their `--json`
 output, local IDs and `--window ID`.
+[ORB-C19](../orbit/docs/CONTRACTS.md#orb-c19--standalone-embedder-distribution)
+names the Experimental exceptions for apps that embed Orbit outside Eon.
 
 Session inspection also carries `focus: {window_focused, target}` for the
 selected window, even when the inspected session is hidden. `window_focused`

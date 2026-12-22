@@ -6,6 +6,11 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- ORB-C19, standalone embedder distribution, is indexed as Planned, and ORB-C1
+  names a terminal embedder as a consumer (`eon-9ef7p.2`). ORBS and ORBF become
+  an Experimental interface for outside embedders. Orbit code and the ORBS,
+  ORBF and management wire protocols are unchanged.
+
 - Managed Orbit runs use ORBM and ORBR v11. Launch with `--management-v11`,
   a positive `terminal-N` ID, and a `run-…` ID. V11 refuses v10 messages,
   live records, and tombstones. ORBS stays v16 and ORBF stays v3

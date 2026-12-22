@@ -58,13 +58,17 @@ Product text uses these terms without requiring subsystem names. Each terminal
 has a `terminal-N` identity, which also names its Orbit socket
 (`terminal-N.sock`). In CLI JSON, `session` names a session and `terminal` a
 terminal; Orbit socket paths and raw EONW, ORBS, ORBF and ORBM frames are
-INTERNAL component interfaces that CLI output omits (EON-C10). Orbit calls one terminal's run a Session; Eon product text says
+INTERNAL component interfaces that CLI output omits (EON-C10).
+[ORB-C19](../orbit/docs/CONTRACTS.md#orb-c19--standalone-embedder-distribution)
+names the Experimental exceptions for apps that embed Orbit outside Eon.
+Orbit calls one terminal's run a Session. Eon product text says
 terminal. Protocol names remain unchanged.
 
 Documentation names the subsystems **Orbit**, **Venus** and **Eon Runtime**
 when ownership matters; engineering documentation may say **Eon orchestrator**,
-**Venus client**, and **Orbit terminal runtime**. Venus and Orbit are not
-additional public products.
+**Venus client**, and **Orbit terminal runtime**. Venus and the Orbit inside
+Eon are subsystems, not additional public products. The standalone Orbit
+libraries are a separate product for outside embedders (ORB-C19).
 
 Platform qualifiers describe Eon rather than Venus. Use **Eon for desktop** for
 the implemented desktop surface. If later surfaces are implemented, use **Eon

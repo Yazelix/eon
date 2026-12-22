@@ -2052,6 +2052,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   2026-12-11): Typed targets refuse stale or wrong-kind IDs.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed target proof remains open.
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
+  `eon-9ef7p.2`: the INTERNAL list excepts ORB-C19's standalone Orbit
+  interfaces.
 - **Consumer:** One local CLI or approved composition controlling a live Eon
   supervisor.
 - **Trigger:** The client submits one versioned session or supervisor-lifecycle
@@ -2172,8 +2175,10 @@ names its socket. CLI JSON names a session `session` and a terminal
     callers address windows with `--window ID`. Raw wire frames (`EONW`,
     `ORBS`, `ORBF`, `ORBM`), component launch argv, `EON_WINDOW_RUNTIME_DIR`,
     raw Orbit endpoint socket paths, and on-disk runtime/state storage paths
-    are **INTERNAL** interfaces with no external compatibility guarantee. It
-    uses the selected window's shown session. An EONW mismatch
+    are **INTERNAL** interfaces with no external compatibility guarantee.
+    [ORB-C19](../orbit/docs/CONTRACTS.md#orb-c19--standalone-embedder-distribution)
+    names the Experimental exceptions for apps that embed Orbit outside Eon.
+    Session control uses the selected window's shown session. An EONW mismatch
     follows EON-C11's Routing without changing caller
     validation or the command's target and authorization rules. Launch,
     lifecycle and local information commands retain their existing targeting.
@@ -7912,6 +7917,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   `eon-zj0fh` (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p`
   MUST #5): built-in popups stay out of the `user-` namespace and within 16
   entries, and the fixture pins them. User value and cost: see EON-C10.
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
+  `eon-9ef7p.2`: ORB-C19's standalone Orbit interfaces are experimental. User
+  value: outside apps can embed Orbit on a named tier. Cost of this amendment:
+  documentation only.
 - **Consumer:** People, scripts and agents that use Eon 0.x on x86_64 Linux on
   native Wayland and upgrade or roll back within 0.x.
 - **Trigger:** Installing a later 0.x release over an earlier one at or above
@@ -7942,6 +7951,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     experimental one may also go without a deprecation period. An internal one
     carries no promise: wire frames, component arguments, runtime and state
     paths, human-readable output, and anything no document lists.
+    [ORB-C19](../orbit/docs/CONTRACTS.md#orb-c19--standalone-embedder-distribution)
+    names the standalone Orbit interfaces that are experimental instead.
   - **Additive evolution.** A release extends a stable interface only with
     optional commands, flags, JSON fields and values, and settings whose
     defaults keep earlier behavior. JSON readers ignore fields and values

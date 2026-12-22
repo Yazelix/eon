@@ -4,8 +4,11 @@ ORBS carries exact-version session messages. ORBF carries complete terminal
 frames inside those messages; [`orbit-protocol`](../crates/protocol) owns both
 codecs.
 
-ORBS and ORBF frames are an INTERNAL, exact-version interface, not a public
-API; scripts use the `eon` CLI (EON-C10).
+The ORBS and ORBF versions that the standalone Orbit API speaks are an
+Experimental, exact-version interface for outside embedders under
+[ORB-C19](CONTRACTS.md#orb-c19--standalone-embedder-distribution).
+A peer of any other version is refused. ORBM and the sockets that Eon itself
+runs stay INTERNAL. Scripts that drive Eon use the `eon` CLI (EON-C10).
 
 ## Framing and validation
 
