@@ -719,7 +719,7 @@ fn heading_hide_sends_the_cli_actions() {
 }
 
 /// A one-tab snapshot whose columns hold the named panes, each column's first pane expanded.
-pub(super) fn stack_snapshot(columns: &[&[&str]]) -> Snapshot {
+pub(in crate::application) fn stack_snapshot(columns: &[&[&str]]) -> Snapshot {
     let mut snapshot = quit_snapshot();
     snapshot.tabs = vec![Tab {
         pending: false,

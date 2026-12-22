@@ -732,6 +732,8 @@ struct RuneWindow {
     cursor: Cell<Option<CursorIcon>>,
     applied_cursor: Cell<Option<CursorIcon>>,
     ime_area: Cell<Option<PhysicalCaretArea>>,
+    /// Whether the last view built since a change of terminal has the caret.
+    ime_caret: Cell<bool>,
 
     clipboard_writes: Cell<usize>,
 
@@ -1845,6 +1847,9 @@ struct Application {
     reading_paste: bool,
     /// A retired read keeps its slot until completion.
     paste_target: Option<(u64, u64)>,
+    /// Input-method text is refused from a change of terminal until `Ime::Enabled` arrives while
+    /// the last view has the new terminal's caret, which takes a drawn terminal first (VEN-C2).
+    ime_refused: bool,
     /// The selected terminal's presented identity, which pairs its input; column output
     /// repaints without changing it.
     presentation: PresentationState,
@@ -2024,6 +2029,7 @@ impl Application {
             attachments: 0,
             reading_paste: false,
             paste_target: None,
+            ime_refused: false,
             workspace_transport: None,
             workspace_model: WorkspaceModel::default(),
             input: InputState::default(),
@@ -3857,6 +3863,14 @@ impl Application {
         self.attachments += 1;
         self.presentation.terminal_presented = false;
         let same_endpoint = self.terminal.active_endpoint == endpoint;
+        if !same_endpoint {
+            self.ime_refused = true;
+            // The next frame then shows no caret, which turns the native text input off.
+            if let Some(state) = &self.window {
+                state.native.forget_draw();
+                state.native.ime_caret.set(false);
+            }
+        }
         // A terminal that stays visible in another column keeps its view; one that Orbit
         // still owes an ordered viewport response reattaches after the retry delay, giving
         // Orbit time to release this attachment first.
@@ -7039,7 +7053,21 @@ impl Application {
                 }
             }
             WindowEvent::Ime(event) => {
-                let allowed = self.terminal_ime_allowed();
+                // An earlier view's `Enabled` can arrive late. Another follows for this one.
+                if state.native.ime_caret.get() {
+                    match event {
+                        Ime::Enabled => self.ime_refused = false,
+                        // Unless AppKit spent it on marked text that came while the input was
+                        // off. The next frames turn it off and on, as after a layout change.
+                        Ime::Preedit(..) | Ime::Commit(_) if self.ime_refused => {
+                            state.native.forget_draw();
+                            self.presentation.invalidate();
+                            self.refresh_client_view();
+                        }
+                        _ => {}
+                    }
+                }
+                let allowed = self.terminal_ime_allowed() && !self.ime_refused;
                 if !ime_reaches_terminal(allowed, &event) {
                     return;
                 }

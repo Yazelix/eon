@@ -14,6 +14,13 @@ names the old key and its replacement.
   CPU temperature thresholds, of the critical temperature level, of the opt-in
   NVIDIA GPU chip, and of the level dots and red critical outline on a recorded
   package is still open. Behavior is unchanged (`eon-so8o.4`).
+- On Linux, old input-method text no longer blocks Enter just after you move to
+  another pane or tab. Text from the input method is refused until the new pane
+  is drawn and the input method starts there (`eon-u86b7`). Old text that
+  arrives after that start can still be accepted and can take the next Enter
+  (`eon-5dbow`). If the input method takes the Alt of a very fast second
+  shortcut, its letter is typed into the selected pane and the next Enter goes
+  there too (`eon-qg5co`).
 - Files in each Eon window now has its own Yazi DDS socket, so
   `eon files reveal PATH`, Files directory moves and `Alt+Z` keep working while
   another Eon version or another Yazi is running. Windows started before this

@@ -1525,6 +1525,9 @@ impl Host {
         let caret = window
             .filter(|window| window.drawn.get() & (1 << SELECTED) != 0)
             .and_then(|window| window.ime_area.get());
+        if let Some(window) = window {
+            window.ime_caret.set(caret.is_some());
+        }
         root.children(caret.map(|area| {
             let [x, y, w, h] = ime_rect(area, scale);
             rune::el().absolute(x, y).w(w).h(h).ime_cursor()

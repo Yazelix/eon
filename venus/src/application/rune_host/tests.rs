@@ -2496,6 +2496,146 @@ fn ime_caret_uses_logical_points_and_enables_with_a_hidden_cursor() {
     assert!(window.ime_area.get().is_none());
 }
 
+/// Every order of four events against a model of the native text input. Rune switches it as it
+/// draws a frame or gets focus, winit queues that, and earlier text can arrive while it is off.
+/// x: another terminal, a: attach, b: blur or focus, d: frame, c: covered frame, t: text,
+/// u: a view built but not drawn, l: another seat leaves. Only in rows, p: a preedit that is never
+/// committed, i: a commit with no preedit before it, r: the same terminal again. A frame's receipt
+/// comes with the next event, before its input, as `Host::begin` takes it.
+/// AppKit instead sends `Enabled` with the first marked text, even while the input is off.
+/// In a row with - the last text is refused. In any other a composition starts and is delivered.
+fn no_stale_text(mac: bool, rows: &str, events: &str, tail: &str) {
+    use winit::event::Ime;
+
+    let mut host = host(&["--workspace", "eon.sock"], "stdin-ready-focus-v2", || {});
+    host.app.initial_scale_pending = false;
+    host.apply_geometry(NATIVE);
+    let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 1.0));
+    // One pane ID throughout, so only the endpoint, never the layout, tells terminals apart.
+    let mut snapshot = crate::application::tests::chrome::stack_snapshot(&[&["p0"]]);
+    let (mut changes, mut receivers) = (0, Vec::new());
+    // Rune keeps its last view until Venus asks for a new one: here, the change that a view
+    // with a caret was built after.
+    let (mut redraw, mut built, covered) = (true, None, Some(FrameSkip::Covered));
+    // The change whose view last turned the text input on, and switches Venus has yet to hear
+    // of. AppKit has marked text from the first text until the input goes off.
+    let (mut on, mut owner, mut marked, mut switches) = (false, 0, false, Vec::new());
+    let mut run = |events: &str| {
+        let (mut sent, mut composing) = (false, false);
+        for (last, event) in format!("t{events}").chars().zip(events.chars()) {
+            redraw |= rt.state.receive_frame(&mut Tx::default());
+            // winit delivers switches before text, but after a receipt or a focus turn's frame.
+            if !"xc".contains(event) && (last != 'b' || event != 'd') {
+                for switch in switches.drain(..) {
+                    rt.state.window_event(WindowEvent::Ime(switch));
+                }
+                if !on && !mac || "tpi".contains(event) {
+                    if event != 'i' {
+                        if mac && !std::mem::replace(&mut marked, true) {
+                            rt.state.window_event(WindowEvent::Ime(Ime::Enabled));
+                        }
+                        let preedit = Ime::Preedit("x".into(), None);
+                        rt.state.window_event(WindowEvent::Ime(preedit));
+                        composing = !rt.state.app.input.preedit().is_empty();
+                        assert!(owner == changes || !composing, "{events}");
+                    }
+                    if event != 'p' {
+                        let commit = Ime::Commit("x".into());
+                        rt.state.window_event(WindowEvent::Ime(commit));
+                    }
+                }
+            }
+            // Pointer input uses the published frame, so it goes when the draw mark does.
+            let drawn = rt.state.rune_window().unwrap().drawn.get();
+            assert!(drawn != 0 || !rt.state.app.presentation.has_presented_geometry());
+            if "du".contains(event)
+                && std::mem::take(&mut redraw) | rt.state.finish(&mut Tx::default())
+            {
+                rt.invalidate();
+                rt.frame(0.0);
+                built = rt.ime_area.map(|_| changes);
+            }
+            let host = &mut rt.state;
+            let mut want = on.then_some(owner);
+            match event {
+                'x' => {
+                    changes += 1;
+                    snapshot.tabs[0].columns[0].panes[0].endpoint = format!("{changes}").into();
+                    receivers.push((changes, Transport::capture_next()));
+                    let answer = Response::Snapshot(snapshot.clone());
+                    host.app.handle_workspace(WorkspaceEvent::Response(answer));
+                }
+                'r' => {
+                    receivers.push((changes, Transport::capture_next()));
+                    let endpoint = host.app.terminal.active_endpoint.clone();
+                    host.app.set_orbit_attachment(endpoint, true);
+                }
+                'a' if !host.app.terminal.model.is_attached() => host
+                    .app
+                    .handle_transport(TransportEvent::Server(ServerMessage::Attached)),
+                'b' => {
+                    host.window_event(WindowEvent::Focused(!host.app.window_focused));
+                    want = built.filter(|_| host.app.window_focused);
+                }
+                'd' => {
+                    want = built.filter(|_| host.app.window_focused);
+                    if host.app.terminal.model.is_attached() {
+                        let identity = host.app.presentation.candidate(None);
+                        stage(host, identity);
+                        host.frames.report(FrameOutcome::Drawn, None);
+                    }
+                }
+                'l' => host.window_event(WindowEvent::Ime(Ime::Disabled)),
+                'c' => _ = host.frames.report(FrameOutcome::Skipped, covered),
+                _ => {}
+            }
+            if want.is_some() != on {
+                if !mac || on && std::mem::take(&mut marked) {
+                    switches.push([Ime::Enabled, Ime::Disabled][usize::from(on)].clone());
+                }
+                (on, owner) = (!on, want.unwrap_or(owner));
+            }
+            sent = false;
+            receivers.retain(|(terminal, receiver)| {
+                let messages: Vec<_> = receiver.try_iter().collect();
+                if messages.iter().any(|m| matches!(m, ClientMessage::Key(_))) {
+                    assert_eq!((*terminal, owner), (changes, changes), "{events}");
+                    sent = true;
+                }
+                *terminal + 1 >= changes
+            });
+        }
+        (sent, composing)
+    };
+    run("xb");
+    for row in rows.split(' ') {
+        assert_eq!(run(tail), (true, true), "before {row}");
+        let arrives = !row.starts_with('-');
+        assert_eq!(run(row), (arrives, arrives), "{row}");
+    }
+    for order in 0..events.len().pow(4) {
+        let event = |step| events.as_bytes()[order / events.len().pow(step) % events.len()];
+        let events: String = (0..4).map(|step| char::from(event(step))).collect();
+        run(&events);
+        let refocus = ["", "b"][events.matches('b').count() % 2];
+        let tail = format!("{refocus}{tail}");
+        assert_eq!(run(&tail), (true, true), "after {events}");
+    }
+}
+
+#[test]
+fn no_stale_input_method_text_follows_a_change_of_terminal_and_input_always_returns() {
+    let rows = "-xat -xaddxat -bxabdt -xadut xadddt xaddcddddt lt xaddlt rat";
+    no_stale_text(false, rows, "xabdctu", "adddddt");
+}
+
+/// AppKit may need one refused text, and the off and on that follow it, before text returns.
+#[test]
+fn no_stale_input_method_text_follows_a_change_of_terminal_with_appkit() {
+    let rows = "-xat -xaddxat -xadtdt xadddt xadtdtddt xadpdpddt xadpdiddt rat";
+    no_stale_text(true, rows, "xabdct", "adddddtddt");
+}
+
 #[test]
 fn paste_requires_current_focus_attachment_and_device() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});

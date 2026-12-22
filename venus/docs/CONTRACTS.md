@@ -367,6 +367,8 @@ re-proved when that platform or feature is next touched.
   candidate evidence; Apple Silicon ordinary typing and selection are
   observed natively under `VEN-C16`, and the rest of its macOS proof is
   pending re-proof in this repository.
+  Amended on 2026-12-22 (approved by eon-desk) by `eon-u86b7`:
+  input-method text refused after a change of terminal.
 - **Consumer:** One focused Venus terminal surface.
 - **Trigger:** Native key, mouse, focus, paste, input-method, or resize activity.
 - **Result:** Venus maps native activity to canonical Orbit semantic input and
@@ -392,11 +394,13 @@ re-proved when that platform or feature is next touched.
   native host. Three cases send again without a changed value: a new window
   starts with nothing sent, an applied size or scale change resends the
   input-method settings once, and a Wayland input-method enable resends the
-  caret area once after the next successful present. Otherwise an
-  event a native call causes, such as an input-method acknowledgement, a
-  configure or a pointer enter, sends that call again only by changing the
-  value Venus would send. `INTERACTION.md` lists each native call, the events
-  it can cause on Wayland and AppKit, and what ends each loop.
+  caret area once after the next successful present. After any change of
+  terminal, Venus turns the native text input off and refuses input-method text
+  until `Ime::Enabled` arrives with the new terminal drawn and its caret in the
+  view. Otherwise an event a native call causes, such as an input-method
+  acknowledgement, a configure or a pointer enter, sends that call again only
+  by changing the value Venus would send. `INTERACTION.md` lists each native
+  call, the events it can cause on Wayland and AppKit, and what ends each loop.
 - **Important failures:** Invalid, stale, unsettled, or non-presented geometry
   cannot reach Orbit; capture and focus transitions withdraw obsolete input.
   On the Rune host, pointer and viewport input reach Orbit only once a frame
@@ -430,6 +434,7 @@ re-proved when that platform or feature is next touched.
     `pointer_coordinates_stay_inside_orbit_domain`,
     `output_keeps_presented_geometry_until_a_structural_transition`,
     `surface_measurements_match_orbit_invariants`,
+    `no_stale_input_method_text_follows_a_change_of_terminal_and_input_always_returns`,
     `ime_requires_current_attached_terminal_but_always_cleans_up`, and
     `orbit_focus_requires_window_and_terminal_focus` in the workspace suite;
     dogfood checklist items 1, 3 and 4 (Enter, Esc and Tab reached the picker);
@@ -458,7 +463,10 @@ re-proved when that platform or feature is next touched.
   input-between-frames regression, native IME preedit/commit, Orca reader focus
   after return to live, and the Apple Silicon Option/Control modifier mapping,
   focus, and Kotoeri observations (ordinary typing and selection are observed
-  under `VEN-C16`).
+  under `VEN-C16`). Possible on a Mac, not tested or seen there (`eon-u86b7`):
+  keys and input-method text lost around the off-and-on recovery described in
+  `INTERACTION.md`, and old input-method text accepted by the selected terminal
+  while the window is stalled after a change of terminal.
   Re-proof of VEN-C2's Linux semantic-input slice on the beta candidate is
   pending under eon-igae.7.5; the separately listed Mac and input-method
   gaps remain open. Native request counts for the native-effects rule on
