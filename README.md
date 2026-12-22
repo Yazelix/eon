@@ -368,6 +368,23 @@ tree is built with [accesskit](https://github.com/AccessKit/accesskit). Thank
 you to Anomaly and the Rune contributors, to the gfx-rs maintainers and
 contributors, and to the people behind those crates.
 
+Eon also ships these programs, and thanks everyone who makes them:
+
+- [Helix](https://helix-editor.com) edits your files.
+- [Yazi](https://yazi-rs.github.io) browses them.
+- [LazyGit](https://github.com/jesseduffield/lazygit) runs the Git popup.
+- [Nushell](https://www.nushell.sh) is the default shell, with the
+  [Starship](https://starship.rs) prompt, [Atuin](https://atuin.sh) history and
+  [Carapace](https://carapace.sh) completions.
+  [Bash](https://www.gnu.org/software/bash/) is there too.
+- [Zoxide](https://github.com/ajeetdsouza/zoxide) and
+  [fzf](https://github.com/junegunn/fzf) find your directories.
+- [CodexBar](https://github.com/steipete/CodexBar) reads the Codex and Claude
+  quota for the bar.
+
+Agents report their status to Eon through Mitchell Hashimoto's Program Status
+Protocol ([how Eon uses it](docs/AGENT-SUPPORT.md)).
+
 ---
 
 ![Glowing violet three-fold Eon loop](assets/eon.png)
