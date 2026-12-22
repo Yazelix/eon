@@ -193,68 +193,69 @@ fn finish(product: &str, arguments: &[OsString], result: Result<i32, Error>) -> 
     }
 }
 
-/// Whether `command` accepts `--window ID`: events and control commands only, not the
-/// registry (EON-C23).
-fn accepts_window(command: &str) -> bool {
-    let first = OsStr::new(command.split(' ').next().unwrap_or_default());
-    (first == "events" || control_command(first)) && !command.starts_with("session registry")
-}
-
-/// Whether `arguments` select a command that recognizes `--json`: its path starts at the
-/// dispatch word and extends past options until an unmatched positional word or `--`.
-/// Dispatch removes `--window` selectors before `pane --tab` pairs. Neither pair
-/// ends the path. Anima keeps its own output.
+/// Whether the selected command requests JSON errors. Anima keeps its own output.
 fn wants_json_error(product: &str, arguments: &[OsString]) -> bool {
     if product == "eonbase" {
         // Lifecycle commands take `--` as an operand; only a launch ends its options there.
         let launch = matches!(arguments.first(), Some(word) if word.as_bytes().starts_with(b"-"));
         return option_json(EONBASE_USAGE, arguments, launch);
     }
-    // As dispatch reads the first word: a launch option leaves no command to name, and
-    // `--window` keeps its operand (even `--`) and reaches only window-targeted commands.
-    let (lead, root) = match arguments.first().and_then(|word| word.to_str()) {
-        Some("--dir" | "--no-anima") => (arguments.len(), "eon"),
-        Some("--window") => (arguments.len().min(2), "--window"),
-        _ => (0, ""),
+    let first = arguments.first().and_then(|word| word.to_str());
+    if matches!(first, Some("--dir" | "--no-anima")) {
+        return wants_json("eon", arguments);
+    }
+    if first == Some("--window") && arguments.get(2).is_some_and(|word| word == "events") {
+        return wants_json("events", &arguments[3..]);
+    }
+    // Control dispatch strips selectors before the command parser, except events and registry.
+    let control = arguments.first().is_some_and(|word| control_command(word))
+        && !matches!(arguments, [session, registry, ..] if session == "session" && registry == "registry");
+    let mut words = if control {
+        extract_window_selectors(arguments).0
+    } else {
+        arguments.to_vec()
     };
-    let rows = || HELP_SECTIONS.iter().flat_map(|(_, rows)| rows.iter());
-    let (mut path, mut rest, mut done) = (String::new(), arguments[..lead].to_vec(), false);
-    let mut words = arguments[lead..].iter().peekable();
-    while let Some(word) = words.next() {
-        let longer = format!("{path} {}", word.to_string_lossy());
-        let longer = longer.trim_start();
-        done |= word == "--";
-        let matches = !done
-            && (!path.is_empty() || rest.len() == lead)
-            && rows().any(|row| row.0 == longer || row.0.starts_with(&format!("{longer} ")));
-        if matches && (root != "--window" || accepts_window(longer)) {
-            path = longer.to_owned();
-        } else {
-            done |= !word.as_bytes().starts_with(b"-");
-            rest.push(word.clone());
-            if !done && word == "--window" && accepts_window(&path) {
-                rest.extend(words.next().cloned());
-            } else if !done && word == "--tab" && (path == "pane" || path == "pane create") {
-                while words.next_if(|&word| word == "--window").is_some() {
-                    words.next();
-                }
-                rest.extend(words.next().cloned());
+    // Pane creation permits its flags before the operation as well.
+    if words.first().is_some_and(|word| word == "pane") {
+        let mut index = 1;
+        while let Some(word) = words.get(index) {
+            match word.to_str() {
+                Some("--tab") => index += 2,
+                Some("--json" | "--no-focus") => index += 1,
+                _ => break,
             }
         }
+        if words.get(index).is_some_and(|word| word == "create") {
+            words[1..=index].rotate_right(1);
+        }
     }
-    let command = if path.is_empty() { root } else { path.as_str() };
-    command != "anima" && wants_json(command, &rest)
+    let control_path = !control || words.first().is_some_and(|word| control_command(word));
+    let (command, rest) = HELP_SECTIONS
+        .iter()
+        .flat_map(|(_, rows)| rows.iter().map(|row| row.0))
+        .filter(|command| control_path && (!control || !command.starts_with("session registry")))
+        .filter_map(|command| {
+            let mut rest = words.iter();
+            command
+                .split(' ')
+                .all(|part| rest.next().is_some_and(|word| word == part))
+                .then_some((command, rest.as_slice()))
+        })
+        .max_by_key(|(command, _)| command.len())
+        .unwrap_or(("", &words));
+    command != "anima" && wants_json(command, rest)
 }
 
 /// Whether `--json` is in an option slot of `eon COMMAND ARGUMENTS` (EON-C10): past the
 /// value-flag operands its help syntax and notes show, and before any other `--`.
+/// Control commands arrive with their window selectors already removed.
 pub fn wants_json(command: &str, arguments: &[OsString]) -> bool {
     let mut rows = HELP_SECTIONS.iter().flat_map(|(_, rows)| rows.iter());
     let syntax = rows.find(|row| row.0 == command).map(|row| row.2);
     let notes = HELP_NOTES.iter().filter(|note| note.0.contains(&command));
     let text: Vec<_> = syntax.into_iter().chain(notes.map(|note| note.1)).collect();
     let mut text = text.join("\n").replace("--window ID", "");
-    if accepts_window(command) {
+    if command == "events" {
         text.push_str("\n--window ID");
     }
     option_json(&text, arguments, true)
@@ -277,12 +278,12 @@ fn option_json(text: &str, arguments: &[OsString], ends: bool) -> bool {
                 && !metavar.is_empty()
         })
     };
-    // A launch directory, or an option before a child command, never takes `--`; `--window` does.
+    // A launch directory, or an option before a child command, never takes `--`.
     let child = text.contains("-- COMMAND");
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         if value_flag(argument) {
-            let next = arguments.next().filter(|_| argument != "--window");
+            let next = arguments.next();
             if (child || argument == "--dir") && next.is_some_and(|next| next == "--") {
                 return false;
             }
@@ -3352,6 +3353,27 @@ pub(super) fn calling_terminal() -> Result<Option<String>, Failure> {
         })
 }
 
+fn extract_window_selectors(arguments: &[OsString]) -> (Vec<OsString>, Vec<Option<&OsString>>) {
+    let (mut values, mut selectors) = (Vec::new(), Vec::new());
+    let mut arguments = arguments.iter();
+    while let Some(arg) = arguments.next() {
+        if arg == "--window" {
+            selectors.push(arguments.next());
+            continue;
+        }
+        values.push(arg.clone());
+        if arg == "--" {
+            values.extend(arguments.cloned());
+            break;
+        }
+        // Named operands stay literal, even `--window`.
+        if matches!(arg.to_str(), Some("--name" | "--dir" | "--tag" | "--key")) {
+            values.extend(arguments.next().cloned());
+        }
+    }
+    (values, selectors)
+}
+
 fn parse_workspace_target_arguments(
     arguments: &[OsString],
 ) -> Result<(Vec<OsString>, WorkspaceTarget), Error> {
@@ -3359,29 +3381,12 @@ fn parse_workspace_target_arguments(
         command: arguments.to_vec(),
         ..WorkspaceTarget::default()
     };
-    let mut values = Vec::new();
-    let mut arguments = arguments.iter();
-    while let Some(argument) = arguments.next() {
-        if argument == "--" {
-            values.push(argument.clone());
-            values.extend(arguments.cloned());
-            break;
-        }
-        // Named operands stay literal, even `--window`.
-        if argument == "--name" || argument == "--dir" || argument == "--tag" || argument == "--key"
-        {
-            values.push(argument.clone());
-            values.extend(arguments.next().cloned());
-            continue;
-        }
-        if argument != "--window" {
-            values.push(argument.clone());
-            continue;
-        }
+    let (values, selectors) = extract_window_selectors(arguments);
+    for selector in selectors {
         if target.window.is_some() {
             return Err(Error::usage(EON_USAGE));
         }
-        let value = arguments.next().ok_or_else(|| Error::usage(EON_USAGE))?;
+        let value = selector.ok_or_else(|| Error::usage(EON_USAGE))?;
         target.window = Some(windows::window_id_argument(value)?.to_owned());
     }
     Ok((values, target))
@@ -5046,6 +5051,8 @@ mod tests {
             ("eon", "session new --name --json --bogus", false),
             ("eon", "session new --name --json --json", true),
             ("eon", "session bogus new --name --json", true),
+            ("eon", "session --bogus new --name --json", true),
+            ("eon", "session --window --json registry", false),
             (
                 "eon",
                 "--window w-default session bogus new --name --json",
@@ -5063,6 +5070,8 @@ mod tests {
             ("eon", "pane rename p1 -- --json", false),
             ("eon", "pane rename -- --json", false),
             ("eon", "files reveal -- --json", false),
+            ("eon", "files reveal --tab --window w-default --json", false),
+            ("eon", "popup show --tab --window w-default --json", false),
             ("eon", "pane --tab --json create", false),
             ("eon", "pane --tab t1 create --tab --json", false),
             (
@@ -5082,6 +5091,11 @@ mod tests {
             ("eon", "pane send --enter -- --json", false),
             ("eon", "pane wait p1 --until settled --json", true),
             ("eon", "pane wait p1 --timeout --json", false),
+            (
+                "eon",
+                "pane wait --timeout --window w-default --json",
+                false,
+            ),
             ("eon", "--window anima events --json", true),
             ("eon", "--window -- events --json", true),
             ("eon", "--window session --json", true),
@@ -5131,6 +5145,8 @@ mod tests {
             let arguments: Vec<OsString> = words.split(' ').map(Into::into).collect();
             assert_eq!(wants_json_error(product, &arguments), json, "{words}");
         }
+        let arguments = ["session new", "--name", "--json"].map(OsString::from);
+        assert!(wants_json_error("eon", &arguments));
     }
 
     #[test]
