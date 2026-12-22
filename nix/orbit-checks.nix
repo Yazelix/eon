@@ -7,6 +7,8 @@
   bend,
   lean4,
   orbitPackage,
+  orbitStandalone,
+  eonClosure,
   darwinTerminfo,
   orbitGovernance,
   rustToolchain,
@@ -346,6 +348,44 @@ realPtyChecks
     ''}
     touch "$out"
   '';
+  # `eon` is unknown until the standalone server starts, and only a child that
+  # finds the package's entry and clears with it writes `passed`. The server
+  # exits with its child's status (ORB-C10, ORB-C19).
+  orbit-standalone-package =
+    let
+      child = pkgs.writeShellScript "orbit-standalone-child" ''
+        exec 2> child.log
+        set -eux
+        test "$TERM $COLORTERM" = 'eon truecolor'
+        test "$TERMINFO_DIRS" = ${orbitPackage}/share/terminfo
+        infocmp -x eon > infocmp.log
+        grep -q '^eon|Eon terminal,$' infocmp.log
+        tput clear > clear.out
+        env -u TERMINFO_DIRS TERM=xterm-256color tput clear > expected.out
+        test -s clear.out
+        cmp clear.out expected.out
+        touch passing
+        mv passing passed
+      '';
+    in
+    pkgs.runCommand "orbit-standalone-package" { nativeBuildInputs = [ pkgs.ncurses ]; } ''
+      test '${orbitStandalone.meta.mainProgram or ""}' = eon-orbit
+      grep -qFx ${orbitPackage} ${eonClosure}/store-paths
+      if grep -Fx ${orbitStandalone} ${eonClosure}/store-paths; then exit 1; fi
+      export HOME="$TMPDIR/home"
+      mkdir -m 700 "$HOME"
+      cd "$HOME"
+      unset TERMINFO TERMINFO_DIRS
+      if infocmp -x eon; then exit 1; fi
+      (
+        timeout -k 5 30 ${lib.getExe orbitStandalone} serve "$HOME/orbit.sock" -- ${child} &
+        trap 'kill -- "-$!" || :; wait "$!" || :; cat child.log' EXIT
+        wait "$!"
+        trap - EXIT
+      )
+      test -f passed
+      touch "$out"
+    '';
   # Darwin's entry is in the legacy format (magic 0432) within the legacy
   # reader's 4096 bytes, is the same file as 65/eon, and differs from the
   # Linux entry only in pairs and Linux's underline extensions (ORB-C10).

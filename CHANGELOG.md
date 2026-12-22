@@ -14,6 +14,10 @@ names the old key and its replacement.
   `eon files reveal PATH`, Files directory moves and `Alt+Z` keep working while
   another Eon version or another Yazi is running. Windows started before this
   update keep the old shared socket until you close them (`eon-yody0`).
+- Experimental: `nix build github:eonterm/eon#orbit` builds Orbit's `eon-orbit`
+  terminal server on its own, and `nix develop github:eonterm/eon#orbit` opens a
+  shell with it, Rust and Orbit's native build inputs. Apple Silicon macOS is
+  not yet proved.
 
 ## v0.2.0 (2026-12-21)
 

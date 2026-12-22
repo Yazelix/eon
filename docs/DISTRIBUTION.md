@@ -127,7 +127,7 @@ surface, and one marked preview pin, in the test suite and flake checks.
 | `eon agent` and `agent.toml` ([EON-C40](CONTRACTS.md#eon-c40--managed-agent-admission-and-execution)) | Preview | x86_64 Linux only |
 | Fleet controls: `launch --pane`, `inbox`, the model catalog, Boat routing, quiet slots (EON-C40) | Experimental | x86_64 Linux only |
 | `eon pane wait`: its flags, `--json` output, `error.code` values and exit statuses ([EON-C39](CONTRACTS.md#eon-c39--session-events-from-the-cli)) | Experimental | x86_64 Linux; on macOS as far as `eon events` runs there (preview) |
-| Standalone Orbit ([ORB-C19](../orbit/docs/CONTRACTS.md#orb-c19--standalone-embedder-distribution), Planned) | Experimental | x86_64 Linux and `aarch64-darwin` |
+| Standalone Orbit ([ORB-C19](../orbit/docs/CONTRACTS.md#orb-c19--standalone-embedder-distribution)) | Experimental | x86_64 Linux and `aarch64-darwin` |
 | Human-readable output and help text, EONW and ORBM frames, `orbit_protocol::management`, every other use of ORBS and ORBF frames, every other component argument, the socket paths, sockets and terminals that Eon itself runs, runtime and state paths, `EON_WINDOW_RUNTIME_DIR`, other Nix outputs and checks | Internal | Both |
 
 ### Release signing custody and recovery
@@ -511,17 +511,17 @@ publish.
 The Linux workflow runs on `edge` pushes, `v*` tag pushes and manual
 dispatches. On `edge`, a newer push or manual dispatch can cancel a run in
 progress, and a commit-message skip instruction starts no run. It pushes the
-`x86_64-linux` packages `default`, `eonbase` and
-`no-helix`, their shared `eon-rust` output, the `eon-tests` check output and
-`helix-grammar-sources`, each with its runtime closure. On `edge` pushes the
-workflow also schedules a separate `orbit-proofs` job for Orbit's proof checks
+`x86_64-linux` packages `default`, `eonbase`, `no-helix` and `orbit`, the shared
+`eon-rust` output, the `eon-tests` check output and `helix-grammar-sources`,
+each with its runtime closure. On `edge` pushes the workflow also schedules a
+separate `orbit-proofs` job for Orbit's proof checks
 ([limits](../orbit/docs/DEVELOPMENT.md#ci)); it has no access to the `cachix`
 environment and pushes nothing. The Darwin workflow runs
 on `v*` tag pushes and manual dispatches, and uploads only while the repository
 variable `EON_DARWIN_CACHE_PUSH` is `true`. It pushes the `aarch64-darwin`
-packages `default` and `helix-grammar-sources` with their closures. Manual
-dispatch works only from `edge` or a `v*` tag. The flake defines packages only
-for the product targets in `components/eon-v5.json`, `x86_64-linux` and
+packages `default`, `helix-grammar-sources` and `orbit` with their closures.
+Manual dispatch works only from `edge` or a `v*` tag. The flake defines packages
+only for the product targets in `components/eon-v5.json`, `x86_64-linux` and
 `aarch64-darwin`; on `aarch64-linux` or an Intel Mac (`x86_64-darwin`) it has
 no Eon package to build or fetch. Cachix also skips paths that `cache.nixos.org`
 already serves (see [Publishing](#publishing)), so keep that cache configured
@@ -540,8 +540,8 @@ Two workflow pins keep paths in the cache:
 The workflows leave any older per-tag Darwin pins,
 `aarch64-darwin-<tag>-<root>`, to the cache owner. Paths outside the pins'
 closures, including `edge` builds, releases older than the newest and whatever
-the `eonbase` and `no-helix` packages and the test output do not share with the
-pinned runtime, stay only until Cachix evicts them.
+the `eonbase`, `no-helix` and `orbit` packages and the test output do not share
+with the pinned runtime, stay only until Cachix evicts them.
 [Publishing](#publishing), [Darwin publishing](#darwin-publishing) and
 [Release retention](#release-retention) give the details.
 
@@ -664,14 +664,14 @@ pushes that source closure with `cachix push`. It pins the aggregate as
 `helix-grammar-sources-<helix rev>`, using the exact Helix revision in
 `flake.lock` and `cachix pin --keep-forever` to retain it.
 
-The job then builds `packages.x86_64-linux.default`, `eonbase`, and `no-helix`
-together. The packages share an `eon-rust` executable and require a build-only
-check that runs Eon and Eon Runtime's tests through cached dev-profile Nextest,
-including serial ignored lease tests against release Orbit and separate
-doctests. After the no-Helix closure check passes, a second `cachix push`
-publishes the three packages, the shared `eon-rust` output, the `eon-tests`
-output containing `test-list.json`, and the runtime dependencies of those
-outputs.
+The job then builds `packages.x86_64-linux.default`, `eonbase`, `no-helix` and
+`orbit` together. The three Eon packages share an `eon-rust` executable and
+require a build-only check that runs Eon and Eon Runtime's tests through cached
+dev-profile Nextest, including serial ignored lease tests against release Orbit
+and separate doctests. After the no-Helix closure check passes, a second
+`cachix push` publishes the four packages, the shared `eon-rust` output, the
+`eon-tests` output containing `test-list.json`, and the runtime dependencies of
+those outputs.
 
 Cachix skips paths that `cache.nixos.org` already serves, including grammar
 sources with the same store identity. Eon's Cachix pin does not retain those
@@ -717,11 +717,12 @@ or fresh-store source substitution.
 ### Darwin publishing
 
 `.github/workflows/cachix-darwin.yml` builds on `v*` tag pushes and manual
-dispatches only. It builds `packages.aarch64-darwin.default` and
+dispatches only. It builds `packages.aarch64-darwin.default`,
 `packages.aarch64-darwin.helix-grammar-sources`, including disabled grammar
-sources. Logs and the job summary report the exact revision, roots, individual
-closure sizes and deduplicated combined closure NAR bytes. These uncompressed
-sizes do not measure compressed incremental Cachix storage.
+sources, and `packages.aarch64-darwin.orbit`. Logs and the job summary report
+the exact revision, roots, individual closure sizes and deduplicated combined
+closure NAR bytes. These uncompressed sizes do not measure compressed
+incremental Cachix storage.
 
 Publishing is off unless the repository variable `EON_DARWIN_CACHE_PUSH` is
 `true`, which enables uploads to `eon-yazelix`. A maintainer sets it only with
@@ -730,12 +731,12 @@ the cache owner's consent on storage and capacity
 workflow runs in the `cachix` environment and uses its `CACHIX_AUTH_TOKEN`
 secret only in gated credential, upload and pin steps; enabled publishing fails
 early if that secret is absent. With the variable absent or set to `false`, a
-dispatch from `edge` or a `v*` tag still builds both outputs and reports closure
+dispatch from `edge` or a `v*` tag still builds every output and reports closure
 sizes without uploading or pinning anything. A dispatch from any other branch
 fails at the environment check; build-only runs on other branches use
 `.github/workflows/darwin-build.yml`.
 
-Enabled runs push both closures. Only runs selecting the newest `vX.Y.Z` tag,
+Enabled runs push every closure. Only runs selecting the newest `vX.Y.Z` tag,
 including manual dispatches on it, update `latest-release-aarch64-darwin` to the
 default runtime with `cachix pin --keep-revisions 1`. The only branch whose
 dispatches can upload is `edge`, and its uploads are left to eviction.

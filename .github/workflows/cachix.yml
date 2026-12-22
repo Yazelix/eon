@@ -72,6 +72,7 @@ jobs:
             .#packages.x86_64-linux.default \
             .#packages.x86_64-linux.eonbase \
             .#packages.x86_64-linux.no-helix \
+            .#packages.x86_64-linux.orbit \
             .#packages.x86_64-linux.default.eonRust \
             .#checks.x86_64-linux.eon-tests \
             .#checks.x86_64-linux.eon-test-stress.cargoNextest > "$RUNNER_TEMP/eon-store-paths"

@@ -2409,6 +2409,9 @@ documents the current methods.
 - `orbit-terminfo` checks the package's `eon` entry, and
   `orbit-terminfo-darwin` the macOS entry
   ([Terminal identity](#terminal-identity)).
+- `orbit-standalone-package` checks that the server from
+  `packages.<system>.orbit` starts its worker and a child that resolves `eon`,
+  and that Eon's closure excludes that package.
 - `orbit-NAME` runs the real-PTY check NAME against the package, for each
   real-PTY check this document names: lifecycle, guardian-containment,
   delayed-output, request-half-close, detached-exit,

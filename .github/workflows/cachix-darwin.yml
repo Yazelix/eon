@@ -60,7 +60,7 @@ jobs:
       - name: Build the Darwin cache roots
         run: |
           : > "$RUNNER_TEMP/darwin-roots"
-          for output in default helix-grammar-sources; do
+          for output in default helix-grammar-sources orbit; do
             path=$(nix build --print-build-logs --no-link --print-out-paths \
               ".#packages.aarch64-darwin.$output")
             printf '%s\t%s\n' "$output" "$path" >> "$RUNNER_TEMP/darwin-roots"

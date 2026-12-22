@@ -633,6 +633,23 @@
                 install -Dm444 ${bend}/LICENSE "$out/share/licenses/orbit/bend/LICENSE"
               '';
             };
+          # The server an outside embedder installs (ORB-C19): orbitPackage's own,
+          # with its terminfo on TERMINFO_DIRS as Eon's wrapper puts it, so the
+          # server's children find `eon`. Eon's closure excludes it.
+          orbitStandalone = pkgs.runCommand "${workspacePackages.orbit}-${orbitIdentity.version}" {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta = {
+              description = "Persistent terminal session server";
+              license = lib.licenses.asl20;
+              mainProgram = workspacePackages.orbit;
+              platforms = [ system ];
+            };
+          } ''
+            mkdir -p "$out/share"
+            ln -s ${orbitPackage}/share/{licenses,terminfo} "$out/share"
+            makeWrapper ${orbitPackage}/bin/${workspacePackages.orbit} "$out/bin/${workspacePackages.orbit}" \
+              --prefix TERMINFO_DIRS : ${orbitPackage}/share/terminfo
+          '';
           # Orbit's repository-governance tool (orbit/docs/DEVELOPMENT.md), for
           # the orbit-governance check. Its source holds no records, so a Beads
           # or orbit/docs edit reruns only the check. eon-test runs its tests.
@@ -648,7 +665,9 @@
             doCheck = false;
           };
           orbitChecks = import ./nix/orbit-checks.nix {
-            inherit pkgs bend orbitPackage darwinTerminfo orbitGovernance rustToolchain;
+            inherit pkgs bend orbitPackage eonClosure darwinTerminfo orbitGovernance rustToolchain;
+            # The public output, so dropping or misrouting the export fails its check.
+            orbitStandalone = self.packages.${system}.orbit;
             lean4 =
               let lean4 = nixpkgs-zig.legacyPackages.${system}.lean4;
               in assert lean4.version == "4.35.0"; lean4;
@@ -2078,6 +2097,7 @@
             default = requireProductVersion eonProduct;
             no-helix = requireProductVersion eonNoHelixProduct;
             eonbase = eonbasePackage;
+            orbit = orbitStandalone;
             bench = benchPackage;
             mac-proof = macProof;
             helix-grammar-sources = helix.packages.${system}.grammar-sources;
@@ -2221,27 +2241,41 @@
             bundle-relink = bundleRelink.tree;
             bundle-launch = bundleRelink.launch;
           } // orbitChecks;
-          devShells.${system}.default = pkgs.mkShell ({
-            packages = [
-              devRustToolchain
-              pkgs.git
-              pkgs.ncurses
-              pkgs.pkg-config
-              pkgs.bun
-              eonTest
-              (darwinClippy (if pkgs.stdenv.isLinux then darwinCrossTools "${zig}/bin/zig" else null))
-              # Runtime tests paste printed commands into Eon's Nushell.
-              nushellPackage
-              br
-              bv
-            ];
-            buildInputs = venusBuildInputs ++ [ libghosttyVt ];
-            inherit (bendBuildEnv) BEND_SOURCE_DIR BEND_CLANG BEND_NO_TELEMETRY;
-            CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
-            # In nix develop, $out is $PWD/outputs/out, so stdenv's self-rpath puts a
-            # writable checkout path first in RUNPATH and breaks cross-worktree caching.
-            NIX_NO_SELF_RPATH = "1";
-          } // venusFontEnvironment // venusTestEnvironment // quickSearchTestEnvironment);
+          devShells.${system} = {
+            default = pkgs.mkShell ({
+              packages = [
+                devRustToolchain
+                pkgs.git
+                pkgs.ncurses
+                pkgs.pkg-config
+                pkgs.bun
+                eonTest
+                (darwinClippy (if pkgs.stdenv.isLinux then darwinCrossTools "${zig}/bin/zig" else null))
+                # Runtime tests paste printed commands into Eon's Nushell.
+                nushellPackage
+                br
+                bv
+              ];
+              buildInputs = venusBuildInputs ++ [ libghosttyVt ];
+              inherit (bendBuildEnv) BEND_SOURCE_DIR BEND_CLANG BEND_NO_TELEMETRY;
+              CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
+              # In nix develop, $out is $PWD/outputs/out, so stdenv's self-rpath puts a
+              # writable checkout path first in RUNPATH and breaks cross-worktree caching.
+              NIX_NO_SELF_RPATH = "1";
+            } // venusFontEnvironment // venusTestEnvironment // quickSearchTestEnvironment);
+            # An outside embedder's shell: the installed server beside Orbit's native
+            # build inputs (ORB-C19).
+            orbit = pkgs.mkShell ({
+              packages = [
+                devRustToolchain
+                pkgs.pkg-config
+                pkgs.bun
+                orbitStandalone
+              ];
+              buildInputs = [ libghosttyVt ];
+              NIX_NO_SELF_RPATH = "1"; # As in the default shell.
+            } // bendBuildEnv);
+          };
         };
     in
     lib.foldl' lib.recursiveUpdate { } (map perSystem manifest.product.targets);

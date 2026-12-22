@@ -2008,7 +2008,7 @@ superseded preview (ORB-C8).
 
 ## ORB-C19 — Standalone embedder distribution
 
-- **Status:** Planned
+- **Status:** Partially proved
 - **Consumer:** A local outside Rust embedder.
 - **Trigger:** Installing the server, depending on the libraries, launching or
   attaching to a session, detaching, or exiting.
@@ -2105,12 +2105,26 @@ superseded preview (ORB-C8).
   component argument, and the socket paths, sockets and terminals that Eon
   itself runs stay Internal. ORBM appears in the triple only as a
   compatibility-table entry.
-- **Proof:** none
+- **Proof:** the `eon-9ef7p.3` commit, for clause 1's Nix outputs only
+  - **Environment:** x86_64 Linux. `nix build .#orbit`,
+    `nix build .#checks.x86_64-linux.orbit-standalone-package`, and
+    `nix develop .#orbit` finding `eon-orbit`, `cargo`, the static
+    `libghostty-vt` and the Bend source, and running
+    `cargo build --locked -p eon-orbit`
+  - **Evidence:**
+    - `orbit-standalone-package` starts the standalone `eon-orbit` where `eon` is
+      unknown. Its worker and child start, and the child sees ORB-C10's identity,
+      resolves `eon` from the package's terminfo alone and clears as
+      `xterm-256color` does. Eon's closure excludes the package.
+    - The real-PTY [`lifecycle`](../tests/real_pty/lifecycle.rs) test, run with
+      `ORBIT_BIN` set to the standalone wrapper.
+    - The shell builds `eon-orbit` from this workspace, and the binary's RUNPATH
+      names no path in the checkout.
   - Approved on 2026-12-21 by eon-desk under Lucca's delegation, with the
     `Apache-2.0` license decided by Lucca (`eon-9ef7p.2`).
 - **Open proof:**
-  - `eon-9ef7p.3`: the `orbit-standalone-package` check, and native
-    `nix build .#orbit` and `nix develop .#orbit` records on both targets.
+  - Native `aarch64-darwin` runs of the check, `nix build .#orbit` and
+    `nix develop .#orbit`.
   - `eon-9ef7p.4`: the client unit tests, the `orbit-client-embed` real-PTY
     check, both examples, and the packaged-tarball build and dry-run records.
   - `eon-9ef7p.5`: both example smokes and the exact-revision outside-project
