@@ -81,7 +81,9 @@ superseded preview (ORB-C8).
       [`orbit-stale-socket`](../tests/real_pty/stale_socket.rs)
     - Laws [`detach_preserves_pid`](../LAWS.bend),
       [`reconnect_preserves_pid`](../LAWS.bend) and
-      [`lifecycle_follows_its_contracts`](../LAWS.bend) (`orbit-laws`)
+      [`lifecycle_follows_its_contracts`](../LAWS.bend) (`orbit-laws`).
+      `eon-sw60s` removed the two process-ID laws, and no current law replaces
+      them.
     - Workspace suite
     - On macOS the stale-socket check passed for the previous Rust server; the
       transient PTY EIO check is Linux-only.
@@ -301,7 +303,9 @@ superseded preview (ORB-C8).
       and reattaches to a rich alternate screen with an identical frame.
     - [`output_queue_replaces_unstarted_presentations_within_its_bound`](../src/socket.rs)
     - Laws [`revision_next_is_ahead`](../LAWS.bend) and
-      [`scrolling_and_selection_follow_their_contracts`](../LAWS.bend) (`orbit-laws`)
+      [`scrolling_and_selection_follow_their_contracts`](../LAWS.bend) (`orbit-laws`).
+      `eon-yojgk` replaced the second law with
+      [`requests_and_view_follow_their_contracts`](../LAWS.bend).
     - Workspace suite
 
 ## ORB-C5 — Semantic terminal interaction
@@ -706,7 +710,9 @@ superseded preview (ORB-C8).
       [`vertical_nothing_resolves_while_held`](../LAWS.bend),
       [`vertical_release_resolves_waiting`](../LAWS.bend) and
       [`scrolling_and_selection_follow_their_contracts`](../LAWS.bend)
-      (`orbit-laws`)
+      (`orbit-laws`). `eon-yojgk` replaced these laws, except
+      `vertical_nothing_resolves_while_held`, with
+      [`requests_and_view_follow_their_contracts`](../LAWS.bend).
     - [`scroll_position_is_canonical_at_every_acceptance_boundary`](../crates/protocol/src/lib.rs)
     - [`vertical_scroll_batches_are_bounded_and_canonical`](../crates/protocol/src/session/tests.rs)
     - [`return_to_live_has_zero_payload`](../crates/protocol/src/session/tests.rs)
@@ -860,7 +866,8 @@ superseded preview (ORB-C8).
       [`selection_shift_selects_on_the_host`](../LAWS.bend),
       [`selection_future_press_fails`](../LAWS.bend) and
       [`scrolling_and_selection_follow_their_contracts`](../LAWS.bend)
-      (`orbit-laws`)
+      (`orbit-laws`). `eon-sw60s` and `eon-yojgk` replaced these laws with
+      [`requests_and_view_follow_their_contracts`](../LAWS.bend).
     - [`every_client_message_round_trips`](../crates/protocol/src/session/tests.rs)
       and [`malformed_typed_payloads_are_rejected`](../crates/protocol/src/session/tests.rs)
       cover the exact ORBS v13 action and invalid positions.
@@ -1061,7 +1068,11 @@ superseded preview (ORB-C8).
       [`orbit-job-control`](../tests/real_pty/job_control.rs)
     - Laws [`bounded_stop_preserves_pid`](../LAWS.bend),
       [`pre_reap_events_preserve_stopped`](../LAWS.bend) and
-      [`lifecycle_follows_its_contracts`](../LAWS.bend) (`orbit-laws`)
+      [`lifecycle_follows_its_contracts`](../LAWS.bend) (`orbit-laws`).
+      `eon-sw60s` removed `bounded_stop_preserves_pid`, which no current law
+      replaces, and folded `pre_reap_events_preserve_stopped` into
+      `lifecycle_follows_its_contracts`, which checks nothing after the
+      session has stopped.
     - Workspace suite
     - Eon consumes this shutdown boundary; `eon-monorepo-2oko.6` dogfood
       checklist item 12 stops the installed generation.

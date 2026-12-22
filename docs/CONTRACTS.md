@@ -1188,11 +1188,12 @@ names its socket. CLI JSON names a session `session` and a terminal
   - **Current source checks:** Runtime covers independent pending Files pairs,
     exact pane close, label precedence, and observer release. VEN-C8 lists
     the Reserved Stop, column and zoom checks and the corner-opacity gap.
-- **Open proof:** Columns (`eon-splits-opwv`): runtime topology and EONW v10
-  are covered by `columns_hold_accordions_traverse_into_tabs_and_collapse_on_exit`,
+- **Open proof:** Columns (`eon-splits-opwv`): runtime topology and the
+  create-column request and snapshots (introduced in EONW v10) are covered by
+  `columns_hold_accordions_traverse_into_tabs_and_collapse_on_exit`,
   `create_column_in_a_popup_only_tab_never_overfills_a_neighbor`,
   `column_moves_stay_in_their_column_popups_skip_columns_and_the_cli_reports_positions`
-  and the v10 codec tests; Venus layout, the create-column mapping and the 40-column
+  and `messages_keep_their_wire_bytes`; Venus layout, the create-column mapping and the 40-column
   threshold by `columns_sit_side_by_side_and_zoom_only_the_selected_pane`
   (renamed from
   `columns_sit_side_by_side_and_keep_the_selected_column_primary`),
@@ -1234,7 +1235,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   Pane close (`eon-close-pane-onwi`): runtime
   `pane_close_targets_exact_ids_and_prunes_like_an_exit` (renamed from
   `pane_close_targets_the_active_tab_and_prunes_like_an_exit`), the real-binary
-  Stop, deduplication and final-pane refusal in
+  Stop, deduplication and final-pane close (a refusal at `cfeb8b8b`) in
   `delayed_second_cli_receives_committed_workspace_and_controls_three_sessions`,
   `messages_keep_their_wire_bytes`,
   `requests_keep_their_tags_and_reject_malformed_actions`,
@@ -2649,8 +2650,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     The human projection carries each terminal's attention state, `app` and
     `name` only, and no queue or quotas.
   - **Several sessions in one window** (EON-C33):
-    - **Status:** The session requests and targeting below are implemented
-      on EONW v20, with their CLI front end
+    - **Status:** The session requests below were introduced in EONW v20. They
+      and their targeting are implemented on the current protocol, with their CLI front end
       (`eon-workspace-switching-shn4.5`), the Sessions picker and the
       Commands entries (`eon-workspace-switching-shn4.6`).
     - **Listing.** `eon session ls [--json]` lists this window's sessions in
