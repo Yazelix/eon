@@ -333,7 +333,7 @@ predates this repository; `eon-p93` records its exact revisions and artifact,
 the exact graph, and scoped proof reuse including reader and lifecycle evidence.
 The [manual bundle](MANUAL-BUNDLE.md) and [installer](INSTALLER.md) proved the
 direct-delivery lifecycle under EON-C5/C6 before consolidation and before
-publication; that proof awaits re-proof in this repository (`eon-igae.7.3`).
+publication; that proof awaits re-proof in this repository (`eon-igae.15.3`).
 
 `eon-qualify-nix-free-linux-public-beta-lm9p` qualified the Nix-free Linux
 install and recorded a Go on 2026-10-21, with the

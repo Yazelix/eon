@@ -460,8 +460,7 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Open gates:** The published payload's exact redistribution obligations
   remain a separate gate.
 - **Open proof:** The pre-Bend bundle evidence remains candidate evidence;
-  eon-igae.7.3 owns its exact-revision assessment or beta-candidate
-  re-proof.
+  eon-igae.15.3 owns its re-proof on v0.2.0.
 
 ## EON-C6 — Shared graph across distribution channels
 
@@ -513,8 +512,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     [manual proof limits](MANUAL-BUNDLE.md#retained-development-proof). The
     Nix channel's use of the one graph is EON-C2's automated evidence.
 - **Open proof:** The pre-consolidation channel-parity evidence remains
-  candidate evidence; eon-igae.7.3 owns its exact-revision assessment or
-  beta-candidate re-proof.
+  candidate evidence; eon-igae.15.3 owns its re-proof on v0.2.0.
 
 ## EON-C7 — Native Linux Wayland and Apple Silicon macOS
 
@@ -8023,8 +8021,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   `v0_2_0_pinned_update_cli_parses`, and `v0_2_0_pinned_inline_cli_accepts`.
 - **Open proof:** The durable-state migration corpus, one installed
   skip-version observation (floor release to new release), and one rollback
-  observation per minor release. Before v0.2.0, the fixture gains further JSON
-  output (`eon-jp8kd`).
+  observation per minor release.
 
 ## EON-C38 — Persistent workspace identity and host registry
 
