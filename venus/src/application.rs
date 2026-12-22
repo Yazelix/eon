@@ -4348,10 +4348,11 @@ impl Application {
         if self.terminal.terminal_scroll.retry_preview(now) {
             self.drive_terminal_scroll();
         }
-        let blinking = std::iter::once(&self.terminal)
-            .chain(&self.column_views)
-            .filter_map(|view| view.model.current_scene())
-            .any(Scene::has_blinking_content);
+        let blinking = !self.window_occluded
+            && std::iter::once(&self.terminal)
+                .chain(&self.column_views)
+                .filter_map(|view| view.model.current_scene())
+                .any(Scene::has_blinking_content);
         if update_blink(blinking, &mut self.blink_visible, &mut self.next_blink, now)
             && self.window.is_some()
         {
@@ -6978,6 +6979,7 @@ impl Application {
                     .cancel(&mut self.terminal.pending_viewport);
                 state.renderer.reset_cursor_animation();
                 if occluded {
+                    (self.blink_visible, self.next_blink) = (true, None);
                     self.presentation.withdraw();
                     self.cancel_native_pointer_sequence(true);
                 } else {

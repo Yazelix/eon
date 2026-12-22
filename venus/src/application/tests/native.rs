@@ -428,6 +428,36 @@ fn blinking_starts_with_a_complete_visible_phase_after_idle() {
 }
 
 #[test]
+fn occlusion_stops_blinking_until_a_fresh_visible_phase_on_reveal() {
+    let args = launch::launch_arguments(["orbit.sock".into()], None).unwrap();
+    let mut app = Application::new(args, EventSink(Arc::new(|_| true)));
+    super::install_noop_window(&mut app);
+    let mut frame = text_frame("", "x", (1, 1));
+    frame.rows[0].cells[0].style.blink = true;
+    let model = &mut app.terminal.model;
+    model.apply(ServerMessage::Attached).unwrap();
+    model.apply(ServerMessage::Frame(Box::new(frame))).unwrap();
+
+    let start = Instant::now();
+    app.advance_deadlines(start);
+    let off = start + BLINK_INTERVAL;
+    app.advance_deadlines(off);
+    assert!(!app.blink_visible);
+
+    app.handle_window_event(WindowEvent::Occluded(true));
+    assert_eq!((app.blink_visible, app.next_blink), (true, None));
+    app.handle_window_event(WindowEvent::Occluded(false));
+    let reveal = off + BLINK_INTERVAL / 2;
+    app.advance_deadlines(reveal);
+    assert_eq!(app.next_blink, Some(reveal + BLINK_INTERVAL));
+    assert!(app.blink_visible);
+
+    app.handle_window_event(WindowEvent::Occluded(true));
+    app.advance_deadlines(reveal + BLINK_INTERVAL);
+    assert_eq!((app.blink_visible, app.next_blink), (true, None));
+}
+
+#[test]
 fn spinner_turns_at_most_ten_times_a_second_and_only_while_shown() {
     let now = Instant::now();
     let mut deadline = None;
