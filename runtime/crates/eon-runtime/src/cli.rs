@@ -215,19 +215,24 @@ fn wants_json_error(product: &str, arguments: &[OsString]) -> bool {
     } else {
         arguments.to_vec()
     };
-    // Pane creation permits its flags before the operation as well.
-    if words.first().is_some_and(|word| word == "pane") {
-        let mut index = 1;
-        while let Some(word) = words.get(index) {
-            match word.to_str() {
-                Some("--tab") => index += 2,
-                Some("--json" | "--no-focus") => index += 1,
-                _ => break,
+    // Pane creation permits its flags before either command word.
+    let mut head = words.iter().take_while(|word| *word != "--").enumerate();
+    let mut next_word = || loop {
+        let (index, word) = head.next()?;
+        match word.to_str()? {
+            "--tab" => {
+                head.next()?;
             }
+            "--json" | "--no-focus" => continue,
+            word => return Some((word, index)),
         }
-        if words.get(index).is_some_and(|word| word == "create") {
-            words[1..=index].rotate_right(1);
-        }
+    };
+    if control
+        && let Some(("pane", pane)) = next_word()
+        && let Some(("create", create)) = next_word()
+    {
+        words[..=pane].rotate_right(1);
+        words[1..=create].rotate_right(1);
     }
     let control_path = !control || words.first().is_some_and(|word| control_command(word));
     let (command, rest) = HELP_SECTIONS
@@ -5073,6 +5078,12 @@ mod tests {
             ("eon", "files reveal --tab --window w-default --json", false),
             ("eon", "popup show --tab --window w-default --json", false),
             ("eon", "pane --tab --json create", false),
+            (
+                "eon",
+                "--window w-default --no-focus pane create --tab --json",
+                false,
+            ),
+            ("eon", "--no-focus pane create --tab --json", true),
             ("eon", "pane --tab t1 create --tab --json", false),
             (
                 "eon",
