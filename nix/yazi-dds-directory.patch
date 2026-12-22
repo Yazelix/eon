@@ -1,0 +1,62 @@
+--- a/yazi-dds/src/stream.rs
++++ b/yazi-dds/src/stream.rs
+@@ -1,4 +1,4 @@
+-use std::{io, path::PathBuf};
++use std::{env, io, path::{Path, PathBuf}};
+ 
+ use tokio::{io::{AsyncBufReadExt, BufReader, Lines, ReadHalf, WriteHalf}, sync::OnceCell};
+ use yazi_fs::{Xdg, create_owned_dir, engine::{Engine, local::Local}};
+@@ -43,14 +43,49 @@
+ 
+ 	async fn socket_file() -> io::Result<&'static PathBuf> {
+ 		static ONCE: OnceCell<PathBuf> = OnceCell::const_new();
+-		ONCE
+-			.get_or_try_init(|| async move {
++		// Eon names its supervisor's directory here.
++		let eon = env::var_os("EON_YAZI_DDS_DIR");
++		let p = ONCE
++			.get_or_try_init(|| async {
++				if let Some(dir) = &eon {
++					return Ok(Path::new(dir).join("dds.sock"));
++				}
++
+ 				let p = Xdg::runtime_dir();
+ 				create_owned_dir(p).await?;
+ 
+-				Ok(p.join(".dds.sock"))
++				Ok::<_, io::Error>(p.join(".dds.sock"))
+ 			})
+-			.await
++			.await?;
++
++		#[cfg(unix)]
++		if eon.is_some() {
++			Self::check_eon_socket(p)?;
++		}
++		Ok(p)
++	}
++
++	/// Refuses Eon's directory unless it is private to this user (exact 0700), and
++	/// anything at `p` but this user's own socket. Eon owns the directory, so it is never made.
++	#[cfg(unix)]
++	fn check_eon_socket(p: &Path) -> io::Result<()> {
++		use std::{fs, os::unix::fs::{FileTypeExt, MetadataExt}};
++
++		let uid = yazi_shim::Uzers::uid();
++		let reject = || {
++			let message = format!("unsafe Eon DDS socket {}", p.display());
++			io::Error::new(io::ErrorKind::PermissionDenied, message)
++		};
++		let dir = fs::symlink_metadata(p.parent().unwrap_or(p))?;
++		if !p.is_absolute() || !dir.is_dir() || dir.uid() != uid || dir.mode() & 0o7777 != 0o700 {
++			return Err(reject());
++		}
++		match fs::symlink_metadata(p) {
++			Ok(meta) if meta.file_type().is_socket() && meta.uid() == uid => Ok(()),
++			Ok(_) => Err(reject()),
++			Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
++			Err(e) => Err(e),
++		}
+ 	}
+ }
+ 

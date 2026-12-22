@@ -2380,6 +2380,7 @@ fn remove_agent_environment(
         .chain(&[
             super::generation::DELEGATION_MARKER,
             super::generation::ROUTE_MARKER,
+            launch::FILES_DDS_VARIABLE,
         ])
     {
         command.env_remove(name);
@@ -2549,7 +2550,8 @@ fn pair_launch_flags<'a>(command: &mut Command, mut arguments: &'a [OsString]) -
         .env_remove(QUICK_MARKER_VARIABLE)
         .env_remove(QUICK_FZF_ARGS_VARIABLE)
         .env_remove(QUICK_LEAVE_STATUS_VARIABLE)
-        .env_remove(FILES_NOTICE_VARIABLE);
+        .env_remove(FILES_NOTICE_VARIABLE)
+        .env_remove(launch::FILES_DDS_VARIABLE);
     loop {
         match arguments {
             [flag, rest @ ..] if flag == "--eon-quick" => {
@@ -2557,7 +2559,7 @@ fn pair_launch_flags<'a>(command: &mut Command, mut arguments: &'a [OsString]) -
                 arguments = rest;
             }
             [flag, marker, rest @ ..] if flag == "--eon-quick-marker" => {
-                command
+                crate::pair::share_dds(command, Path::new(marker))
                     .env(QUICK_MARKER_VARIABLE, marker)
                     .env(
                         QUICK_FZF_ARGS_VARIABLE,
@@ -2622,6 +2624,10 @@ pub(crate) fn command(
         }
         Tool::Yazi | Tool::Ya => {
             command.env_remove("YAZI_CONFIG_HOME");
+            // Only a Files pair's Yazi may serve its window's DDS socket.
+            if tool == Tool::Yazi {
+                command.env_remove(launch::FILES_DDS_VARIABLE);
+            }
         }
         Tool::Files => {
             let files = env::var_os("EON_FILES_CONFIG")
@@ -5473,6 +5479,23 @@ label = "Browse"
             command_environment(&command, "EON_FILES_NOTICE"),
             Some(None)
         );
+        assert_eq!(
+            command_environment(&command, "EON_YAZI_DDS_DIR"),
+            Some(Some(OsStr::new("/run")))
+        );
+        for variable in ["XDG_RUNTIME_DIR", "TMPDIR"] {
+            assert_eq!(command_environment(&command, variable), None);
+        }
+
+        // A relative runtime root still names an absolute DDS directory.
+        let relative = ["--eon-quick-marker", "r/g1/terminal-1.quick"].map(OsString::from);
+        let mut command = Command::new("yazi");
+        pair_launch_flags(&mut command, &relative);
+        let expected = std::env::current_dir().unwrap().join("r/g1");
+        assert_eq!(
+            command_environment(&command, "EON_YAZI_DDS_DIR"),
+            Some(Some(expected.as_os_str()))
+        );
 
         // A plain `eon-files DIR` clears what a parent pair exported.
         let plain = [OsString::from("dir")];
@@ -5484,6 +5507,7 @@ label = "Browse"
             "EON_QUICK_FZF_ARGS",
             "EON_QUICK_LEAVE_STATUS",
             "EON_FILES_NOTICE",
+            "EON_YAZI_DDS_DIR",
         ] {
             assert_eq!(command_environment(&command, variable), Some(None));
         }
@@ -5549,7 +5573,11 @@ label = "Browse"
                 "/managed/hx",
                 &["CARGO_MANIFEST_DIR", "HELIX_RUNTIME"][..],
             ),
-            (Yazi, "/managed/yazi", &["YAZI_CONFIG_HOME"][..]),
+            (
+                Yazi,
+                "/managed/yazi",
+                &["YAZI_CONFIG_HOME", "EON_YAZI_DDS_DIR"][..],
+            ),
             (Ya, "/managed/ya", &["YAZI_CONFIG_HOME"][..]),
             (
                 LazyGit,
@@ -5578,6 +5606,10 @@ label = "Browse"
             }
             for variable in removed_variables {
                 assert_eq!(command_environment(&command, variable), Some(None));
+            }
+            // The supervisor's own `ya` runs through here with the variable set.
+            if tool == Ya {
+                assert_eq!(command_environment(&command, "EON_YAZI_DDS_DIR"), None);
             }
             if tool == LazyGit {
                 assert_eq!(
@@ -5747,8 +5779,9 @@ label = "Browse"
     fn children_never_inherit_a_delegation_marker() {
         // The marker names one delegated attach (EON-C11); a terminal that
         // inherited it would carry it into every `eon` run there.
-        // So would the routing marker, which names one routed command.
-        for marker in ["EON_ATTACH_DELEGATED", "EON_ROUTED"] {
+        // So would the routing marker, which names one routed command, and the
+        // DDS directory of the window whose Files launched this one.
+        for marker in ["EON_ATTACH_DELEGATED", "EON_ROUTED", "EON_YAZI_DDS_DIR"] {
             let mut command = Command::new("/managed/orbit");
             command.env(marker, "g1-00000000000000000000000000000001");
             remove_agent_session(&mut command);

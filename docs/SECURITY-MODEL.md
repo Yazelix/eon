@@ -15,12 +15,14 @@ launcher's credentials as beta risks. Agent authority across EONW and helper
 IPC remains tracked for work after the beta (`eon-260mh.2`, `.3`, `.10`).
 Sandboxed agents must not reach Eon's socket or helper sockets: a client that
 can reach them can run commands on the host even under `none`. Helpers include
-Editor RPC (such as a Neovim server); Quick search runs no listener
+Editor RPC (such as a Neovim server) and `dds.sock`, the Yazi DDS socket of a
+window's Files popups and tabs (`eon-yody0`). Quick search runs no listener
 (`eon-260mh.2.4`, finding 18). Every such socket is under Eon's runtime root
 (`eon-260mh.2.3`), so a sandbox must deny that whole directory. It resolves
 as `EON_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/eon`, else the platform fallback
 (`$TMPDIR/eon-UID` on Linux, or `/tmp/eon-UID` without `TMPDIR`, after a
-warning; `/tmp/eon-UID` on macOS). Seatbelt rules must name the resolved
+warning; `/tmp/eon-UID` on macOS). A standalone `eon-yazi` or `eon-files DIR`
+keeps Yazi's own DDS path, outside that root. Seatbelt rules must name the resolved
 spelling of whichever root applies, such as `/private/tmp/eon-UID` or, for an
 `EON_RUNTIME_DIR` under `/var/folders`, `/private/var/folders/...`. Independent windows live
 under it at `<root>/w/<id>`; the INTERNAL `EON_WINDOW_RUNTIME_DIR`, which Eon

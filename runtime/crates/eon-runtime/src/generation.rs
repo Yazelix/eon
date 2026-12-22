@@ -289,43 +289,46 @@ pub(super) fn cleanup_metadata(runtime: &Path) -> Result<(), String> {
     for socket in ENDPOINTS {
         let _ = remove_stale_socket(&runtime.join(socket), "Eon supervisor");
     }
+    let refusal = "retaining metadata: unsafe or active object";
     let mut metadata = Vec::with_capacity(4);
+    let mut dds_socket = None;
     for entry in fs::read_dir(runtime)
         .map_err(|error| format!("cannot list {}: {error}", runtime.display()))?
     {
         let entry =
             entry.map_err(|error| format!("cannot inspect {}: {error}", runtime.display()))?;
-        let name = entry.file_name();
-        if !matches!(
-            name.to_str(),
-            Some("eon.sock" | "update.sock" | "eon" | "identity")
-        ) {
-            return Err(format!(
-                "retaining metadata in {}: residue {}",
-                runtime.display(),
-                name.to_string_lossy()
-            ));
-        }
-        let path = entry.path();
+        let (name, path) = (entry.file_name(), entry.path());
+        let safe: fn(&fs::Metadata) -> bool = match name.to_str() {
+            Some("eon") => |object| object.file_type().is_symlink(),
+            Some("identity") => {
+                |object| crate::private_file::owned(object, crate::private_file::Kind::File)
+            }
+            // A remaining endpoint was not safely removed as dead above.
+            Some("eon.sock" | "update.sock") => |_| false,
+            // Removed below by its listed name: a macOS lookup also finds `DDS.sock`.
+            Some("dds.sock") => {
+                dds_socket = Some(path);
+                continue;
+            }
+            _ => {
+                return Err(format!(
+                    "retaining metadata in {}: residue {}",
+                    runtime.display(),
+                    name.to_string_lossy()
+                ));
+            }
+        };
         let object = fs::symlink_metadata(&path)
             .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
-        let safe = object.uid() == effective_uid()
-            && match name.to_str() {
-                Some("eon") => object.file_type().is_symlink(),
-                Some("identity") => {
-                    crate::private_file::owned(&object, crate::private_file::Kind::File)
-                }
-                // A remaining endpoint was not safely removed as dead above.
-                Some("eon.sock" | "update.sock") => false,
-                _ => unreachable!(),
-            };
-        if !safe {
-            return Err(format!(
-                "retaining metadata: unsafe or active object {}",
-                path.display()
-            ));
+        if object.uid() != effective_uid() || !safe(&object) {
+            return Err(format!("{refusal} {}", path.display()));
         }
         metadata.push((path, socket_identity_from(&object)));
+    }
+    if let Some(path) = dds_socket {
+        remove_stale_socket(&path, "Eon supervisor")
+            .and_then(|()| crate::private_file::revalidate(&path, None))
+            .map_err(|_| format!("{refusal} {}", path.display()))?;
     }
     crate::private_file::revalidate_directory(runtime, parent)?;
     for (path, identity) in &metadata {
@@ -1928,7 +1931,7 @@ mod tests {
     }
 
     use super::{
-        BusyTerminals, Confirmation, ENDPOINTS, Namespace, cleanup_metadata, confirmation_status,
+        BusyTerminals, Confirmation, Namespace, cleanup_metadata, confirmation_status,
         current_generation, discover_generations, generation_directory, generation_id,
         valid_generation,
     };
@@ -2643,32 +2646,65 @@ mod tests {
         fs::remove_file(generations.join(linked_id)).unwrap();
     }
 
-    // EON-C11's cleanup rule: a dead update.sock is removed like eon.sock,
-    // a live one keeps the directory.
+    // EON-C11's cleanup rule: a dead update.sock or dds.sock is removed like
+    // eon.sock. A live, unsafe or misspelled one stays and keeps both metadata objects.
     #[test]
-    fn dead_generation_cleanup_accepts_update_socket() {
+    fn dead_generation_cleanup_accepts_update_and_files_dds_sockets() {
         use std::os::unix::net::UnixListener;
-        for live in [false, true] {
+        let outside = TempDir::private();
+        let target = outside.join("target.sock");
+        drop(UnixListener::bind(&target).unwrap());
+        for (kept, kind) in [
+            (None, "dead"),
+            (Some("update.sock"), "live"),
+            (Some("dds.sock"), "live"),
+            (Some("dds.sock"), "regular file"),
+            (Some("dds.sock"), "symlink to a dead socket"),
+            (Some("DDS.sock"), "dead"),
+        ] {
             let runtime = TempDir::private();
-            for name in ENDPOINTS {
+            for name in ["eon.sock", "update.sock", "dds.sock"] {
                 drop(UnixListener::bind(runtime.join(name)).unwrap());
             }
-            let listener = live.then(|| {
-                fs::remove_file(runtime.join("update.sock")).unwrap();
-                UnixListener::bind(runtime.join("update.sock")).unwrap()
-            });
-            let result = cleanup_metadata(&runtime);
-            if live {
-                let error = result.unwrap_err();
-                assert!(error.contains("unsafe or active object"), "{error}");
-                assert!(runtime.join("update.sock").exists());
-                assert!(!runtime.join("eon.sock").exists());
-                drop(listener);
-            } else {
-                result.unwrap();
+            symlink("/old/eon", runtime.join("eon")).unwrap();
+            fs::write(runtime.join("identity"), "identity").unwrap();
+            fs::set_permissions(runtime.join("identity"), fs::Permissions::from_mode(0o600))
+                .unwrap();
+            let Some(name) = kept else {
+                cleanup_metadata(&runtime).unwrap();
                 assert!(!runtime.exists());
+                continue;
+            };
+            let path = runtime.join(name);
+            fs::remove_file(runtime.join(name.to_lowercase())).unwrap();
+            let _listener = (kind == "live").then(|| UnixListener::bind(&path).unwrap());
+            match kind {
+                "live" => {}
+                "dead" => drop(UnixListener::bind(&path).unwrap()),
+                "regular file" => fs::write(&path, "kept").unwrap(),
+                _ => symlink(&target, &path).unwrap(),
+            }
+            let before = crate::private_file::object(&path).unwrap();
+            let error = cleanup_metadata(&runtime).unwrap_err();
+            let refusal = if kind == "dead" {
+                "residue"
+            } else {
+                "unsafe or active object"
+            };
+            assert!(
+                error.contains(refusal) && error.contains(name),
+                "{name}, {kind}: {error}"
+            );
+            assert_eq!(crate::private_file::object(&path).unwrap(), before);
+            assert!(!runtime.join("eon.sock").exists());
+            for metadata in ["eon", "identity"] {
+                assert!(
+                    fs::symlink_metadata(runtime.join(metadata)).is_ok(),
+                    "{kind}"
+                );
             }
         }
+        assert!(target.exists());
     }
 
     #[test]

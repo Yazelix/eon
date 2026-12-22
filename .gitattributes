@@ -1,1 +1,2 @@
+nix/yazi-dds-directory.patch -whitespace
 nix/yazi-preview-folder-lock.patch -whitespace

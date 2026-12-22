@@ -14,6 +14,7 @@ use super::{
 };
 use LeaveStep::{Done, Expired, Reopen, Wait};
 use eon_workspace_protocol::TERMINAL_START_TIMEOUT;
+use eon_workspace_protocol::launch::FILES_DDS_VARIABLE;
 use eon_workspace_protocol::v52::{InvokeIntent, PROJECT_ENTRY};
 use orbit_protocol::{
     management::LeaseInput,
@@ -938,10 +939,19 @@ pub(super) fn move_to(
     run_reveal_ya(command, target, deadline, "ya exec cd", pump)
 }
 
+/// Puts a Files Yazi or `ya` on the DDS socket of the window whose pair has
+/// `beside`, its endpoint or marker.
+pub(crate) fn share_dds<'a>(command: &'a mut Command, beside: &Path) -> &'a mut Command {
+    let directory = beside.parent().unwrap_or(beside);
+    // Yazi refuses a relative directory, so one that stays relative fails closed.
+    let absolute = std::path::absolute(directory);
+    command.env(FILES_DDS_VARIABLE, absolute.as_deref().unwrap_or(directory))
+}
+
 /// `ya exec` addressed to the exact pair whose terminal listens at `endpoint`.
 fn ya_exec(ya: &Path, endpoint: &Path) -> Command {
     let mut command = Command::new(ya);
-    command
+    share_dds(&mut command, endpoint)
         .env("YAZI_ID", client_id(endpoint).to_string())
         .arg("exec");
     command
@@ -1117,7 +1127,7 @@ impl Dispatches {
                 }
                 let pending = pending_marker(&marker, &token);
                 let mut command = Command::new(ya);
-                super::launch_environment::remove_wayland_socket(&mut command)
+                super::launch_environment::remove_wayland_socket(share_dds(&mut command, &marker))
                     .args(["emit-to", &id.to_string(), "plugin", "quick-search", &token])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())

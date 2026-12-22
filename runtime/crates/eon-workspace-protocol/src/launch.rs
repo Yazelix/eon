@@ -112,12 +112,15 @@ pub const ROUTE_MARKER: &str = "EON_ROUTED";
 pub const DELEGATION_MARKER: &str = "EON_ATTACH_DELEGATED";
 pub const TERMINAL_VARIABLE: &str = "EON_TERMINAL";
 pub const TAB_VARIABLE: &str = "EON_TAB";
-/// The route, delegation, terminal and tab markers, which never reach a new window.
-pub const TERMINAL_MARKERS: [&str; 4] = [
+/// The directory whose DDS socket one window's Files Yazis and `ya` share.
+pub const FILES_DDS_VARIABLE: &str = "EON_YAZI_DDS_DIR";
+/// The route, delegation, terminal, tab and Files DDS markers, which never reach a new window.
+pub const TERMINAL_MARKERS: [&str; 5] = [
     ROUTE_MARKER,
     DELEGATION_MARKER,
     TERMINAL_VARIABLE,
     TAB_VARIABLE,
+    FILES_DDS_VARIABLE,
 ];
 
 /// The handoff variable that carries the variable `name`: its bytes in lowercase hex.

@@ -10,6 +10,11 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Files in each Eon window now has its own Yazi DDS socket, so
+  `eon files reveal PATH`, Files directory moves and `Alt+Z` keep working while
+  another Eon version or another Yazi is running. Windows started before this
+  update keep the old shared socket until you close them (`eon-yody0`).
+
 ## v0.2.0 (2026-12-21)
 
 ### Upgrading from v0.1.29

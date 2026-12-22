@@ -3512,6 +3512,11 @@ popup or automatic tutorial launch.
 
 ## EON-C11 — Runtime generations and presentation
 
+- **Amendment (2026-12-22):** `eon-yody0`, approved by eon-desk under the
+  contract-text decision right. A lifetime directory also holds `dds.sock`, its
+  Files Yazis' shared socket. Cleanup removes it by exact name and only once
+  dead. A live or unsafe one retains the metadata and the directory.
+
 - **Amendment (2026-12-01):** `eon-1yjwc`, approved by eon-desk under the
   contract-text decision right. Implicit Quit checks product ownership and
   a named Stop can still reach an unclassified peer.
@@ -3859,9 +3864,13 @@ popup or automatic tutorial launch.
     eonbase writes no identity. In-place Update remains planned.
 
     All four dead-discovery/teardown sites share one lifecycle-locked metadata
-    cleanup rule. Keep exact dead-socket cleanup for `eon.sock` and
-    `update.sock`; before removing identity or launcher, enumerate only until
-    the first name other than `eon.sock`, `update.sock`, `eon` or `identity`.
+    cleanup rule. Keep exact dead-socket cleanup for `eon.sock`, `update.sock`
+    and `dds.sock`, which the window's Files Yazis share. Before removing
+    identity or launcher, enumerate only until the first name other than `eon`,
+    `identity`, `eon.sock`, `update.sock` or `dds.sock`. A live or unsafe
+    `dds.sock` is left in place and retains both metadata objects, so the
+    lifetime directory stays until a later cleanup finds that socket dead or
+    gone.
     Any residue or enumeration/validation error retains both metadata objects
     with a diagnostic. This includes terminal/management
     sockets and records, pending markers, unsettled temps and even an empty

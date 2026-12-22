@@ -7,14 +7,18 @@
 use super::*;
 use crate::sessions::{
     self, AttachName, RunningSession,
-    tests::{hello, leased_orbit, orbit_pid, script},
+    tests::{hello, leased_orbit_at, orbit_pid, script},
 };
+use crate::test_support::TempDir;
 use eon_test_support::poll_until;
 use orbit_protocol::session::{self as orbs, KeyAction, KeyEvent};
 use std::{
     fs,
     io::Write,
-    os::unix::net::UnixStream,
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -50,20 +54,26 @@ pub(super) struct Start {
     hold_fzf: bool,
     /// Hold Yazi's first DDS registration until one real ya command has exited.
     wait_for_first_ya: bool,
-    /// Use another pair's bus while this one's Yazi has yet to start.
-    shared_bus: Option<PathBuf>,
+    /// Run as terminal 2 in this lifetime directory instead of a new one.
+    beside: Option<PathBuf>,
+    /// Share this desktop `XDG_RUNTIME_DIR` with another pair.
+    desktop: Option<PathBuf>,
+    /// Yazi's `YAZI_LOG` level, whose start notice reaches the terminal.
+    yazi_log: &'static str,
 }
 
 impl Pair {
     pub(super) fn start(name: &str, start: Start) -> Self {
         let root = crate::supervisor::temporary_directory();
+        let number = if start.beside.is_some() { 2 } else { 1 };
+        let runtime = start.beside.unwrap_or_else(|| root.clone());
         assert!(
-            crate::platform::socket_path_fits(&root.join("orbit.sock.management")),
+            crate::platform::socket_path_fits(&root.join("terminal-2.sock.management")),
             "pair fixture needs a shorter TMPDIR than {}",
             root.display()
         );
         fs::write(root.join("test"), name).unwrap();
-        let endpoint = root.join("orbit.sock");
+        let endpoint = crate::workspace::terminal_endpoint(&runtime, number);
         let marker = marker(&endpoint);
         let id = client_id(&endpoint);
         let bin = root.join("bin");
@@ -75,6 +85,7 @@ impl Pair {
             files.join("alpha/a-inside"),
             files.join("beta/b-inside"),
             root.join("zoxide"),
+            root.join("tmp"),
         ] {
             fs::create_dir_all(directory).unwrap();
         }
@@ -111,11 +122,12 @@ impl Pair {
             assert!(status.success(), "zoxide add: {status}");
         }
         // Eon's CLI as the tab-folder plugin calls it: its snapshot lists
-        // this terminal as popup u1 of tab t1, and every call is logged.
+        // this terminal as popup u1 of tab t1, and every call is logged last.
         script(
             &bin.join("eon"),
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n\
+                "#!/bin/sh\nprintf '%s\\n' \"$XDG_RUNTIME_DIR\" \"$TMPDIR\" > '{}'\n\
+                 printf '%s\\n' \"$*\" >> '{}'\n\
                  if [ \"$1\" = --eon-initial-picker-header ]; then\n\
                    IFS= read -r token < \"$EON_QUICK_MARKER\"\n\
                    [ \"$2\" = initial ] && [ \"$token\" = initial ] && printf 'Tutor header fixture\\n'\n\
@@ -124,13 +136,14 @@ impl Pair {
                  [ \"$1\" = session ] && \
                  printf '{{\"tabs\":[{{\"id\":\"t1\",\"popups\":[{{\"id\":\"u1\",\"terminal\":\"terminal-1\"}}]}}]}}\\n'\n\
                  exit 0\n",
-                root.join("eon.log").display()
+                root.join("child-environment").display(),
+                root.join("eon.log").display(),
             ),
         );
         fs::write(root.join("fzf-args"), fzf_arguments().join("\n")).unwrap();
         let yazi = tool("EON_TEST_QUICK_YAZI");
-        // Only the two clients within a shared-bus test use the same socket.
-        let bus = start.shared_bus.unwrap_or_else(|| root.join("r"));
+        // Upstream's shared DDS path is under it, so nothing of Eon's may be.
+        let bus = start.desktop.unwrap_or_else(|| root.join("r"));
         fs::create_dir_all(&bus).unwrap();
         let gate = root.join("hold-yazi");
         if start.wait_for_first_ya {
@@ -142,7 +155,7 @@ impl Pair {
                 "#!/bin/sh\n\
                  export XDG_RUNTIME_DIR='{bus}'\n\
                  if [ -p '{gate}' ]; then\n\
-                   '{ya}' \"$@\"\n\
+                   '{ya}' \"$@\" 2> '{error}'\n\
                    code=$?\n\
                    printf '%s\\n' \"$code\" > '{status}'\n\
                    printf '%s\\n' release > '{gate}'\n\
@@ -153,6 +166,7 @@ impl Pair {
                 bus = bus.display(),
                 gate = gate.display(),
                 status = root.join("first-ya-status").display(),
+                error = root.join("first-ya-error").display(),
                 ya = yazi.with_file_name("ya").display()
             ),
         );
@@ -162,7 +176,8 @@ impl Pair {
             &format!(
                 "#!/bin/sh\n\
                  export XDG_RUNTIME_DIR='{bus}' YAZI_CONFIG_HOME='{config}' _ZO_DATA_DIR='{root}/zoxide'\n\
-                 export PATH='{root}/bin':\"$PATH\"\n\
+                 export PATH='{root}/bin':\"$PATH\" TMPDIR='{root}/tmp'\n\
+                 export EON_YAZI_DDS_DIR='{runtime}' XDG_STATE_HOME='{root}/state' YAZI_LOG='{yazi_log}'\n\
                  export FZF_DEFAULT_OPTS_FILE='{root}/ambient-fzf-options'\n\
                  export {marker_var}='{marker}' {fzf_args_var}=\"$(cat '{root}/fzf-args')\" {leave_status_var}='{leave_status}'\n\
                  export EON_FILES_CLI='{root}/bin/eon' EON_TAB=t1 EON_TERMINAL=terminal-1.g1\n\
@@ -171,6 +186,8 @@ impl Pair {
                  cd '{files}' && exec '{yazi}' --client-id {id} '{files}'\n",
                 root = root.display(),
                 bus = bus.display(),
+                runtime = runtime.display(),
+                yazi_log = start.yazi_log,
                 gate = gate.display(),
                 config = tool("EON_TEST_QUICK_FILES_CONFIG").display(),
                 marker_var = crate::managed_environment::QUICK_MARKER_VARIABLE,
@@ -196,7 +213,12 @@ impl Pair {
             quick_search_requested(&marker, INITIAL_REQUEST, None).unwrap();
         }
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
-        let session = leased_orbit(&root, &format!("exec '{}'", launch.display()));
+        let session = leased_orbit_at(
+            &runtime,
+            number,
+            &format!("exec '{}'", launch.display()),
+            Duration::from_secs(5),
+        );
         if start.quick {
             quick_search_admitted(&marker, Instant::now());
         }
@@ -497,6 +519,24 @@ impl Pair {
             stream,
             drain: Some(drain),
         }
+    }
+
+    /// Reveals a new file reading `preview`, which its lowercase name never
+    /// shows, and waits for this pair to show it.
+    fn reveal_new_file(&mut self, fresh: bool, preview: &str) {
+        let name = preview.to_lowercase().replace(' ', "-");
+        let file = self.root.join(format!("w/files/alpha/z-{name}.txt"));
+        fs::write(&file, preview).unwrap();
+        reveal(
+            &mut self.session,
+            &RevealPath::validate(file.to_str().unwrap()).unwrap(),
+            fresh,
+            &self.ya,
+            &mut StartPump::default(),
+            &self.log,
+        )
+        .unwrap_or_else(|error| panic!("{error}\n{}", self.diagnostics()));
+        self.until("the requested preview", |text| text.contains(preview));
     }
 
     pub(super) fn eon_calls(&self) -> Vec<String> {
@@ -867,6 +907,7 @@ fn reveal_navigates_the_live_pair_from_project_to_a_cold_file() {
 
 #[test]
 fn reveal_waits_for_the_exact_pair_on_an_empty_and_a_shared_dds_bus() {
+    // `ya` finds no server, then the first pair's, which lacks the receiver.
     let mut first = Pair::start(
         "first cold Files pair",
         Start {
@@ -874,40 +915,171 @@ fn reveal_waits_for_the_exact_pair_on_an_empty_and_a_shared_dds_bus() {
             ..Start::default()
         },
     );
-    reveal_before_yazi_starts(&mut first, false, "FIRST REVEAL");
+    reveal_before_yazi_starts(&mut first, false, "FIRST REVEAL", "os error 2");
+    let socket = first.root.join("dds.sock");
+    let served = crate::private_file::object(&socket).unwrap().unwrap();
 
     let mut second = Pair::start(
         "second cold Files pair",
         Start {
             wait_for_first_ya: true,
-            shared_bus: Some(first.root.join("r")),
+            beside: Some(first.root.clone()),
             ..Start::default()
         },
     );
     assert_ne!(second.id, first.id);
-    reveal_before_yazi_starts(&mut second, true, "SECOND REVEAL");
+    let refusal = format!("Receiver `{}` not found", second.id);
+    reveal_before_yazi_starts(&mut second, true, "SECOND REVEAL", &refusal);
     assert!(first.screen().contains("FIRST REVEAL"));
+    first.reveal_new_file(false, "FIRST AGAIN");
+    assert!(second.screen().contains("SECOND REVEAL"));
+    let still_served = crate::private_file::object(&socket).unwrap().unwrap();
+    assert_eq!(still_served, served);
 }
 
-fn reveal_before_yazi_starts(pair: &mut Pair, fresh: bool, preview: &str) {
+fn reveal_before_yazi_starts(pair: &mut Pair, fresh: bool, preview: &str, refusal: &str) {
     assert!(pair.root.join("hold-yazi").exists());
-    let file = pair.root.join("w/files/alpha/z-target.txt");
-    fs::write(&file, preview).unwrap();
-    let result = reveal(
-        &mut pair.session,
-        &RevealPath::validate(file.to_str().unwrap()).unwrap(),
-        fresh,
-        &pair.ya,
-        &mut StartPump::default(),
-        &pair.log,
-    );
+    pair.reveal_new_file(fresh, preview);
     assert_eq!(
         fs::read_to_string(pair.root.join("first-ya-status")).unwrap(),
         "1\n",
         "an unrelated DDS peer must not acknowledge the requested instance"
     );
-    result.unwrap_or_else(|error| panic!("{error}\n{}", pair.diagnostics()));
-    pair.until("the requested preview", |text| text.contains(preview));
+    let error = fs::read_to_string(pair.root.join("first-ya-error")).unwrap();
+    assert!(error.contains(refusal), "{error}");
+}
+
+/// A listener at upstream's shared DDS path under `desktop`, standing in for
+/// a Yazi of any other version.
+fn foreign_server(desktop: &Path) -> (PathBuf, UnixListener) {
+    let directory = desktop.join(format!("yazi+{}", crate::supervisor::effective_uid()));
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join(".dds.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    (path, listener)
+}
+
+fn assert_never_reached(listener: &UnixListener) {
+    let refused = listener.accept().map(drop).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn soak_a_foreign_dds_server_never_sees_either_windows_files() {
+    let desktop = TempDir::private();
+    let (path, listener) = foreign_server(&desktop);
+    let before = crate::private_file::object(&path).unwrap();
+    let mut pairs = ["first window", "second window"].map(|name| {
+        Pair::start(
+            name,
+            Start {
+                desktop: Some(desktop.to_path_buf()),
+                ..Start::default()
+            },
+        )
+    });
+    for pair in &mut pairs {
+        pair.files_shown();
+        pair.reveal_new_file(false, "ISOLATED");
+        let beta = pair.root.join("w/files/beta");
+        let beta = RevealPath::validate_directory(&beta).unwrap();
+        // One move is bounded to 1 s in production, which a loaded machine can miss.
+        pair.turns_until(
+            "a completed move to beta",
+            |pair| {
+                let moved = move_to(&pair.session, &beta, &pair.ya, &mut StartPump::default());
+                (moved.err(), pair.screen())
+            },
+            |(error, text)| error.is_none() && text.contains("b-inside"),
+        );
+        pair.show_quick_search();
+        pair.quick_search_shown(&["alpha"]);
+    }
+    assert_eq!(crate::private_file::object(&path).unwrap(), before);
+    assert_never_reached(&listener);
+    let sockets = pairs.each_ref().map(|pair| {
+        let socket = pair.root.join("dds.sock");
+        crate::private_file::object(&socket).unwrap().unwrap()
+    });
+    assert_ne!(sockets[0], sockets[1]);
+}
+
+#[test]
+fn soak_ya_fails_closed_on_an_unusable_dds_directory() {
+    let desktop = TempDir::private();
+    let (_, listener) = foreign_server(&desktop);
+    let root = TempDir::private();
+    for (name, mode) in [("private", 0o700), ("open", 0o755), ("sealed", 0o500)] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fs::write(root.join("file"), "").unwrap();
+    std::os::unix::fs::symlink(root.join("private"), root.join("link")).unwrap();
+    std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
+    let unsafe_socket = "unsafe Eon DDS socket";
+    for (directory, refusal) in [
+        (root.join("missing"), "os error 2"),
+        (PathBuf::new(), "os error 2"),
+        (PathBuf::from("."), unsafe_socket),
+        (root.join("link"), unsafe_socket),
+        (root.join("loop"), unsafe_socket),
+        (root.join("file"), unsafe_socket),
+        (root.join("open"), unsafe_socket),
+        (root.join("sealed"), unsafe_socket),
+    ] {
+        let mut ya = Command::new(tool("EON_TEST_QUICK_YAZI").with_file_name("ya"));
+        ya.args(["emit-to", "1", "plugin", "quick-search"])
+            .current_dir(root.join("private"))
+            .env("XDG_RUNTIME_DIR", &*desktop)
+            .env("EON_YAZI_DDS_DIR", &directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        // A `ya` that fell back would wait for the listener's reply forever.
+        let output = eon_process::run(&mut ya, &eon_process::Limits::new(WAIT_BOUND, 1 << 16))
+            .unwrap_or_else(|error| panic!("{directory:?}: {error:?}"));
+        assert_never_reached(&listener);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{directory:?}: {error}");
+        assert!(error.contains(refusal), "{directory:?}: {error}");
+    }
+    assert!(!root.join("missing").exists());
+}
+
+#[test]
+fn soak_yazi_never_unlinks_a_foreign_object_at_its_dds_path() {
+    let runtime = TempDir::private();
+    let socket = runtime.join("dds.sock");
+    fs::write(&socket, "kept").unwrap();
+    let mut pair = Pair::start(
+        "unsafe socket",
+        Start {
+            beside: Some(runtime.to_path_buf()),
+            yazi_log: "error",
+            ..Start::default()
+        },
+    );
+    let refusals = |pair: &mut Pair| {
+        fs::read_to_string(pair.root.join("state/yazi/yazi.log"))
+            .unwrap_or_default()
+            .matches("unsafe Eon DDS socket")
+            .count()
+    };
+    pair.turns_until("a refused file", refusals, |&count| count > 0);
+    assert_eq!(fs::read_to_string(&socket).unwrap(), "kept");
+
+    let (target, listener) = foreign_server(&runtime);
+    std::os::unix::fs::symlink(&target, runtime.join("link")).unwrap();
+    fs::rename(runtime.join("link"), &socket).unwrap();
+    // The next refusal may have looked before the rename. The one after cannot.
+    let seen = refusals(&mut pair);
+    pair.turns_until("a refused link", refusals, |&count| count > seen + 1);
+    assert_eq!(fs::read_link(&socket).unwrap(), target);
+    assert_never_reached(&listener);
+
+    fs::remove_file(&socket).unwrap();
+    pair.reveal_new_file(false, "RECOVERED");
 }
 
 /// Quick search's own keys behave as before (EON-C18): Enter picks the
@@ -966,6 +1138,11 @@ fn quick_search_keys_pick_browse_close_and_leave_with_a_query() {
                 call.starts_with("tab directory t1 -- ") && call.ends_with("/w/files/beta")
             })
         },
+    );
+    // What Files starts keeps the desktop's own directories.
+    assert_eq!(
+        fs::read_to_string(pair.root.join("child-environment")).unwrap(),
+        format!("{0}/r\n{0}/tmp\n", pair.root.display())
     );
     pair.files_shown();
     assert!(!pair.marker.exists());

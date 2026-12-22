@@ -4521,6 +4521,7 @@ mod tests {
                 ("TERMINFO_DIRS".into(), "/target/info:/user/info".into()),
                 ("EON_ROUTED".into(), "old".into()),
                 ("EON_TERMINAL".into(), "old".into()),
+                ("EON_YAZI_DDS_DIR".into(), "/old".into()),
             ],
         );
         let command = inputs.supervisor_command().unwrap();
@@ -4537,6 +4538,7 @@ mod tests {
             "EON_ATTACH_DELEGATED",
             "EON_TERMINAL",
             "EON_TAB",
+            "EON_YAZI_DDS_DIR",
         ] {
             assert!(
                 command

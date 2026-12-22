@@ -252,6 +252,7 @@
               ./nix/helix-default-grammars.json
               ./nix/shell-environment.nix
               ./nix/macos-app.nix
+              ./nix/yazi-dds-directory.patch
               ./nix/yazi-preview-folder-lock.patch
               ./launcher
             ]
@@ -827,7 +828,9 @@
               # while hidden (`ui.hide()`), or resumes so an aborted in-flight
               # directory preview load can re-issue instead of sticking on
               # `Loading...` (`eon-r8rn8`).
-              patches = [ ./nix/yazi-preview-folder-lock.patch ];
+              # Give each Eon window's Files its own DDS socket, in the directory that
+              # `EON_YAZI_DDS_DIR` names (`eon-yody0`).
+              patches = [ ./nix/yazi-preview-folder-lock.patch ./nix/yazi-dds-directory.patch ];
               cargoLock = {
                 lockFile = "${yazi}/Cargo.lock";
                 outputHashes."ratatui-core-0.1.2" = "sha256-wbbG0PbGolztosfuXzVZ6MvgbDRfp8UqmRjvbCDyZFg=";

@@ -119,6 +119,7 @@ reports = "Weekly Eon fleet reports and blog report listings"
 "nix/shell-environment.nix" = ["tools"]
 "nix/managed-*" = ["tools"]
 "nix/quick-search-guard.lua" = ["tools", "workspace"]
+"nix/yazi-dds-directory.patch" = ["tools"]
 "nix/yazi-preview-folder-lock.patch" = ["tools"]
 "nix/accelerando-check.nix" = ["tools"]
 "nix/ncurses-termios-speed.h" = ["platform"]
