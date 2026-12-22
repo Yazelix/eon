@@ -259,6 +259,7 @@ The final history/network proof is needed before issue #1 is complete.
 | S3 | 3 | Different build/equal tuple; mismatch each of four versions individually | Equal tuple accepted subject to identity; every mismatch refused without stopping live work |
 | S4 | 3 | Concurrent cold bootstrap and readiness failure | Lock-recheck yields one supervisor; no fallback duplicate or false readiness |
 | S5 | 3 | At least three reconnect rounds and partial-startup failures | No accumulating masters/forwards or unintended cleanup of another window |
+| S6 | 3 | Drop SSH while a long-running command produces heavy output, then reopen the workspace from a second window | The run ID, PID and start time stay the same. Nothing starts again. When the pane's own command ends, the run record shows its exact exit code. |
 | H1 | 3 | Installed portable host without systemd user service | Attach/detach and supervisor exit/crash recovery independently pass |
 | H2 | 3/Managed | Last logout under permissive and kill/remove-runtime policies | Survival where supported; otherwise diagnosed requirement, no implicit policy change |
 | H3 | Managed | Managed service fails; systemd present but portable explicitly selected | No silent fallback; explicit selected startup owner respected; changing modes never kills/replaces live work |
