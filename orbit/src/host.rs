@@ -2052,7 +2052,13 @@ fn finish_error(
     reap_worker: impl FnOnce() -> io::Result<Option<ExitStatus>>,
 ) -> io::Result<u32> {
     let fail = |op, e: io::Error| io::Error::new(e.kind(), format!("{op} failed: {e}; {run}"));
-    let contained = contained.map_err(|e| fail("shutdown containment", e));
+    let contained = contained.map_err(|e| {
+        let e = fail("shutdown containment", e);
+        if number != 0 && error.kind() == io::ErrorKind::Interrupted {
+            return e;
+        }
+        io::Error::new(e.kind(), format!("{e}; the host saw: {error}"))
+    });
     let clean = !stop_failed && matches!(contained, Ok(true));
     let recorded = (number != 0 && clean).then(finish_host).unwrap_or(Ok(()));
     let died = reap_worker().map_err(|e| fail("worker cleanup", e))?;
@@ -2072,9 +2078,7 @@ fn finish_error(
             Ok(status_code(status))
         }
         _ if stop_failed => Err(fail("management stop", error)),
-        _ => contained
-            .map_err(|e| io::Error::new(e.kind(), format!("{e}; the host saw: {error}")))
-            .and(Err(error)),
+        _ => contained.and(Err(error)),
     }
 }
 
@@ -3195,6 +3199,9 @@ mod tests {
         let m = |op, c, t: &str| Err((errno(c).kind(), format!("{op} failed: {}; r{t}", errno(c))));
         let saw = m(sc, e, &format!("; the host saw: {}", errno(pipe)));
         fin(ei, false, Err(p), term, None, (false, m(sc, p, "")));
+        let stall = libc::ETIMEDOUT;
+        let stalled = m(sc, e, &format!("; the host saw: {}", errno(stall)));
+        fin(stall, false, Err(e), term, None, (false, stalled));
         fin(ec(se), sf_m, reaped, term, None, (false, m(ms, p, "")));
         fin(ec(r1), sf_w, reaped, term, None, (false, m(ms, e, "")));
         fin(ec(r2), sf_s, fg_ok, term, None, (true, Ok(0)));
