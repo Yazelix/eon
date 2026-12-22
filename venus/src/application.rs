@@ -3153,10 +3153,42 @@ impl Application {
             || (!locked && (self.handle_detach_key(event) || self.handle_quit_hold_key(event)))
             || self.handle_close_prompt_key(event)
             || self.handle_window_menu_key(event)
+            || self.handle_new_window_key(event)
             || self.handle_shortcut_viewer_key(event)
-            || (locked && self.dialog_open())
+            || self.dialog_open()
             || (!locked && self.handle_link_copy(event.physical_key, event.state, event.repeat))
             || self.handle_workspace_key(event, pending_picker, popup_close)
+    }
+
+    /// Opens a new Eon window from the admitted shortcut, with no dialog open
+    /// or while the unlocked shortcut viewer is (VEN-C20, VEN-C23).
+    fn handle_new_window_key(&mut self, event: &ShortcutKey) -> bool {
+        // Other keys belong to their handlers, including the viewer's repeat scrolling.
+        if event.physical_key != PhysicalKey::Code(KeyCode::KeyN) {
+            return false;
+        }
+        let admitted = !self.input_locked()
+            && self.workspace_model.snapshot().is_some_and(|snapshot| {
+                native_key_shortcut(
+                    event.physical_key,
+                    self.input.modifiers(),
+                    &snapshot.entries,
+                )
+                .is_some_and(|shortcut| {
+                    shortcut.action == NativeShortcutAction::NewWindow
+                        && !snapshot.released_shortcuts.includes(shortcut.action)
+                })
+            });
+        if !self
+            .input
+            .consumes_shortcut(event.physical_key, event.state, event.repeat, admitted)
+        {
+            return false;
+        }
+        if admitted && shortcut_is_ready(event.state, event.repeat) {
+            self.open_new_window();
+        }
+        true
     }
 
     /// Runtime toggles the current value, which may have changed since Venus last read it.
@@ -3204,16 +3236,6 @@ impl Application {
             return false;
         }
         let locked = self.input_locked();
-        if !locked
-            && native_key_shortcut(
-                event.physical_key,
-                self.input.modifiers(),
-                self.popup_entries(),
-            )
-            .is_some_and(|shortcut| shortcut.action == NativeShortcutAction::NewWindow)
-        {
-            return false;
-        }
         let command = match event.physical_key {
             PhysicalKey::Code(code) => shortcut_viewer_command(
                 self.shortcut_viewer.open,
@@ -5129,8 +5151,6 @@ impl Application {
         let has_terminal = self.workspace_model.active_attachment().is_some();
         let cycles_focus =
             fixed.is_some_and(|shortcut| shortcut.action == NativeShortcutAction::CycleFocus);
-        let opens_window =
-            fixed.is_some_and(|shortcut| shortcut.action == NativeShortcutAction::NewWindow);
         let quits = fixed.is_some_and(|shortcut| {
             shortcut.action == NativeShortcutAction::Quit
                 && shortcut.bound(snapshot.sidebar, snapshot.running.is_some())
@@ -5190,8 +5210,7 @@ impl Application {
             && active_tab.is_some_and(|tab| !tab.columns.is_empty());
         let workspace_shortcut = returns_to_terminal
             || !snapshot.input_locked
-                && (opens_window
-                    || quits
+                && (quits
                     || toggles_hints
                     || toggles_zoom
                     || cycles_focus
@@ -5205,9 +5224,7 @@ impl Application {
             workspace_shortcut || self.projected_focus().is_none(),
         ) {
             if event.state == ElementState::Pressed && workspace_shortcut {
-                if opens_window && !event.repeat {
-                    self.open_new_window();
-                } else if quits && !event.repeat {
+                if quits && !event.repeat {
                     if self.workspace_key_admitted(false) {
                         self.begin_quit();
                     }

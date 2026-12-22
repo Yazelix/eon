@@ -25,6 +25,8 @@ names the old key and its replacement.
   wrapped line. Selection highlights now omit those spaces too.
 - Fixed terminal frames that still marked a row as continuing the one above
   after characters on the preceding row were deleted or erased.
+- A key held down since before a dialog opened no longer moves the focus behind
+  the dialog (`eon-n4mfb`).
 
 ## v0.2.0 (2026-12-21)
 

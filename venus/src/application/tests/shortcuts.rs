@@ -1582,6 +1582,104 @@ fn paste_while_scrolled_sends_one_unchanged_paste_per_gesture() {
 }
 
 #[test]
+fn a_held_repeat_never_reaches_the_workspace_behind_a_dialog() {
+    use ElementState::{Pressed, Released};
+    use eon_workspace_protocol::v52::Response;
+
+    let mut app = shortcut_application();
+    super::install_noop_window(&mut app);
+    let (workspace, queued) = WorkspaceTransport::capture();
+    app.workspace_transport = Some(workspace);
+    app.workspace_model
+        .apply(Response::Snapshot(super::chrome::stack_snapshot(&[&[
+            "p1", "p2",
+        ]])));
+    app.workspace_focus = WorkspaceFocus::Tabs;
+    let focus_right = Outgoing::Action(WorkspaceAction::Workspace(CommonAction::Focus(
+        WorkspaceDirection::Right,
+    )));
+    type Dialog = (&'static str, fn(&mut Application, bool));
+    let dialogs: [Dialog; 4] = [
+        ("shortcuts", |app, open| app.set_shortcut_viewer(open)),
+        ("inbox", |app, open| app.set_attention_inbox(open)),
+        ("window menu", |app, open| app.set_window_menu(open)),
+        ("close prompt", |app, open| {
+            app.change_dialog(|app| {
+                app.close_prompt = open.then(|| ClosePrompt::new(PromptTarget::QuitWindow));
+            });
+        }),
+    ];
+    for (name, toggle) in dialogs {
+        // The held key's first press arrived before any dialog opened and was not captured.
+        assert!(shortcut_key(&mut app, KeyCode::ArrowRight, Pressed, false));
+        assert_eq!(queued.try_recv().unwrap().0, focus_right, "{name}");
+        toggle(&mut app, true);
+        assert!(app.dialog_open(), "{name}");
+        for repeat in [true, true] {
+            assert!(
+                shortcut_key(&mut app, KeyCode::ArrowRight, Pressed, repeat),
+                "{name} repeat"
+            );
+            assert!(
+                queued.try_recv().is_err(),
+                "{name}: held repeat reached the workspace"
+            );
+        }
+        assert!(
+            shortcut_key(&mut app, KeyCode::ArrowRight, Released, false),
+            "{name} release"
+        );
+        assert!(
+            queued.try_recv().is_err(),
+            "{name}: held release reached the workspace"
+        );
+        toggle(&mut app, false);
+        assert!(!app.dialog_open(), "{name} closed");
+    }
+
+    // Alt+Shift+N still bypasses the unlocked shortcut viewer (VEN-C20).
+    app.new_window_executable = None;
+    app.set_shortcut_viewer(true);
+    app.input
+        .set_modifiers(ModifiersState::ALT | ModifiersState::SHIFT);
+    assert!(shortcut_key(&mut app, KeyCode::KeyN, Pressed, false));
+    assert!(
+        app.terminal
+            .model
+            .notice()
+            .is_some_and(|notice| notice.contains("new Eon window"))
+    );
+    assert!(queued.try_recv().is_err());
+    assert!(shortcut_key(&mut app, KeyCode::KeyN, Released, false));
+    app.input.set_modifiers(ModifiersState::empty());
+    app.set_shortcut_viewer(false);
+
+    // Holding a scroll key inside the open viewer scrolls on every repeat (VEN-C20).
+    app.set_shortcut_viewer(true);
+    assert!(app.shortcut_viewer.open);
+    assert_eq!(app.shortcut_viewer.scroll, 0.0);
+    let prepare = |app: &mut Application| {
+        let metrics = app.window.as_ref().unwrap().renderer.metrics();
+        app.dialog = app
+            .dialog_scene_with(&crate::CellText(metrics))
+            .map(std::rc::Rc::new);
+    };
+    prepare(&mut app);
+    assert!(shortcut_key(&mut app, KeyCode::ArrowDown, Pressed, false));
+    let mut scroll = app.shortcut_viewer.scroll;
+    assert!(scroll > 0.0);
+    for _ in 0..2 {
+        prepare(&mut app);
+        assert!(shortcut_key(&mut app, KeyCode::ArrowDown, Pressed, true));
+        assert!(app.shortcut_viewer.scroll > scroll);
+        scroll = app.shortcut_viewer.scroll;
+    }
+    assert!(shortcut_key(&mut app, KeyCode::ArrowDown, Released, false));
+    assert!(queued.try_recv().is_err());
+    app.set_shortcut_viewer(false);
+}
+
+#[test]
 fn input_lock_respects_key_ownership_and_the_focused_surface() {
     use eon_workspace_protocol::v52::{ALT, Response, SHIFT};
 
