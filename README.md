@@ -65,10 +65,10 @@ Use Git and Nix with flakes enabled.
 nix profile add --refresh github:eonterm/eon/main
 ```
 
-**Apple Silicon (macOS 14+)** — [preview](#status-and-limits) from `edge`
+**Apple Silicon (macOS 14+)** — [preview](#status-and-limits), latest release from `main`
 
 ```sh
-nix profile add --refresh github:eonterm/eon/edge
+nix profile add --refresh github:eonterm/eon/main
 ```
 
 ## Demo
