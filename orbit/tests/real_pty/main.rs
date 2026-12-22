@@ -1,6 +1,6 @@
 //! The real-PTY checks: each starts the Orbit at `ORBIT_BIN` on
 //! Orbit's command line, drives it through ORBS v16 and management
-//! messages encoded and decoded by the canonical `orbit-protocol` codec, and
+//! messages encoded and decoded by the canonical `eon-orbit-protocol` codec, and
 //! checks how the session, its child and its socket end.
 //!
 //! The checks are ignored by default, so `cargo test` stays quick; nix/orbit-checks.nix
@@ -22,6 +22,7 @@ mod support;
 // Declare the check modules outside `checks!` so cargo fmt and rustfmt
 // traverse every real-PTY module under tests/real_pty.
 mod attach_allow;
+mod client_embed;
 mod clipboard;
 mod clipboard_pressure;
 mod command_line;
@@ -92,6 +93,7 @@ macro_rules! checks {
 
 checks!(
     attach_allow,
+    client_embed,
     clipboard,
     clipboard_pressure,
     command_line,
@@ -149,3 +151,9 @@ checks!(
     unsupported,
     visible_text,
 );
+
+#[test]
+#[ignore = "the embedder process that client_embed starts, which does nothing on its own"]
+fn orbit_client_embed_helper() {
+    client_embed::helper();
+}

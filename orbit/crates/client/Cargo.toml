@@ -1,0 +1,31 @@
+[package]
+name = "eon-orbit-client"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Blocking client that launches and attaches to persistent eon-orbit terminals"
+license = "Apache-2.0"
+repository = "https://github.com/eonterm/eon"
+homepage = "https://github.com/eonterm/eon/blob/edge/orbit/crates/client/README.md"
+readme = "README.md"
+keywords = ["terminal", "pty", "session", "client", "tui"]
+categories = ["command-line-interface"]
+include = ["src/**", "examples/**", "README.md", "LICENSE"]
+publish = ["crates-io"]
+
+[lib]
+name = "orbit_client"
+
+[dependencies]
+eon-orbit-protocol = { version = "0.2.0", path = "../protocol" }
+
+[lints.rust]
+unused_crate_dependencies = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "deny"

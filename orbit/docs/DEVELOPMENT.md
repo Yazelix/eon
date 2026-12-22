@@ -5,9 +5,10 @@
 Run these from the repository root:
 
 ```sh
-cargo fmt --check -p eon-orbit -p orbit-protocol -p orbit-governance
-cargo clippy --locked -p eon-orbit -p orbit-protocol -p orbit-governance \
-  --all-targets -- -D warnings
+cargo fmt --check -p eon-orbit -p eon-orbit-protocol -p eon-orbit-client \
+  -p orbit-governance
+cargo clippy --locked -p eon-orbit -p eon-orbit-protocol -p eon-orbit-client \
+  -p orbit-governance --all-targets -- -D warnings
 cargo run --locked --quiet -p orbit-governance
 git diff --check
 br ready
@@ -28,6 +29,20 @@ per-fact lemmas in `proof/` with [tools/step-proof.rs](../tools/step-proof.rs),
 whose header gives its usage.
 
 Beads contain the dependency-ordered plan.
+
+### `orbit-ratatui-example`
+
+The [Ratatui example](../../examples/orbit-ratatui) is its own workspace, so no
+root check or Nix check builds it. A change to `eon-orbit-client`,
+`eon-orbit-protocol` (version bumps included), or the example lands only after
+this passes in the ordinary networked Cargo environment:
+
+```sh
+nix develop -c cargo check --locked --manifest-path examples/orbit-ratatui/Cargo.toml
+```
+
+A version bump of either crate also updates the example's `Cargo.lock`. The lead
+checks the recorded result at landing.
 
 ### Throughput benchmarks
 
@@ -122,9 +137,9 @@ reached through third-party packages. Every workspace member needs a rule;
 the `lab/` tooling workspace's crates are not members, so a tool moved back
 into the root workspace fails until it gets one.
 Beyond the root rule, the test lets `eon` depend on `eon-manifest`, limits
-Orbit to `orbit-protocol` (`eon-monorepo-2oko.8`) and the leaf `eon-process`
+Orbit to `eon-orbit-protocol` (`eon-monorepo-2oko.8`) and the leaf `eon-process`
 (`eon-8k2gm`), limits this governance tool to no workspace crate, limits
-`eon-bench`, whose `orbit` suite speaks Orbit's wire format, to `orbit-protocol`
+`eon-bench`, whose `orbit` suite speaks Orbit's wire format, to `eon-orbit-protocol`
 (`eon-benchmarks-xl2bp.4`), lets it and `eon-boat` use the leaf `eon-process`
 (`eon-57t2p.4`), allows non-standalone workspace crates to depend on
 `eon-test-support` as a `dev-dependency` only (`eon-o0a5j`), and fails a new

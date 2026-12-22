@@ -226,6 +226,13 @@ Mars, Mars Next, or another project by default.
 
 ## PTY and session lifetime
 
+- The outside embedder client (ORB-C19, `eon-9ef7p.4`) follows Neovim's
+  [remote UI protocol](https://neovim.io/doc/user/api-ui-events.html): an
+  authoritative server and a client that only draws. Its Ratatui example pins
+  [Ratatui 0.30.2](https://github.com/ratatui/ratatui/tree/e665c36cb14752a61cd777fbd06dbef8474f2add)
+  and [Crossterm 0.29.0](https://github.com/crossterm-rs/crossterm/tree/36d95b26a26e64b0f8c12edfe11f410a6d56a812).
+  Neither has an agent file at its pin. Ratatui's `CONTRIBUTING.md` covers
+  upstream changes only.
 - [FrankenTerm](https://github.com/Dicklesworthstone/frankenterm) is required
   evidence before changing Orbit session lifetime, recovery, transport, or
   failure semantics. Study its explicit lifecycle states, protocol recovery,

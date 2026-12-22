@@ -46,7 +46,7 @@ keep generic Orbit session identity separate from Eon's product workspace
 policy.
 
 Orbit owns the wire schema and its state-transition rules. The
-`orbit-protocol` package owns canonical ORBF values, bounded
+`eon-orbit-protocol` package owns canonical ORBF values, bounded
 decoding, complete-frame reduction, and exact-version ORBS
 messages for one input-capable attachment, one bounded title/CWD observer,
 frames, lifecycle, semantic input, selection and copy, terminal clipboard

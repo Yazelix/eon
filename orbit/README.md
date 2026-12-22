@@ -29,11 +29,12 @@ tic -x terminfo/eon.terminfo
 cargo run --locked -- serve
 ```
 
-[Venus](../venus/README.md) attaches to the Session; Orbit has no client of its
-own. The server keeps the Session alive while clients detach and reconnect. The
-default private socket is `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock`, with a
-per-user `/tmp` fallback. [Session lifecycle](docs/LIFECYCLE.md) explains
-management, Stop, and shutdown limits.
+[Venus](../venus/README.md) attaches to the Session. Other Rust apps can
+attach with [`eon-orbit-client`](crates/client/README.md). The server keeps
+the Session alive while clients detach and reconnect. The default private
+socket is `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock`, with a per-user `/tmp`
+fallback. [Session lifecycle](docs/LIFECYCLE.md) explains management, Stop,
+and shutdown limits.
 
 ## Read more
 

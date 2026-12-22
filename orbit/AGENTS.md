@@ -6,7 +6,7 @@ generated file directly. Edit `.agent-protocols.local.md` in this directory,
 then render from the pinned source.
 
 Orbit is Eon's terminal-session engine: the `eon-orbit` server, a Rust
-host with a Bend policy worker, the standalone `orbit-protocol` crate (ORBS
+host with a Bend policy worker, the standalone `eon-orbit-protocol` crate (ORBS
 and ORBF), and the `orbit-governance` tool.
 
 ## Terminal authority
@@ -32,7 +32,7 @@ clients `ORB-C3` and `ORB-C13` admit; multiplayer is a deliberate non-goal.
 Orbit has no remote transport, Zellij compatibility, layouts, tabs, plugins, or
 configuration framework. Broaden these only by explicit user decision.
 
-Classify every `orbit-protocol` change as compatible or breaking and name each
+Classify every `eon-orbit-protocol` change as compatible or breaking and name each
 known consumer: Venus, Eon Runtime, Eon, and outside embedders (`ORB-C19`).
 Breaking changes, adapters, and compatibility windows need an explicit user
 choice. A consumer reports missing state or capability to Orbit instead of

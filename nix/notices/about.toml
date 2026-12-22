@@ -28,10 +28,10 @@ license = "CC-PDDC"
 path = "LICENSE"
 checksum = "88a49ec7b8c2a0ab11d597889a39e2bb631eee8c3b184d1d0dbd2ea15388bb9b"
 
-[orbit-protocol.clarify]
+[eon-orbit-protocol.clarify]
 license = "Apache-2.0"
-[[orbit-protocol.clarify.files]]
-path = "../../LICENSE"
+[[eon-orbit-protocol.clarify.files]]
+path = "LICENSE"
 checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
 
 [eon-orbit.clarify]

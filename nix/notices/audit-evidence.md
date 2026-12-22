@@ -54,6 +54,36 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Embedder crates: `eon-orbit-protocol` and `eon-orbit-client` (eon-9ef7p.4)
+
+Over `34a35cf8`, `orbit-protocol` 0.1.0 becomes `eon-orbit-protocol` 0.2.0, and
+`Cargo.lock` gains one local package, `eon-orbit-client`, that only
+`eon-orbit`'s dev-dependency reaches. No external package, version, checksum or
+feature changes. The Ratatui example has its own lock outside these inputs, and
+`Cargo.lock` has no `ratatui` or `crossterm` entry.
+
+The realized graphs show only that. In each of the three, renaming the package
+back and dropping the client's stanza and dev-dependency line, with the renamed
+entries sorted again, reproduces the previously accepted graph byte for byte,
+with its SHA-256. `eon-orbit-client` is in no runtime, native or audited set.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/03zz1y4bivi1fzj3c6m6c1y2zwspiqrk-eon-archive-notice-input.json`
+exited 0 with identical exception identities. It renews only the three workspace
+`graph_sha256` context digests: `a3399bee` → `9a2e697b` for Eon, `c4c141cc` →
+`83ba3d3b` for Orbit, and `25bc0b88` → `004767a8` for Venus.
+
+The protocol crate now packages its own `LICENSE`, a copy of `orbit/LICENSE`
+with the same checksum, so `about.toml` reads it there and Venus's producer no
+longer adds `orbit/LICENSE` to its source. This records no new license decision.
+
+The digests above are from the reviewed branch, whose base had no `errno` edge.
+At landing over `118b9716`, which has it (`eon-30imz`), the renewed digests are
+`17b7f8c3` → `4cbdc4c6` for Eon, `7dbf1045` → `95606c96` for Orbit, and
+`a6bcb61d` → `1ac13d1e` for Venus. They were derived without a build: edge's
+three realized `graph.json` files with the landed `Cargo.lock` and the renamed
+package, hashed again. The same derivation reproduces the three accepted, the
+three branch and the three edge digests named here.
+
 ### Orbit selects `errno` (`eon-30imz`)
 
 For `eon-30imz` over `d91d09fa`, `orbit/Cargo.toml` adds the already locked

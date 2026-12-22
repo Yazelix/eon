@@ -1,5 +1,5 @@
 //! The ORBS v16 client and server harness the real-PTY checks share, on the
-//! canonical `orbit-protocol` codec.
+//! canonical `eon-orbit-protocol` codec.
 
 use crate::pid::positive_pid;
 pub(crate) use crate::temp_dir::TempDir;
@@ -36,7 +36,7 @@ const WATCHDOG: Duration = Duration::from_secs(180);
 pub const HANG: Duration = Duration::from_secs(30);
 
 /// The processes the checks started and have not reaped.
-fn running() -> MutexGuard<'static, Vec<i32>> {
+pub fn running() -> MutexGuard<'static, Vec<i32>> {
     static RUNNING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
     RUNNING
         .lock()
@@ -203,7 +203,7 @@ pub fn wait_for(path: &Path) {
 }
 
 pub fn read_pid(path: &Path) -> i32 {
-    let deadline = Instant::now() + seconds(10.0);
+    let deadline = Instant::now() + HANG;
     loop {
         if let Ok(text) = fs::read_to_string(path)
             && text.contains('\n')
@@ -755,24 +755,22 @@ pub fn alive(pid: i32) -> bool {
 /// A process's start identity as Orbit reads it: the kernel's start time in
 /// clock ticks since boot on Linux.
 #[cfg(target_os = "linux")]
-pub fn process_start(pid: u32) -> u64 {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("stat");
-    let (_, fields) = stat.rsplit_once(')').expect("stat fields");
-    fields
-        .split_whitespace()
-        .nth(19)
-        .expect("starttime")
-        .parse()
-        .expect("a number")
+pub fn try_process_start(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// A process's start identity as Orbit reads it: its start time in
 /// microseconds on macOS.
 #[cfg(target_os = "macos")]
+pub fn try_process_start(pid: u32) -> Option<u64> {
+    let info = crate::native_process::bsd_info(pid.try_into().ok()?, false).ok()?;
+    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
 pub fn process_start(pid: u32) -> u64 {
-    let info =
-        crate::native_process::bsd_info(pid.try_into().expect("PID"), false).expect("proc_pidinfo");
-    info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+    try_process_start(pid).expect("a start time")
 }
 
 pub fn try_signal(pid: i32, signal: libc::c_int) -> io::Result<()> {
@@ -808,7 +806,7 @@ pub fn children(pid: i32) -> Vec<i32> {
 
 /// The server's PTY child once it is spawned: the direct child that became its
 /// own process-group leader via `setsid`, unlike the Bend worker.
-fn pty_child(server: i32) -> Option<i32> {
+pub fn pty_child(server: i32) -> Option<i32> {
     children(server).into_iter().find(|&child| {
         positive_pid(child).is_some_and(|pid| rustix::process::getpgid(Some(pid)) == Ok(pid))
     })

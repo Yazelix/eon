@@ -122,7 +122,6 @@ let
         ];
     };
     sourceNotices = {
-      "orbit/LICENSE" = ../../orbit/LICENSE;
       "runtime/LICENSE" = ../../runtime/LICENSE;
     };
   };

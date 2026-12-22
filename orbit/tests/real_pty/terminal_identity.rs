@@ -19,7 +19,7 @@ fn package_terminfo() -> PathBuf {
     terminfo
 }
 
-fn row_text(frame: &Frame, index: usize) -> String {
+pub fn row_text(frame: &Frame, index: usize) -> String {
     frame.rows[index]
         .cells
         .iter()

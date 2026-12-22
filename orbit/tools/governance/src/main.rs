@@ -755,15 +755,20 @@ mod dependency_direction {
     use serde::Deserialize;
     use std::{collections::BTreeSet, fs, path::PathBuf, process::Command};
 
-    const PROTOCOLS: &[&str] = &["orbit-protocol", "eon-workspace-protocol"];
-    const WITH_PROCESS: &[&str] = &["orbit-protocol", "eon-workspace-protocol", "eon-process"];
+    const PROTOCOLS: &[&str] = &["eon-orbit-protocol", "eon-workspace-protocol"];
+    const WITH_PROCESS: &[&str] = &[
+        "eon-orbit-protocol",
+        "eon-workspace-protocol",
+        "eon-process",
+    ];
     const ALLOWED_WORKSPACE_DEPENDENCIES: &[(&str, &[&str])] = &[
         ("archive-notices", &[]),
-        ("orbit-protocol", &[]),
+        ("eon-orbit-protocol", &[]),
         ("eon-workspace-protocol", &[]),
-        ("eon-orbit", &["orbit-protocol", "eon-process"]),
+        ("eon-orbit-client", &["eon-orbit-protocol"]),
+        ("eon-orbit", &["eon-orbit-protocol", "eon-process"]),
         ("orbit-governance", &[]),
-        ("eon-bench", &["orbit-protocol", "eon-process"]),
+        ("eon-bench", &["eon-orbit-protocol", "eon-process"]),
         ("eon-venus", WITH_PROCESS),
         ("eon-runtime", WITH_PROCESS),
         ("rota-cli", &[]),
@@ -772,7 +777,11 @@ mod dependency_direction {
         ("eon-test-support", &[]),
         (
             "eon-manifest",
-            &["eon-runtime", "orbit-protocol", "eon-workspace-protocol"],
+            &[
+                "eon-runtime",
+                "eon-orbit-protocol",
+                "eon-workspace-protocol",
+            ],
         ),
         (
             "eon",
@@ -782,11 +791,12 @@ mod dependency_direction {
                 "eon-boat",
                 "rota-cli",
                 "eon-process",
-                "orbit-protocol",
+                "eon-orbit-protocol",
                 "eon-workspace-protocol",
             ],
         ),
     ];
+    const CLIENT: &str = "eon-orbit-client";
     const TERMINAL_ENGINE: &str = "libghostty-vt";
     const TERMINAL_ENGINE_FAMILY: &str = "libghostty";
     const TERMINAL_ENGINE_OWNER: &str = "eon-orbit";
@@ -872,9 +882,13 @@ mod dependency_direction {
                     && dependency.kind.as_deref() == Some("dev")
                     && !PROTOCOLS.contains(&package.name.as_str())
                     && package.name != "rota-cli";
+                let client_dev = package.name == "eon-orbit"
+                    && dependency.name == CLIENT
+                    && dependency.kind.as_deref() == Some("dev");
                 if members.contains(dependency.name.as_str())
                     && !allowed.contains(&dependency.name.as_str())
                     && !test_support_dev
+                    && !client_dev
                 {
                     errors.insert(format!("forbidden workspace dependency {edge}"));
                 }
@@ -889,9 +903,16 @@ mod dependency_direction {
                     "{TERMINAL_ENGINE_OWNER} no longer depends on {TERMINAL_ENGINE}; update the terminal-engine rule"
                 ));
             }
-            if PROTOCOLS.contains(&package.name.as_str()) {
+            if package.name == CLIENT
+                && !matches!(&package.dependencies[..], [Dependency { name, kind: None }] if name == "eon-orbit-protocol")
+            {
+                errors.insert(format!(
+                    "{CLIENT} must depend on eon-orbit-protocol alone, as a normal dependency"
+                ));
+            }
+            if PROTOCOLS.contains(&package.name.as_str()) || package.name == CLIENT {
                 let manifest =
-                    fs::read_to_string(&package.manifest_path).expect("read protocol manifest");
+                    fs::read_to_string(&package.manifest_path).expect("read library manifest");
                 if inherits_workspace_settings(&manifest) {
                     errors.insert(format!(
                         "{} inherits workspace settings in {}",
@@ -929,6 +950,39 @@ mod dependency_direction {
         assert!(run("eon", None).contains(&err("eon")));
         assert!(run("eon", Some("build")).contains(&err("eon")));
         assert!(run("rota-cli", Some("dev")).contains(&err("rota-cli")));
-        assert!(run("orbit-protocol", Some("dev")).contains(&err("orbit-protocol")));
+        assert!(run("eon-orbit-protocol", Some("dev")).contains(&err("eon-orbit-protocol")));
+    }
+
+    #[test]
+    fn client_dependency_rules() {
+        let m = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/client/Cargo.toml");
+        let run = |name, dependencies| {
+            let packages = serde_json::json!([
+                {"name": name, "manifest_path": m, "dependencies": dependencies},
+                {"name": "eon-orbit-protocol", "manifest_path": m, "dependencies": []},
+                {"name": "eon-orbit-client", "manifest_path": m, "dependencies": [{"name": "eon-orbit-protocol"}]},
+            ]);
+            violations(&serde_json::from_value::<Vec<Package>>(packages).unwrap())
+        };
+        let server = |kind| {
+            run(
+                "eon-orbit",
+                serde_json::json!([{"name": "libghostty-vt"}, {"name": CLIENT, "kind": kind}]),
+            )
+        };
+        assert!(server(Some("dev")).is_empty());
+        for kind in [None, Some("build")] {
+            assert_eq!(server(kind).len(), 1);
+        }
+        let protocol = serde_json::json!({"name": "eon-orbit-protocol"});
+        assert!(run(CLIENT, serde_json::json!([protocol])).is_empty());
+        for dependencies in [
+            serde_json::json!([]),
+            serde_json::json!([{"name": "eon-orbit-protocol", "kind": "dev"}]),
+            serde_json::json!([protocol, {"name": "libc"}]),
+            serde_json::json!([protocol, {"name": "eon-test-support", "kind": "dev"}]),
+        ] {
+            assert_eq!(run(CLIENT, dependencies).len(), 1);
+        }
     }
 }

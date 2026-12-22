@@ -111,10 +111,14 @@ nix develop -c cargo clippy --locked --manifest-path lab/Cargo.toml --workspace 
 nix develop -c eon-darwin-clippy --manifest-path lab/Cargo.toml --workspace
 ```
 
+`examples/orbit-ratatui` is a third such workspace. Its landing check,
+[`orbit-ratatui-example`](../orbit/docs/DEVELOPMENT.md#orbit-ratatui-example),
+covers changes to it and to the two Orbit library crates it uses.
+
 `eon-test` fetches `lab/Cargo.lock` before its offline run, and its
 no-argument run includes mac-proof's `linux_only_list_matches_this_workspace`,
 which reads both workspaces and checks that lab reaches the root tree only
-through `mac-proof`'s `orbit-protocol` path dependency and the `eon-process`
+through `mac-proof`'s `eon-orbit-protocol` path dependency and the `eon-process`
 path dependency of `agent-bench`, `agent-jail` and `mac-proof`. Their batch
 children (usage reads, jail hooks and probes, mac-proof steps) run through
 `eon-process`: the child leads its own process group, its exit decides even
@@ -289,8 +293,8 @@ and canonical slot-home resolution returns an explicit Unsupported error there.
 For deterministic virtual-time and OS-boundary readiness waits, add
 `eon-test-support` under `[dev-dependencies]` only (never `[dependencies]` or
 `[build-dependencies]`; enforced by orbit-governance's dependency-direction
-test (`eon-test`), and forbidden for standalone crates `orbit-protocol`,
-`eon-workspace-protocol`, and `rota-cli`):
+test (`eon-test`), and forbidden for standalone crates `eon-orbit-protocol`,
+`eon-orbit-client`, `eon-workspace-protocol`, and `rota-cli`):
 
 ```toml
 [dev-dependencies]
@@ -312,7 +316,7 @@ Import `eon_test_support::{FakeClock, poll_until, probe_guard, require_test_sand
   integration tests) are not covered, and crates or targets that do not call
   these helpers (`eon-orbit` unit/`real_pty` tests, `eon-venus`, `rota-cli`
   (`eon/crates/eon-agent`), `eon-bench`, `eon-boat/tests/slot.rs`,
-  `orbit-protocol`, `eon-workspace-protocol`, `eon-manifest`, `orbit-governance`,
+  `eon-orbit-protocol`, `eon-workspace-protocol`, `eon-manifest`, `orbit-governance`,
   `archive-notices`, and the standalone `installer/` and `lab/` workspaces) are
   not covered. `probe_guard(test, body)` re-enters a `soak_*` test via
   `EON_TEST_GUARD_PROBE=1` to assert `body` passes with the runner's
@@ -696,7 +700,7 @@ stops the check; a rerun starts over, and leftovers may need
 `nix run .#bench -- <suite> --out DIR` runs `eon-bench` (`eon/tools/eon-bench`), a development
 tool outside Eon's closure. Default `eon-test` runs its ordinary tests. Run the [Tier 1 gate](#output-regression-gate) explicitly.
 `libc` supplies PTYs, termios and the machine facts, whose
-layouts differ by platform, and the in-tree `orbit-protocol` crate its Orbit
+layouts differ by platform, and the in-tree `eon-orbit-protocol` crate its Orbit
 client's wire format; it has no other dependency. `eon-bench COMMAND --help`
 documents each command, its flags and defaults.
 
@@ -734,7 +738,7 @@ flake's) at the grid (`--grid ROWSxCOLS`, 24x80 by default), whose child is
 `eon-bench child`: it waits until its terminal reports the grid and the
 harness says go, runs the workload, and holds the session open afterwards
 until released, so the harness reads Orbit's processes before Orbit exits.
-The harness attaches with the `orbit-protocol` codec (Hello, then a resize
+The harness attaches with the `eon-orbit-protocol` codec (Hello, then a resize
 to the grid), and a thread decodes and discards every message from then on.
 Once the child has the grid and has sent any setup, and the client has read
 nothing for 100 ms (at most 2 s, or the sample fails), `detached` mode closes

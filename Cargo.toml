@@ -2,6 +2,7 @@
 members = [
     "orbit",
     "orbit/crates/protocol",
+    "orbit/crates/client",
     "orbit/tools/governance",
     "venus",
     "runtime/crates/eon-runtime",

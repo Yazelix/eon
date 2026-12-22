@@ -64,6 +64,45 @@ pub fn reaped_children_cpu() -> f64 {
     seconds(usage.ru_utime) + seconds(usage.ru_stime)
 }
 
+#[allow(dead_code, reason = "used only by the real_pty target")]
+/// Gives `command` a new PTY as its stdin and controlling terminal, in its own
+/// session. Returns the master: closing it hangs that terminal up.
+pub fn controlling_pty(command: &mut std::process::Command) -> io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    use rustix::pty::{self, OpenptFlags};
+    use std::os::unix::process::CommandExt;
+    let master = pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+    rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC)?;
+    pty::grantpt(&master)?;
+    pty::unlockpt(&master)?;
+    let slave = pty::ptsname(&master, Vec::new())?;
+    let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC;
+    command.stdin(rustix::fs::open(&slave, flags, Mode::empty())?);
+    let stdin = io::stdin();
+    // SAFETY: only async-signal-safe signal/setsid/ioctl calls run in the child;
+    // the stdin handle is initialized before fork, and by then descriptor 0 is
+    // the slave. The valid SIGHUP disposition is reset only there. sigemptyset
+    // initializes the set before sigaddset and sigprocmask read it.
+    unsafe {
+        command.pre_exec(move || {
+            // An inherited ignore or block would survive exec and hide the hangup.
+            if libc::signal(libc::SIGHUP, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            let mut hangup: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut hangup);
+            libc::sigaddset(&mut hangup, libc::SIGHUP);
+            if libc::sigprocmask(libc::SIG_UNBLOCK, &hangup, std::ptr::null_mut()) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            rustix::process::setsid()?;
+            rustix::process::ioctl_tiocsctty(&stdin)?;
+            Ok(())
+        });
+    }
+    Ok(master)
+}
+
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "used only by the real_pty target")]
 pub fn seize(child: i32) -> io::Result<()> {

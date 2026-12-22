@@ -952,49 +952,11 @@ fn encode_lease_key(
 ) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for action in [session::KeyAction::Press, session::KeyAction::Release] {
-        let event = ClientMessage::Key(lease_key_event(key, modifiers, action));
+        let event = session::KeyEvent::us_qwerty(key, modifiers, action);
+        let event = ClientMessage::Key(event);
         bytes.extend(encode_input(terminal, surface, event)?);
     }
     Ok(bytes)
-}
-
-/// A lease key as the canonical event a US-QWERTY attached client sends:
-/// the functional keys carry no text, while Space and the printable keys
-/// carry their unshifted codepoint and their text, shifted under Shift, on
-/// press and release, consuming Shift only when Shift alone changes the
-/// character (ORB-C5).
-fn lease_key_event(
-    key: session::PhysicalKey,
-    modifiers: session::Modifiers,
-    action: session::KeyAction,
-) -> session::KeyEvent {
-    // Raw keys 1 through 50; 17 through 19 are not lease keys.
-    const UNSHIFTED: &[u8; 50] = b"`\\[],0123456789=   abcdefghijklmnopqrstuvwxyz-.';/";
-    const SHIFTED: &[u8; 50] = b"~|{}<)!@#$%^&*(+   ABCDEFGHIJKLMNOPQRSTUVWXYZ_>\":?";
-    let characters = match usize::from(key.raw()) {
-        _ if key == session::PhysicalKey::SPACE => Some((' ', ' ')),
-        raw @ 1..=50 if UNSHIFTED[raw - 1] != b' ' => {
-            Some((UNSHIFTED[raw - 1].into(), SHIFTED[raw - 1].into()))
-        }
-        _ => None,
-    };
-    let shift = modifiers.contains(session::Modifiers::SHIFT);
-    let consumes_shift = modifiers == session::Modifiers::SHIFT
-        && characters.is_some_and(|(unshifted, shifted)| unshifted != shifted);
-    session::KeyEvent {
-        action,
-        key,
-        modifiers,
-        consumed_modifiers: if consumes_shift {
-            session::Modifiers::SHIFT
-        } else {
-            session::Modifiers::empty()
-        },
-        composing: false,
-        text: characters
-            .map(|(unshifted, shifted)| String::from(if shift { shifted } else { unshifted })),
-        unshifted_codepoint: characters.map(|(unshifted, _)| unshifted),
-    }
 }
 
 #[cfg(test)]
@@ -1076,7 +1038,7 @@ mod tests {
     /// encoder leaves macOS Option unmapped to Alt.
     #[test]
     fn lease_key_encoding_and_venus_parity_across_modes() {
-        use session::{KeyAction, Modifiers as M, PhysicalKey as K};
+        use session::{KeyAction, KeyEvent, Modifiers as M, PhysicalKey as K};
         let (shift, ctrl, alt) = (M::SHIFT, M::CTRL, M::ALT);
         let all = [M::SHIFT, M::CTRL, M::ALT, M::SUPER];
         let subsets = (0..16).map(|bits: usize| {
@@ -1087,7 +1049,7 @@ mod tests {
         for key in LeaseInput::KEYS {
             for modifiers in subsets.clone() {
                 for action in [KeyAction::Press, KeyAction::Release] {
-                    let event = lease_key_event(key, modifiers, action);
+                    let event = KeyEvent::us_qwerty(key, modifiers, action);
                     assert!(modifiers.contains(event.consumed_modifiers));
                     let printable = event.unshifted_codepoint.is_some();
                     assert_eq!(printable, event.text.is_some());
@@ -1226,12 +1188,13 @@ mod tests {
     /// is quiet.
     #[test]
     fn paste_and_keys_that_write_return_to_live() {
-        use session::{FocusEvent, KeyAction, Modifiers, PhysicalKey};
+        use session::{FocusEvent, KeyAction, KeyEvent, Modifiers, PhysicalKey};
         let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
         let command = ["/bin/sh", "-c", "read x"].map(OsString::from);
         let mut orbit = Orbit::spawn(&command, None, None, 80, 24, false).unwrap();
-        let release = lease_key_event(PhysicalKey::ENTER, Modifiers::empty(), KeyAction::Release);
-        let press = lease_key_event(PhysicalKey::SPACE, Modifiers::empty(), KeyAction::Press);
+        let release =
+            KeyEvent::us_qwerty(PhysicalKey::ENTER, Modifiers::empty(), KeyAction::Release);
+        let press = KeyEvent::us_qwerty(PhysicalKey::SPACE, Modifiers::empty(), KeyAction::Press);
         let focus = || ClientMessage::Focus(FocusEvent::Gained);
         let mut apply = |request| orbit.apply(request).unwrap();
         assert_eq!(apply(ClientMessage::Paste(b"x".to_vec())), Effect::Key);

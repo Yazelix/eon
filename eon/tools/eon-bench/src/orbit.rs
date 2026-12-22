@@ -4,7 +4,7 @@
 //!
 //! Each sample starts a fresh `eon-orbit serve` whose child is
 //! `eon-bench child` (see `child.rs`). The harness attaches with the
-//! `orbit-protocol` codec, sets the grid, and, detached, closes its client
+//! `eon-orbit-protocol` codec, sets the grid, and, detached, closes its client
 //! and waits until Orbit has dropped it; then it starts the workload. The
 //! completion writer's time (first write to the status reply) is the
 //! sample's time; a kitten workload's time is kitten's own. Orbit dies with
@@ -88,7 +88,7 @@ eon-bench orbit: Orbit's throughput to completion, detached and attached
 {}
 
 Each sample runs a fresh Orbit at the grid with `eon-bench child` as its
-child. The harness attaches (Hello, Resize) with the orbit-protocol codec and
+child. The harness attaches (Hello, Resize) with the eon-orbit-protocol codec and
 decodes and discards every message from then on. Once the child has the grid
 and has sent any setup, and the client has read nothing for 100 ms (at most
 2 s, or the sample fails), detached closes the client and waits until Orbit

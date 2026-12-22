@@ -96,6 +96,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "eon-orbit-protocol"
+version = "0.2.0"
+
+[[package]]
 name = "eon-process"
 version = "0.1.0"
 dependencies = [
@@ -184,12 +188,12 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 name = "mac-proof"
 version = "0.1.0"
 dependencies = [
+ "eon-orbit-protocol",
  "eon-process",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-core-graphics",
- "orbit-protocol",
  "serde_json",
 ]
 
@@ -265,10 +269,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "orbit-protocol"
-version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

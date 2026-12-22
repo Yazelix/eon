@@ -477,7 +477,8 @@ bracketed paste, Enter as an unmodified Enter press and its release, or the
 lease key as an attached client's press and release of it, which the keyboard
 mode encodes or drops: a functional key carries no text, and Space and the
 printable keys carry their US-QWERTY text and unshifted codepoint, consuming
-Shift only alone ([src/pty.rs](../src/pty.rs), `lease_key_event`; unit test
+Shift only alone (`KeyEvent::us_qwerty` in
+[the protocol crate](../crates/protocol/src/session/mod.rs); unit test
 `lease_key_encoding_and_venus_parity_across_modes` checks every key and
 modifier subset, and independent bytes in legacy, DECCKM, modifyOtherKeys and
 Kitty modes), and queues the bytes whole for the PTY, answering `Input` with
@@ -2431,7 +2432,7 @@ documents the current methods.
 Building the package runs the Rust unit tests. The real-PTY checks are Rust
 integration tests in [tests/real_pty](../tests/real_pty). They encode every
 request and decode every answer, frame and management record with the
-canonical `orbit-protocol` codec, as clients do. One harness,
+canonical `eon-orbit-protocol` codec, as clients do. One harness,
 [tests/real_pty/support.rs](../tests/real_pty/support.rs), starts the server on
 Orbit's command line, finds its PTY child with `pgrep` and `ps`, opens the FIFO
 gates the child scripts (tests/NAME-shell.sh) wait on, and checks how the

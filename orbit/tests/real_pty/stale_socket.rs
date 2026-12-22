@@ -7,7 +7,7 @@ use std::{
 
 /// Leaves the pathname a server killed without cleanup leaves: a socket with
 /// this mode that nobody listens on.
-fn leave_socket(path: &Path, mode: u32) {
+pub fn leave_socket(path: &Path, mode: u32) {
     let stale = UnixListener::bind(path).expect("bind");
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
     drop(stale);

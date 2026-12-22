@@ -625,6 +625,46 @@ pub struct KeyEvent {
     pub unshifted_codepoint: Option<char>,
 }
 
+impl KeyEvent {
+    /// `key` as a client with a US-QWERTY keyboard sends it. Space and the
+    /// printable keys carry their unshifted codepoint and their text, shifted
+    /// under Shift, on press and release, consuming Shift only when Shift
+    /// alone changes the character (ORB-C5). Every other key carries no text.
+    ///
+    /// Only Shift, Ctrl, Alt and Super shape the event: Caps Lock does not
+    /// shift the text, and a lock or side bit beside Shift keeps Shift from
+    /// being consumed.
+    pub fn us_qwerty(key: PhysicalKey, modifiers: Modifiers, action: KeyAction) -> Self {
+        // Raw keys 1 through 50; 17 through 19 are not US-QWERTY keys.
+        const UNSHIFTED: &[u8; 50] = b"`\\[],0123456789=   abcdefghijklmnopqrstuvwxyz-.';/";
+        const SHIFTED: &[u8; 50] = b"~|{}<)!@#$%^&*(+   ABCDEFGHIJKLMNOPQRSTUVWXYZ_>\":?";
+        let characters = match usize::from(key.raw()) {
+            _ if key == PhysicalKey::SPACE => Some((' ', ' ')),
+            raw @ 1..=50 if UNSHIFTED[raw - 1] != b' ' => {
+                Some((UNSHIFTED[raw - 1].into(), SHIFTED[raw - 1].into()))
+            }
+            _ => None,
+        };
+        let shift = modifiers.contains(Modifiers::SHIFT);
+        let consumes_shift = modifiers == Modifiers::SHIFT
+            && characters.is_some_and(|(unshifted, shifted)| unshifted != shifted);
+        Self {
+            action,
+            key,
+            modifiers,
+            consumed_modifiers: if consumes_shift {
+                Modifiers::SHIFT
+            } else {
+                Modifiers::empty()
+            },
+            composing: false,
+            text: characters
+                .map(|(unshifted, shifted)| String::from(if shift { shifted } else { unshifted })),
+            unshifted_codepoint: characters.map(|(unshifted, _)| unshifted),
+        }
+    }
+}
+
 /// Mouse action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseAction {

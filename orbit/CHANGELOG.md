@@ -6,6 +6,22 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- New library crate `eon-orbit-client` 0.2.0 launches and attaches to
+  `eon-orbit` sessions from an outside Rust app, using only `std` and the
+  protocol crate. It comes with a plain example and a Ratatui one. The protocol
+  crate `orbit-protocol` 0.1.0 is now `eon-orbit-protocol` 0.2.0; its Rust name
+  stays `orbit_protocol`. Both are `Apache-2.0` and not yet published
+  (`eon-9ef7p.4`, ORB-C19). The protocol crate's changes, by compatibility:
+
+  - Breaking for Cargo manifests: the package rename. A manifest that names
+    `orbit-protocol` must name `eon-orbit-protocol`. The known consumers, Venus,
+    Eon Runtime and Eon, are updated here. Outside embedders have had no
+    published version to move from.
+  - Compatible, API: the new constructor `session::KeyEvent::us_qwerty` builds
+    the event a US-QWERTY keyboard sends. Management leases and
+    `eon-orbit-client` share it, and lease keys encode as before.
+  - Compatible, wire: ORBS v16, ORBF v3 and ORBM v11 are unchanged.
+
 - The flake exports the standalone server as `packages.<system>.orbit` and an
   embedder's shell as `devShells.<system>.orbit` (`eon-9ef7p.3`). The server
   puts its own `eon` terminfo entry on `TERMINFO_DIRS`. ORB-C19, standalone

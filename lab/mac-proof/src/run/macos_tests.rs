@@ -669,8 +669,8 @@ mod tests {
         let root_inputs = [
             r#""agent-bench" -> "eon-process""#,
             r#""agent-jail" -> "eon-process""#,
+            r#""mac-proof" -> "eon-orbit-protocol""#,
             r#""mac-proof" -> "eon-process""#,
-            r#""mac-proof" -> "orbit-protocol""#,
         ];
         assert_eq!(outside, root_inputs);
         assert!(all.len() > 10, "{all:?}");

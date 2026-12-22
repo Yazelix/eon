@@ -1,8 +1,20 @@
 [package]
-name = "orbit-protocol"
-version = "0.1.0"
+name = "eon-orbit-protocol"
+version = "0.2.0"
 edition = "2024"
-publish = false
+rust-version = "1.100"
+description = "Owned values and codecs for attaching to persistent eon-orbit terminals"
+license = "Apache-2.0"
+repository = "https://github.com/eonterm/eon"
+homepage = "https://github.com/eonterm/eon/blob/edge/orbit/crates/protocol/README.md"
+readme = "README.md"
+keywords = ["terminal", "protocol", "pty", "codec", "session"]
+categories = ["command-line-interface", "encoding"]
+include = ["src/**", "testdata/**", "README.md", "LICENSE"]
+publish = ["crates-io"]
+
+[lib]
+name = "orbit_protocol"
 
 [dependencies]
 

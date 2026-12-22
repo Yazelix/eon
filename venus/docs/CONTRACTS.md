@@ -5,7 +5,7 @@ remaining limitations. Beads and Git retain execution history; `CHANGELOG.md`
 retains accepted user-visible chronology.
 
 `VEN-C16` owns platform scope. Venus consumes ORBF v3 / ORBS v16 through the
-in-tree `orbit-protocol` crate and canonical EONW v52 through the in-tree
+in-tree `eon-orbit-protocol` crate and canonical EONW v52 through the in-tree
 `eon-workspace-protocol` crate. A protocol version named in a contract below
 records when that behavior entered the wire; the current consumer is the
 in-tree version. VEN-C31 entered with ORBF v3 in ORBS v14.
@@ -324,7 +324,7 @@ re-proved when that platform or feature is next touched.
 - **Owner:** Venus Scene, renderer, and cursor-animation state; Orbit retains
   terminal and cursor authority.
 - **Consumes:** Orbit `ORB-C4` and `ORB-C6` through canonical ORBF/ORBS
-  and the in-tree `orbit-protocol` 0.1.0.
+  and the in-tree `eon-orbit-protocol` 0.2.0.
 - **Boundary:** Fractional/HiDPI native quality remains outside the proof.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`
   - **Qualification:** The evidence at
@@ -1190,7 +1190,7 @@ re-proved when that platform or feature is next touched.
   semantic pane labels and pins; Orbit owns terminal metadata and Session lifetime.
 - **Consumes:** Eon `EON-C10`, `EON-C17`, `EON-C18`, canonical EONW through the
   in-tree `eon-workspace-protocol` 0.1.0, and Orbit terminal presentation in
-  canonical ORBS through the in-tree `orbit-protocol` 0.1.0.
+  canonical ORBS through the in-tree `eon-orbit-protocol` 0.2.0.
 - **Boundary:** Other Linux Wayland compositors remain outside the current
   proof.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`
@@ -1671,7 +1671,7 @@ re-proved when that platform or feature is next touched.
 - **Owner:** Venus native host and dependency feature selection.
 - **Consumes:** User-approved `EON-C7` and the accepted, exact-pinned
   Yazelix/eon-rune native host over the workspace's patched winit, wgpu 30.0.1
-  and the retained glyphon grid, through the in-tree orbit-protocol and
+  and the retained glyphon grid, through the in-tree eon-orbit-protocol and
   eon-workspace-protocol crates. CRATES.md records the exact accepted fork
   revision, locked versions/features, and native clipboard mechanisms for each
   target. The macOS path consumes Orbit's `ORB-C14` platform seam. It uses
@@ -1963,7 +1963,7 @@ re-proved when that platform or feature is next touched.
   catalog, geometry settings, commands, cwd, popup/tab lifecycle, selection,
   action admission and cleanup. Orbit owns terminal Sessions and PTYs.
 - **Consumes:** Canonical EONW through the in-tree `eon-workspace-protocol`
-  0.1.0; canonical ORBF/ORBS through the in-tree `orbit-protocol`.
+  0.1.0; canonical ORBF/ORBS through the in-tree `eon-orbit-protocol`.
 - **Boundary:** No local command launch, chooser-mode recognition, cwd or
   dismissal policy, second schema, compatibility negotiation, Eon runtime
   activation, or additional platform.
@@ -3363,7 +3363,7 @@ re-proved when that platform or feature is next touched.
   budget and drawing. Orbit (ORB-C16) owns which images exist and where they
   are.
 - **Consumes:** ORB-C16 through ORBF v3 in ORBS v14 from the in-tree
-  `orbit-protocol` crate.
+  `eon-orbit-protocol` crate.
 - **Boundary:**
   - One drawing band. Kitty's above-text and below-background layers are
     drawn in it (ORB-C16's recorded gap).

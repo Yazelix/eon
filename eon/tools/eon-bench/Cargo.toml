@@ -15,7 +15,7 @@ rustix = { version = "=1.1.4", default-features = false, features = ["event", "n
 # Bounded short commands and the parent-death signal, shared with Eon.
 eon-process = { path = "../../crates/eon-process" }
 # The `orbit` suite's client speaks Orbit's canonical wire format.
-orbit-protocol = { path = "../../../orbit/crates/protocol" }
+eon-orbit-protocol = { path = "../../../orbit/crates/protocol" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Benchmark-only virtual pointer, keyboard and input method; generated bindings

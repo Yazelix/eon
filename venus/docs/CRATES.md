@@ -111,7 +111,9 @@ for one zero-payload semantic action without a new dependency or adapter.
 ### Orbit protocol consumer
 
 - **Selected shape:** The in-tree path dependency on the dependency-free,
-  publish-false `orbit-protocol` 0.1.0 package; before consolidation Venus pinned
+  publishable but not yet published `eon-orbit-protocol` 0.2.0 package (Rust name
+  `orbit_protocol`). It was the publish-false `orbit-protocol` 0.1.0 until
+  `eon-9ef7p.4`; before consolidation Venus pinned
   Orbit revision `6bc269c40b18f08b95778939518f77556ba91c67`
 - **Status:** Active
 - **Owner consequence:** Orbit alone owns ORBS v16, ORBF v3, semantic values, history, its display-row position and absolute return-to-live,

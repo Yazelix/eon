@@ -1,0 +1,24 @@
+# Its own workspace keeps Ratatui out of Eon's lock and archive notices.
+[workspace]
+resolver = "3"
+
+[package]
+name = "orbit-ratatui"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+autoexamples = false
+
+[[bin]]
+name = "ratatui"
+path = "examples/ratatui.rs"
+
+[dependencies]
+crossterm = { version = "=0.29.0", default-features = false, features = ["events"] }
+eon-orbit-client = { version = "0.2.0", path = "../../orbit/crates/client" }
+ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm"] }
+
+[lints]
+rust.unsafe_code = "forbid"
+clippy.undocumented_unsafe_blocks = "deny"

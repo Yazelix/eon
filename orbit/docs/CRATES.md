@@ -260,7 +260,7 @@ dependency gate, and Beads retain the full candidate evidence.
 ### Codec law fuzzing
 
 - **Selected shape:** `proptest` =1.12.0, default features off and `std` on, as a
-  dev-dependency of `eon-orbit` and `orbit-protocol` (and of `eon-workspace-protocol`)
+  dev-dependency of `eon-orbit` and `eon-orbit-protocol` (and of `eon-workspace-protocol`)
 - **Status:** Selected for test builds only; not a product dependency
 - **Credible alternatives:** `cargo-fuzz` with `arbitrary`; `quickcheck`; a seeded generator
   with no shrinking
@@ -296,8 +296,9 @@ dependency gate, and Beads retain the full candidate evidence.
 
 ### Canonical Orbit consumer codec
 
-- **Selected shape:** Private `orbit-protocol` 0.1.0 workspace library with `std` only and
-  no external dependency
+- **Selected shape:** `eon-orbit-protocol` 0.2.0 library with `std` only and no external
+  dependency, named `orbit-protocol` 0.1.0 until `eon-9ef7p.4`. It is ready to publish
+  (`Apache-2.0`) and not yet published
 - **Status:** Selected for ORBF v3 in ORBS v16. Venus, Eon Runtime and Eon
   consume the in-tree crate. ORBF v3 carries ORB-C16's graphics block. ORBS
   carries its resource announcements, chunks and retirements since v14 (`orb-j2i.5`) and
@@ -314,7 +315,7 @@ dependency gate, and Beads retain the full candidate evidence.
   identities, messages, and records. Both codecs use explicit little-endian bytes, strict
   pre-allocation and mapper-domain bounds, and no generated schema; Orbit alone maps
   accepted values into authoritative libghostty state and PTY resize.
-  `cargo tree --locked -p orbit-protocol` contains only the package, so a Venus build does
+  `cargo tree --locked -p eon-orbit-protocol` contains only the package, so a Venus build does
   not compile `libc`,
   libghostty, PTY, governance, native, build-script, or Nix surfaces. The platform-neutral
   package is credible for Linux, macOS, and a future separately authorized Wasm consumer.
@@ -343,6 +344,30 @@ dependency gate, and Beads retain the full candidate evidence.
   `bdd8b3628452b1dba8c4d4b2ad9bc2e802659d29` and Eon composition
   `71e8f5a8cac938ed7f065890c83d9376551f6014`; v10 Eonova composition
   `f4717efe7c68f6061209a225c2a551031da82060`
+
+### Outside embedder client
+
+- **Selected shape:** `eon-orbit-client` 0.2.0 library (`Apache-2.0`, not yet published) with
+  `std` and `eon-orbit-protocol` 0.2.0 only, no `unsafe`, build script or platform `cfg`
+- **Status:** Selected for ORB-C19. Its consumers are outside apps and Orbit's own
+  `orbit-client-embed` check. Venus keeps its own reader
+- **Credible alternatives:** `rustix` 1.1.4 for the user ID and `setsid`; `tokio` 1.x;
+  publishing `eon-process` as well; a shared multiplexer codec, as in WezTerm; an in-process
+  engine and widget, such as `vt100` with `tui-term`
+- **Why:** `std` covers everything the client needs: Unix sockets, private directory modes,
+  `process_group` and `wait`. A directory the client creates tells it the user ID.
+  `process_group(0)` with null stdio keeps the server alive when the embedder's terminal hangs
+  up, so `setsid` is not needed; native macOS proof is open. A blocking API leaves threads to
+  the embedder. The one thread the crate starts reaps the server, on a 64 KiB stack. An
+  in-process engine cannot outlive the app.
+  `cargo tree --locked -p eon-orbit-client --edges normal` lists only the two crates, and
+  `orbit-governance` enforces that.
+  The Ratatui example pins `ratatui` =0.30.2 and `crossterm` =0.29.0 (both MIT, sources in
+  [REFERENCES.md](REFERENCES.md#pty-and-session-lifetime)) in its own workspace. As a
+  dev-dependency they would enter Eon's lock, vendor set and archive audit without shipping.
+  0.30.2 uses Crossterm 0.29, so the example links one copy. It draws `Frame` cells straight
+  into Ratatui's buffer and needs no terminal parser.
+- **Evidence:** `eon-9ef7p.4`, on the session codec from `orb-bi4.10`; ORB-C19
 
 ### Native Venus window, font, and renderer
 

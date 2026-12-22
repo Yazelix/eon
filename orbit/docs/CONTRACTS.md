@@ -188,7 +188,7 @@ superseded preview (ORB-C8).
     the slot free for the named process. A recycled process ID cannot match,
     because its start identity differs.
 - **Owner:** Orbit's Bend admission policy and Rust socket transport with
-  canonical `orbit-protocol` ORBS v16; the named process comes from management
+  canonical `eon-orbit-protocol` ORBS v16; the named process comes from management
   v11 (ORB-C13), and the peer process ID and start identity come from Orbit's
   isolated Linux and Darwin peer-credential and process-start mechanics.
 - **Consumes:** Canonical ORBS v7 behavior, preserved through ORBS v16; Venus
@@ -383,7 +383,7 @@ superseded preview (ORB-C8).
   bit outside Shift, Ctrl, Alt and Super (including lock, side or unknown
   bits, even when a side bit is paired with its base modifier) is refused
   (`invalid-input`), writes nothing, and keeps the lease.
-- **Owner:** Canonical platform-neutral `orbit-protocol` values, Orbit's Bend
+- **Owner:** Canonical platform-neutral `eon-orbit-protocol` values, Orbit's Bend
   selection policy for the pointer route, and its Rust host's libghostty input
   encoding.
 - **Consumes:** Canonical ORBS v9 semantic input, preserved through ORBS v16,
@@ -475,7 +475,7 @@ superseded preview (ORB-C8).
     reading order while they fit; the rest reach the client as their first
     codepoint and as no link, and the terminal keeps running.
 - **Owner:** Orbit's authoritative extraction and synchronized publication with
-  canonical `orbit-protocol` values and codecs.
+  canonical `eon-orbit-protocol` values and codecs.
 - **Consumes:** Canonical ORBF v3 in ORBS v16; Venus and Eon consume it in this
   repository.
 - **Boundary:** A frame states `kitty_graphics` true exactly when it carries
@@ -1791,7 +1791,7 @@ superseded preview (ORB-C8).
     unavailable, copies pixels out of storage when the policy starts a resource
     (which needs no PTY output), and writes resources. Pixel bytes never cross
     the worker pipe.
-  - Canonical `orbit-protocol` values and codecs own the wire.
+  - Canonical `eon-orbit-protocol` values and codecs own the wire.
 - **Consumes:**
   - libghostty-vt's render-state image iterator and Kitty graphics storage
     at the upstream `Uzaaft/libghostty-rs` commit that CRATES.md records;
@@ -1952,7 +1952,7 @@ superseded preview (ORB-C8).
     reply;
   - its Rust host, which extracts the text with libghostty's plain-text
     formatter;
-  - canonical `orbit-protocol` management v11.
+  - canonical `eon-orbit-protocol` management v11.
 - **Consumes:** ORB-C13 (lease, validation, slow-peer rule), ORB-C4 (held
   updates), ORB-C3 (title and directory values).
 - **Boundary:**
@@ -2107,8 +2107,8 @@ superseded preview (ORB-C8).
     for it before returning. It never kills a competing server or removes an
     unrelated socket.
   - The timeout bounds readiness polling, and cleanup may finish after it.
-- **Owner:** Orbit. Its protocol crate, `orbit-protocol` until `eon-9ef7p.4`
-  renames it, owns wire values. Its client crate owns launch and attachment.
+- **Owner:** Orbit. Its protocol crate `eon-orbit-protocol` owns wire values.
+  Its client crate `eon-orbit-client` owns launch and attachment.
   The launcher owns only its direct server child, and the host retains its PTY
   and worker containment obligations.
 - **Consumes:** ORB-C1 survival, ORB-C3 admission without management,
@@ -2124,13 +2124,32 @@ superseded preview (ORB-C8).
   component argument, and the socket paths, sockets and terminals that Eon
   itself runs stay Internal. ORBM appears in the triple only as a
   compatibility-table entry.
-- **Proof:** the `eon-9ef7p.3` commit, for clause 1's Nix outputs only
-  - **Environment:** x86_64 Linux. `nix build .#orbit`,
+- **Proof:** the `eon-9ef7p.4` commit, with the `eon-9ef7p.3` commit for
+  clause 1's Nix outputs
+  - **Environment:** x86_64 Linux. `nix develop -c eon-test`,
+    `nix build .#checks.x86_64-linux.orbit-client-embed`,
+    `cargo package --locked` of both crates, with an outside project that builds
+    the extracted packages, and both examples in a private PTY against the
+    candidate's standalone server. For the Nix outputs: `nix build .#orbit`,
     `nix build .#checks.x86_64-linux.orbit-standalone-package`, and
     `nix develop .#orbit` finding `eon-orbit`, `cargo`, the static
     `libghostty-vt` and the Bend source, and running
     `cargo build --locked -p eon-orbit`
   - **Evidence:**
+    - The real-PTY [`client_embed`](../tests/real_pty/client_embed.rs) check
+      covers clauses 3 to 8 through the public client: Busy during another
+      peer's negotiation and during an attachment, a refused revision, a stale
+      socket, a launch that times out with and without one, a rejected launch,
+      a relative socket named like an option, detaching while the receiver
+      waits, survival of a dropped handle, an embedder's exit and its
+      terminal's hangup, reaping, and both default-shell forms. It fails
+      without the launcher's process group or its reaper. It also checks that
+      Alt with a letter and with punctuation, and Ctrl with a letter under the
+      Kitty keyboard protocol, reach the program.
+    - [The client's unit tests](../crates/client/src/tests.rs) cover the typed
+      handshake answers, private directories, reserved names, launch arguments,
+      and cleanup after every failed launch step. `orbit-governance` checks that
+      the client depends on `eon-orbit-protocol` alone.
     - `orbit-standalone-package` starts the standalone `eon-orbit` where `eon` is
       unknown. Its worker and child start, and the child sees ORB-C10's identity,
       resolves `eon` from the package's terminfo alone and clears as
@@ -2142,10 +2161,10 @@ superseded preview (ORB-C8).
   - Approved on 2026-12-21 by eon-desk under Lucca's delegation, with the
     `Apache-2.0` license decided by Lucca (`eon-9ef7p.2`).
 - **Open proof:**
-  - Native `aarch64-darwin` runs of the check, `nix build .#orbit` and
-    `nix develop .#orbit`.
-  - `eon-9ef7p.4`: the client unit tests, the `orbit-client-embed` real-PTY
-    check, both examples, and the packaged-tarball build and dry-run records.
+  - Native `aarch64-darwin` runs of `orbit-standalone-package`,
+    `nix build .#orbit`, `nix develop .#orbit`, the client's unit tests,
+    `orbit-client-embed` and both examples. Clause 6's hangup survival is
+    therefore unproved on macOS.
   - `eon-9ef7p.5`: both example smokes and the exact-revision outside-project
     trial on both targets.
   - Clean registry builds of the published versions, after Lucca approves

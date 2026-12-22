@@ -389,7 +389,7 @@ checkout.
 ## Product Boundary
 
 Among workspace crates, Venus and Eon Runtime depend only on the protocol crates
-`orbit-protocol` and `eon-workspace-protocol` and the process/socket leaf `eon-process`,
+`eon-orbit-protocol` and `eon-workspace-protocol` and the process/socket leaf `eon-process`,
 Eon's crates also on Eon Runtime, and only Orbit depends on `libghostty-vt`.
 The protocol crates stay standalone, with no workspace-inherited settings, so
 projects outside this repository can use them. The managed-agent core

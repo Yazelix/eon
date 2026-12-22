@@ -8,6 +8,7 @@
 use std::{fmt, str};
 use wire::WriteBytes;
 
+#[doc = "`Internal`: Eon's own lifecycle management. Not part of the documented embedding surface."]
 pub mod management;
 pub mod session;
 mod wire;

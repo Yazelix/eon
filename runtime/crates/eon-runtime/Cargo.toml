@@ -8,10 +8,10 @@ publish = false
 
 [dependencies]
 rmp = "=0.8.15"
+eon-orbit-protocol = { path = "../../../orbit/crates/protocol" }
 eon-process = { path = "../../../eon/crates/eon-process" }
 eon-workspace-protocol = { path = "../eon-workspace-protocol" }
 libc = "=0.2.189"
-orbit-protocol = { path = "../../../orbit/crates/protocol" }
 rustix = { version = "=1.1.4", default-features = false, features = ["event", "fs", "net", "process", "std", "termios", "time"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["float_roundtrip"] }

@@ -24,11 +24,11 @@ gpu-recovery-proof = []
 
 [dependencies]
 accesskit = "=0.25.2"
+eon-orbit-protocol = { path = "../orbit/crates/protocol" }
 eon-process = { path = "../eon/crates/eon-process" }
 eon-workspace-protocol = { path = "../runtime/crates/eon-workspace-protocol" }
 glyphon = "=0.12.0"
 jiff = { version = "=0.2.38", default-features = false, features = ["tz-system", "tzdb-zoneinfo"] }
-orbit-protocol = { path = "../orbit/crates/protocol" }
 pollster = { version = "=1.0.1", default-features = false }
 # Only `accessibility`, which the chrome needs. Off: embedded-fonts (Venus registers its own),
 # dbus, hunspell and svg (unused), x11 (Linux uses Wayland), metal-backend and ogg-audio (refused),

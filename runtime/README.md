@@ -159,7 +159,7 @@ detach can reuse the last accepted Venus in that supervisor.
 ## Packages
 
 Runtime and codec have separate package manifests and version owners. Runtime
-depends on the in-tree `eon-workspace-protocol`, `orbit-protocol` and
+depends on the in-tree `eon-workspace-protocol`, `eon-orbit-protocol` and
 `eon-process` crates, plus `eon-test-support` for tests.
 
 EONW's complete package under `crates/eon-workspace-protocol/` is its

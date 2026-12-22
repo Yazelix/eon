@@ -580,6 +580,7 @@
               inherit (orbitIdentity) version;
               src = packageSource [
                 ./orbit
+                ./orbit/crates/client
                 ./orbit/crates/protocol
                 ./eon/crates/eon-process
                 ./eon/crates/eon-test-support

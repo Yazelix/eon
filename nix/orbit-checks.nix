@@ -288,6 +288,11 @@ let
     }
     { name = "attach-allow"; timeout = "30s"; }
     {
+      name = "client-embed";
+      timeout = "60s";
+      env.ORBIT_BASH = bash;
+    }
+    {
       name = "visible-text";
       timeout = "60s";
       env.ORBIT_BASH = bash;

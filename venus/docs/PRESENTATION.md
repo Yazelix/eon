@@ -788,7 +788,7 @@ Venus consumes EONW v52 through the in-tree `eon-workspace-protocol` 0.1.0
 crate. Eon supplies popup definitions, commands and geometry defaults. The
 runtime validates configuration and owns live session and popup state,
 Session mappings, and provider quota collection and normalization. Venus
-consumes ORBF v3 and ORBS v16 through the in-tree `orbit-protocol` 0.1.0 crate.
+consumes ORBF v3 and ORBS v16 through the in-tree `eon-orbit-protocol` 0.2.0 crate.
 Venus owns presentation sockets, its Scene reducer and semantic input mapping.
 Rune hosts the native window and redraw lifecycle. Orbit owns terminal state.
 

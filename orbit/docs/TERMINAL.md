@@ -38,7 +38,7 @@ cells. Extraction failure does not publish an estimated position.
 ORBS v15 adds the direction to the tick and supports both edges. ORBS v16 adds
 the superseded-preview failure code. Wire versions are exact and have no
 adapter. Venus, Eon Runtime and Eon consume ORBS v16 from
-the in-tree `orbit-protocol` crate. The [contract index](CONTRACTS.md) records
+the in-tree `eon-orbit-protocol` crate. The [contract index](CONTRACTS.md) records
 the current proofs and gaps. Eonova
 remains an independent product line outside Eon's component graph.
 

@@ -1,7 +1,7 @@
 # Session protocol
 
 ORBS carries exact-version session messages. ORBF carries complete terminal
-frames inside those messages; [`orbit-protocol`](../crates/protocol) owns both
+frames inside those messages; [`eon-orbit-protocol`](../crates/protocol) owns both
 codecs.
 
 The ORBS and ORBF versions that the standalone Orbit API speaks are an
@@ -85,6 +85,26 @@ currently v11. The canonical codec and the managed launcher share the
 `terminal-N` and `run-…` validators under ORB-C13. Recovery consumes the same
 validated identities. Orbit derives `ProgramStatus` reply size accounting from
 the encoder path through a counting `WriteBytes` sink.
+
+### Embedding
+
+An outside terminal app embeds Orbit through this protocol
+([ORB-C19](CONTRACTS.md#orb-c19--standalone-embedder-distribution)).
+[`eon-orbit-client`](../crates/client) launches `eon-orbit serve SOCKET --
+COMMAND`, attaches with `Hello`, and exchanges the messages above over blocking
+I/O. The model is Neovim's remote UI: the server is the authority, and the
+client holds nothing but the latest frame. Two other shapes were rejected. A
+shared codec with a full multiplexer, as in WezTerm, is a far larger surface.
+An in-process engine and widget cannot outlive the app.
+
+- A run without management admits the first peer. Another peer gets `Busy`.
+- A client of another ORBS version is dropped without an answer. It sees the
+  connection close before `Attached`.
+- `Accepted` answers each input in order, so frames on both sides of an answer
+  cannot coalesce. A client that stops reading therefore queues up to one frame
+  per input until it passes ORB-C7's output bound, and the server disconnects
+  it. An embedder drains messages on their own thread and draws only the newest
+  frame.
 
 ### Replication boundary
 
