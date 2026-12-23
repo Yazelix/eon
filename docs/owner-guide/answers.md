@@ -14,7 +14,7 @@ needs evidence beyond this source checkout before you use it on a call.
 Orbit retains the PTY, process and terminal state across client loss while
 Orbit runs. Orbit loss and reboot are outside that promise.
 [Chapter 1](01-persistent-terminals.md);
-[orbit/docs/CONTRACTS.md:50](../../orbit/docs/CONTRACTS.md).
+[ORB-C1](../../orbit/docs/CONTRACTS.md#orb-c1--session-survival-across-client-loss).
 
 **2. “Why own a renderer?”**
 Venus draws Orbit-authored structured state while Orbit keeps terminal
@@ -22,14 +22,14 @@ authority. We accept responsibility for native text and platform behavior.
 Broader native quality remains unproved. This source uses wgpu/winit. From
 v0.2.0, Venus hosts its window through Rune on winit.
 [Chapter 2](02-window-and-renderer.md);
-[venus/docs/CONTRACTS.md:261](../../venus/docs/CONTRACTS.md),
+[VEN-C1](../../venus/docs/CONTRACTS.md#ven-c1--authoritative-native-presentation),
 [venus/Cargo.toml:37-41](../../venus/Cargo.toml).
 
 **3. “Isn't the supervisor a failure point?”**
 Yes. Same-boot recovery targets surviving Orbit runs, with a synthetic recovered
 layout. Installed Linux supervisor-loss adoption remains pending proof.
 [Chapter 3](03-runtime-supervisor.md);
-[docs/CONTRACTS.md:4369](../CONTRACTS.md).
+[EON-C15](../CONTRACTS.md#eon-c15--same-boot-orbit-recovery).
 
 **4. “What persists in a workspace?”**
 Returning to the same supervisor retains its mapping. Durable session
@@ -56,7 +56,8 @@ observation has limits.
 The Linux helper interpretation remains Candidate, awaiting installed proof.
 [Chapter 6](06-attention-and-sidebar.md);
 [attention.rs:205](../../runtime/crates/eon-runtime/src/attention.rs),
-[docs/USAGE.md:1211](../USAGE.md), [docs/CONTRACTS.md:6124](../CONTRACTS.md).
+[docs/USAGE.md:1211](../USAGE.md),
+[EON-C31 Status](../CONTRACTS.md#eon-c31--agent-attention).
 
 **7. “What does Eon add beyond an agent terminal?”**
 Persistent terminals, typed workspace commands, attention and managed backend
@@ -68,19 +69,22 @@ EON-C40 remains Planned, with runtime proof pending.
 [Chapter 7](07-managed-agents.md);
 [decision.rs:63](../../eon/crates/eon-agent/src/decision.rs),
 [cli.rs:8](../../eon/crates/eon-agent/src/cli.rs),
-[orbit/docs/CONTRACTS.md:50](../../orbit/docs/CONTRACTS.md),
+[ORB-C1](../../orbit/docs/CONTRACTS.md#orb-c1--session-survival-across-client-loss),
 [cli/parity.rs:1](../../runtime/crates/eon-runtime/src/cli/parity.rs),
 [attention.rs:1](../../runtime/crates/eon-runtime/src/attention.rs),
-[docs/USAGE.md:168](../USAGE.md), [docs/CONTRACTS.md:8598](../CONTRACTS.md),
-[docs/CONTRACTS.md:8607](../CONTRACTS.md).
+[docs/USAGE.md:168](../USAGE.md),
+[EON-C40 Status](../CONTRACTS.md#eon-c40--managed-agent-admission-and-execution),
+[EON-C40 Status, “runtime proof is pending”](../CONTRACTS.md#eon-c40--managed-agent-admission-and-execution).
 
 **8. “Can updating kill live work?”**
 EON-C41 requires package installation to preserve running work. It remains
 Planned: recorded live-work proof covers Nix profiles; prefix and native macOS
 Install/HTTPS proof remain open. Full in-place Update remains planned.
 [Chapter 8](08-updates-and-live-work.md);
-[docs/CONTRACTS.md:9601](../CONTRACTS.md), [docs/CONTRACTS.md:9406](../CONTRACTS.md),
-[docs/CONTRACTS.md:9760](../CONTRACTS.md), [docs/CONTRACTS.md:9767](../CONTRACTS.md),
+[EON-C41 Result, “Running work”](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance),
+[EON-C41 Status](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance),
+[EON-C41 Proof, “2026-11-08 isolated Linux observation”](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance),
+[EON-C41 Proof, “Prefix and native macOS Install/HTTPS proof remain open”](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance),
 [docs/USAGE.md:1438](../USAGE.md).
 
 **9. “Can an agent escape through Eon?”**
@@ -90,7 +94,7 @@ inherited credentials remain accepted beta risks.
 Admission considers the caller's principal and possible effects before effects;
 the terminal caller field routes requests, rather than granting authority.
 [Chapter 9](09-security-boundaries.md); [SECURITY.md:43](../../SECURITY.md).
-[docs/CONTRACTS.md:3016](../CONTRACTS.md).
+[EON-C10, “Control authority”](../CONTRACTS.md#eon-c10--typed-workspace-control).
 
 **10. “What is supported and proved?”**
 Name the revision, artifact, platform and check. Beta (v0.2.0) is current.
@@ -102,7 +106,7 @@ One hosted rehearsal, on 2026-11-07, matched the local archive and installer of
 its commit bit for bit. Each release still needs its own checksum comparison,
 and a difference stops the signing.
 [Chapter 10](10-packaging-and-proof.md);
-[docs/CONTRACTS.md:22](../CONTRACTS.md),
+[Eon contract index, Status, “Every proof below”](../CONTRACTS.md#status),
 [docs/DISTRIBUTION.md:48](../DISTRIBUTION.md), [SECURITY.md:9](../../SECURITY.md),
 [docs/INSTALLER.md:197](../INSTALLER.md), [Proof and Review](../AGENT-RULES.md#proof-and-review).
 
@@ -126,7 +130,7 @@ advantage or proof of independent invention
 [docs/ARCHITECTURE.md:18](../ARCHITECTURE.md),
 [docs/USAGE.md:1181](../USAGE.md), [docs/USAGE.md:1218](../USAGE.md),
 [docs/AGENT-RULES.md:208](../AGENT-RULES.md),
-[docs/CONTRACTS.md:22](../CONTRACTS.md)).
+[Eon contract index, Status, “Every proof below”](../CONTRACTS.md#status)).
 
 LoopForge is ahead in integrated delivery-workflow tooling: its documented
 SOP designer, shared approvals and metrics form a team product surface.

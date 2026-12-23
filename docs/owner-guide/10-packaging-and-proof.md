@@ -18,7 +18,7 @@ Nix, the build/composition system, supplies their concrete executable paths
 Proof belongs to a named revision, artifact, platform and observation. A signature
 also has a narrow job: authenticating checksums under a trusted key, without
 establishing safe source or an uncompromised build
-([docs/CONTRACTS.md:22](../CONTRACTS.md),
+([Eon contract index, Status, “Every proof below”](../CONTRACTS.md#status),
 [docs/DISTRIBUTION.md:143](../DISTRIBUTION.md)).
 
 ## Run it
@@ -35,7 +35,7 @@ From the repository root, in Nushell. Read composition and one historical proof:
 Find the Orbit/Venus paths and the wrapper environment. In the proof record,
 identify the revision, Linux platform and private Sway observation; lines 38–41
 explain why this old proof does not qualify today's build
-([flake.nix:1365](../../flake.nix), [docs/CONTRACTS.md:28](../CONTRACTS.md)).
+([flake.nix:1365](../../flake.nix), [Eon contract index, Status, “consolidation re-proof”](../CONTRACTS.md#status)).
 
 <!-- under-the-hood:start -->
 <details>
@@ -74,11 +74,11 @@ Choose the Verification route for the changed surface. Reading a test supplies
 source evidence; running it and observing an installed interaction supply
 different evidence ([docs/AGENT-RULES.md:134](../AGENT-RULES.md)).
 
-The record at [docs/CONTRACTS.md:28](../CONTRACTS.md) names revision
+The record at [Eon contract index, Status, “consolidation re-proof”](../CONTRACTS.md#status) names revision
 `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, automated checks on x86_64 Linux
-and specific installed artifacts observed through private Sway. Lines 38–41
-limit it to historical candidate evidence after the Bend import. Review cannot
-replace a missing observation ([REVIEW.md:148](../../REVIEW.md)).
+and specific installed artifacts observed through private Sway. The paragraph
+after it limits it to historical candidate evidence after the Bend import.
+Review cannot replace a missing observation ([REVIEW.md:148](../../REVIEW.md)).
 
 <!-- owner-only:start -->
 **Owner only: review workflow.** A **risk tier** is the review tool's
@@ -111,7 +111,7 @@ does not sign if they differ ([docs/INSTALLER.md:197](../INSTALLER.md)).
 The historical record does not name its independent reviewers; request the
 review ledger for the change you are assessing. A policy requiring review is
 not evidence that it happened
-([docs/CONTRACTS.md:28-41](../CONTRACTS.md),
+([Eon contract index, Status, “consolidation re-proof”](../CONTRACTS.md#status),
 [Proof and Review](../AGENT-RULES.md#proof-and-review)).
 
 <!-- owner-only:start -->

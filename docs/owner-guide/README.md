@@ -17,7 +17,7 @@ measured completion time.
 Verified source: `073f03cd2b116ba885e2cffde9fef56793395740` (edge,
 2026-11-17). These chapters describe that checkout. They distinguish source
 observations, contract promises and recorded runtime proof. The contract index
-defines those evidence limits at [docs/CONTRACTS.md:7](../CONTRACTS.md).
+defines those evidence limits at [Eon contract index, Status](../CONTRACTS.md#status).
 
 ## Chapters
 
@@ -106,12 +106,12 @@ its own routes in [docs/AGENT-RULES.md:75](../AGENT-RULES.md).
   Eon's versioned workspace protocol: the agreed messages clients exchange
   with Runtime. Orbit has a separate terminal protocol
   ([docs/ARCHITECTURE.md:359](../ARCHITECTURE.md),
-  [venus/docs/CONTRACTS.md:6](../../venus/docs/CONTRACTS.md)).
+  [Venus contract index, introduction](../../venus/docs/CONTRACTS.md)).
 - A **contract** records a consumer, trigger, result and important failures.
   EON-C, ORB-C and VEN-C identify contracts owned by Eon, Orbit and Venus.
   A recorded promise and proof of its implementation are separate things
-  ([docs/CONTRACTS.md:47](../CONTRACTS.md),
-  [docs/CONTRACTS.md:7](../CONTRACTS.md)).
+  ([Eon contract index, Rules](../CONTRACTS.md#rules),
+  [Eon contract index, Status](../CONTRACTS.md#status)).
 - A Rust **crate** is a library or executable package. `fn` defines a function;
   `struct` groups named fields; `enum` lists alternatives; `Result` carries
   success or failure. `?` passes a failure to the caller. Read the walkthroughs
@@ -129,9 +129,9 @@ Read contract status before quoting a behavior:
 
 The index defines the formal statuses; individual clauses may have implemented
 slices while the overall contract remains Planned. Read their amendments and
-proof scope together ([docs/CONTRACTS.md:7](../CONTRACTS.md),
-[orbit/docs/CONTRACTS.md:15](../../orbit/docs/CONTRACTS.md),
-[docs/CONTRACTS.md:7522](../CONTRACTS.md)).
+proof scope together ([Eon contract index, Status](../CONTRACTS.md#status),
+[Orbit contract index, Status](../../orbit/docs/CONTRACTS.md#status),
+[EON-C41 Status](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance)).
 
 <!-- owner-only:start -->
 ## The code that matters
@@ -160,7 +160,7 @@ This guide explains existing work. Follow the owning contracts, architecture and
 user documentation linked by each chapter when you need the full boundary.
 Contract proof applies to its named revision, environment and surface, so do not
 turn an old successful run into a claim about today's build
-([docs/CONTRACTS.md:22](../CONTRACTS.md)).
+([Eon contract index, Status, “Every proof below”](../CONTRACTS.md#status)).
 
 <!-- owner-only:start -->
 ## Adapting this material (owner only)

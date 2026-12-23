@@ -1,6 +1,6 @@
 # `eon-igae.7.5.8` — Typed Tab, Pane, Popup & Session CLI + Tutor Progress Fixture
 
-- **Contracts:** [`EON-C10`](../CONTRACTS.md#eon-c10--typed-workspace-control), [`EON-C33`](../CONTRACTS.md#eon-c33--several-sessions-in-one-window), Tutor CLI (`docs/CONTRACTS.md:3398-3459`, RC item 9).
+- **Contracts:** [`EON-C10`](../CONTRACTS.md#eon-c10--typed-workspace-control), [`EON-C33`](../CONTRACTS.md#eon-c33--several-sessions-in-one-window), Tutor CLI ([`EON-C10`, "Tutor CLI and progress"](../CONTRACTS.md#tutor-cli-and-progress), RC item 9).
 - **Artifact & root:** `$CANDIDATE/bin/eon` via `eon-bench installed` (primary window `EON_BENCH_WINDOW`, `EON_BENCH_PANE`). [`7.5.8-smoke.sh`](../../eon/tools/eon-bench/proof/7.5.8-smoke.sh) expects the harness default `EON-proof>` prompt (not `--configured-shell`). See [README.md](README.md).
 - **Check statuses:** `7.5.8-A (smoke)` **`runnable-now`** (`$BENCH/share/eon-bench/proof/7.5.8-smoke.sh`), `7.5.8-A (full)`, `7.5.8-B`, `7.5.8-C` `agent-run by hand` (`cli-json-verifiers` unbuilt, `eon-bench journey --case tutor` receipt is already runnable).
 

@@ -29,7 +29,8 @@ tab-scoped popup terminals
 
 A **popup terminal** appears in an overlay such as the Agent popup, rather than
 in a pane column. A **pending tab** is still at its directory-picker stage
-([docs/USAGE.md:128](../USAGE.md), [docs/CONTRACTS.md:669](../CONTRACTS.md)).
+([docs/USAGE.md:128](../USAGE.md),
+[EON-C8 Result, “directory picker”](../CONTRACTS.md#eon-c8--durable-tab-and-pane-workspace)).
 
 A **snapshot** copies the owned model into data a client can read. It describes
 objects and selected state; it is not a saved process. A separate registry
@@ -99,8 +100,8 @@ forms of continuity, and the recovery contract's installed proof gap still
 applies ([docs/ARCHITECTURE.md:114](../ARCHITECTURE.md),
 [supervisor.rs:1614](../../runtime/crates/eon-runtime/src/supervisor.rs),
 [docs/ARCHITECTURE.md:349](../ARCHITECTURE.md),
-[docs/CONTRACTS.md:3595](../CONTRACTS.md),
-[docs/CONTRACTS.md:3612](../CONTRACTS.md)).
+[EON-C15 Status](../CONTRACTS.md#eon-c15--same-boot-orbit-recovery),
+[EON-C15 Result, “one new synthetic session and tab”](../CONTRACTS.md#eon-c15--same-boot-orbit-recovery)).
 
 <!-- owner-only:start -->
 ## Explain it back (owner only)
@@ -113,6 +114,6 @@ that drawing. Try the [worked example](examples/README.md).
 ## Going deeper
 
 - [Workspace ownership, docs/ARCHITECTURE.md:323](../ARCHITECTURE.md).
-- [Durable workspace, EON-C8, docs/CONTRACTS.md:558](../CONTRACTS.md).
-- [Several sessions, EON-C33, docs/CONTRACTS.md:5763](../CONTRACTS.md).
+- [Durable workspace, EON-C8](../CONTRACTS.md#eon-c8--durable-tab-and-pane-workspace).
+- [Several sessions, EON-C33](../CONTRACTS.md#eon-c33--several-sessions-in-one-window).
 - Next: [the protocol and CLI](05-workspace-protocol.md).

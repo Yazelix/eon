@@ -19,9 +19,9 @@ An agent that supports the Program Status Protocol writes a structured
 `blocked`. OSC is a terminal control-message family. Orbit validates the
 report and stores the record; Runtime reads it through Orbit's
 management interface. Ordinary English output does not set Blocked
-([orbit/docs/CONTRACTS.md:1333](../../orbit/docs/CONTRACTS.md),
-[orbit/docs/CONTRACTS.md:1356](../../orbit/docs/CONTRACTS.md),
-[orbit/docs/CONTRACTS.md:1372](../../orbit/docs/CONTRACTS.md),
+([ORB-C15 Consumer](../../orbit/docs/CONTRACTS.md#orb-c15--program-status-records),
+[ORB-C15 Result, “Reports”](../../orbit/docs/CONTRACTS.md#orb-c15--program-status-records),
+[ORB-C15 Result, “A valid report replaces the record”](../../orbit/docs/CONTRACTS.md#orb-c15--program-status-records),
 [orbit/docs/BEHAVIOR.md:1212](../../orbit/docs/BEHAVIOR.md)).
 
 The program's reported state and the displayed attention state differ. A
@@ -82,7 +82,8 @@ does not imply “the processes associated with its terminal are finished.” Th
 user docs describe Linux-only measured helper exemptions and a limit: work inside
 an exempt REPL without a child process cannot be distinguished by that observation.
 EON-C31 labels this helper interpretation Candidate, awaiting installed proof
-([docs/USAGE.md:1211](../USAGE.md), [docs/CONTRACTS.md:6124](../CONTRACTS.md)).
+([docs/USAGE.md:1211](../USAGE.md),
+[EON-C31 Status](../CONTRACTS.md#eon-c31--agent-attention)).
 
 </details>
 <!-- under-the-hood:end -->
@@ -99,7 +100,8 @@ observation has named limits. The Linux helper interpretation remains Candidate,
 awaiting installed proof
 ([docs/USAGE.md:1218](../USAGE.md),
 [SECURITY.md:54](../../SECURITY.md),
-[docs/USAGE.md:1211](../USAGE.md), [docs/CONTRACTS.md:6124](../CONTRACTS.md)).
+[docs/USAGE.md:1211](../USAGE.md),
+[EON-C31 Status](../CONTRACTS.md#eon-c31--agent-attention)).
 
 <!-- owner-only:start -->
 ## Explain it back (owner only)
@@ -111,6 +113,6 @@ none proves the task's result is correct.
 
 ## Going deeper
 
-- [Agent attention, EON-C31, docs/CONTRACTS.md:6122](../CONTRACTS.md).
+- [Agent attention, EON-C31](../CONTRACTS.md#eon-c31--agent-attention).
 - [Sidebar behavior, docs/USAGE.md:1181](../USAGE.md).
 - Next: [managed agents](07-managed-agents.md).

@@ -90,7 +90,7 @@ Four window actions still have no CLI path here:
 creating a column, focusing an attention target, and next/previous attention.
 The map records these as implementation gaps. Separate Venus-local view-state
 exceptions belong to the Humans and Agents rule
-([docs/CONTRACTS.md:1684](../CONTRACTS.md),
+([EON-C10](../CONTRACTS.md#eon-c10--typed-workspace-control),
 [cli/parity.rs:1](../../runtime/crates/eon-runtime/src/cli/parity.rs),
 [cli/parity.rs:34](../../runtime/crates/eon-runtime/src/cli/parity.rs),
 [cli/parity.rs:154](../../runtime/crates/eon-runtime/src/cli/parity.rs),
@@ -109,6 +109,6 @@ Give one reason that this check could pass while an installed interaction fails.
 
 ## Going deeper
 
-- [Typed control, EON-C10, docs/CONTRACTS.md:1684](../CONTRACTS.md).
+- [Typed control, EON-C10](../CONTRACTS.md#eon-c10--typed-workspace-control).
 - [Parity categories, cli/parity.rs:31](../../runtime/crates/eon-runtime/src/cli/parity.rs).
 - Next: [attention](06-attention-and-sidebar.md).

@@ -19,7 +19,7 @@
 
 ### `7.5.9-B(e)` — `EON-C36` `terminal_access = "none"` authorization refusal
 - **Status:** `agent-run by hand` (`auth-off-readiness` & `cli-json-verifiers` unbuilt).
-- **Readiness constraint:** Under `[agents] terminal_access = "none"`, `docs/CONTRACTS.md:7270` refuses every `pane read` and `pane send`, so standard pane-probe readiness cannot pass. Use an independent fixture-side readiness sentinel written once the launched shell starts `cat >> /tmp/p/s1/recv.log` (with bounded timeout and last-observation diagnostics).
+- **Readiness constraint:** Under `[agents] terminal_access = "none"`, [`EON-C35`](../CONTRACTS.md#eon-c35--reading-a-terminal-from-the-cli) refuses every `pane read` and [`EON-C36`](../CONTRACTS.md#eon-c36--sending-input-to-a-terminal-from-the-cli) every `pane send`, so standard pane-probe readiness cannot pass. Use an independent fixture-side readiness sentinel written once the launched shell starts `cat >> /tmp/p/s1/recv.log` (with bounded timeout and last-observation diagnostics).
 - **Commands, pass & cleanup:** Run `eon pane send p1 --force --json -- 'NOPE'` -> exit `1`, refusal envelope `terminal-access-off` (`delivery_uncertain == false`, omits `bytes`), and `/tmp/p/s1/recv.log` remains `0` bytes. Stop secondary root `s1` cleanly.
 
 ### `7.5.9-B(d,f)` — `EON-C36` `terminal-unfocused` (`Alt+/`) & `person-typing` (`exit 5`)

@@ -10,8 +10,8 @@ Verified source: `073f03cd2b116ba885e2cffde9fef56793395740`.
 A **renderer** draws a description of a scene onto a display. In Eon, Venus
 consumes Orbit-authored terminal frames and turns them into native draw inputs.
 Orbit retains terminal authority: Venus does not become another parser of the
-program's terminal output ([venus/docs/CONTRACTS.md:230](../../venus/docs/CONTRACTS.md),
-[orbit/docs/CONTRACTS.md:85](../../orbit/docs/CONTRACTS.md)).
+program's terminal output ([VEN-C1](../../venus/docs/CONTRACTS.md#ven-c1--authoritative-native-presentation),
+[ORB-C2](../../orbit/docs/CONTRACTS.md#orb-c2--sole-terminal-state-authority)).
 
 At this revision Venus uses `winit` for window integration, `wgpu` for graphics
 and `glyphon` for text drawing. Its Linux features select Wayland, the display
@@ -41,7 +41,7 @@ renderer you inspect here imports wgpu/glyphon and declares winit/wgpu
 dependencies. Claims about the Rune host need their own source and proof
 ([venus/src/render.rs:10](../../venus/src/render.rs),
 [venus/Cargo.toml:7](../../venus/Cargo.toml),
-[docs/CONTRACTS.md:22](../CONTRACTS.md)).
+[Eon contract index, Status, “Every proof below”](../CONTRACTS.md#status)).
 <!-- owner-only:end -->
 
 ## Run it
@@ -99,7 +99,7 @@ text quality, graphical interaction and platform behavior. VEN-C1 labels native
 presentation partially proved and broader native quality unproved. A future
 renderer change would need evidence for the affected output and installed
 interaction, not just a successful compile
-([venus/docs/CONTRACTS.md:230](../../venus/docs/CONTRACTS.md),
+([VEN-C1 Status](../../venus/docs/CONTRACTS.md#ven-c1--authoritative-native-presentation),
 [docs/AGENT-RULES.md:88](../AGENT-RULES.md),
 [docs/AGENT-RULES.md:91](../AGENT-RULES.md)).
 
@@ -116,6 +116,6 @@ the renderer need not transfer terminal-parser ownership from Orbit.
 
 ## Going deeper
 
-- [Native presentation contract, venus/docs/CONTRACTS.md:230](../../venus/docs/CONTRACTS.md).
-- [Terminal-state authority, orbit/docs/CONTRACTS.md:85](../../orbit/docs/CONTRACTS.md).
+- [Native presentation contract, VEN-C1](../../venus/docs/CONTRACTS.md#ven-c1--authoritative-native-presentation).
+- [Terminal-state authority, ORB-C2](../../orbit/docs/CONTRACTS.md#orb-c2--sole-terminal-state-authority).
 - Next: [the supervisor](03-runtime-supervisor.md).

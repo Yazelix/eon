@@ -50,7 +50,7 @@ decision and the message “terminals remain active.” In EON-C15's output,
 find “Partially proved” and “installed Linux supervisor-loss adoption remains
 pending.” Read that qualification before quoting the recovery behavior
 ([supervisor.rs:1599](../../runtime/crates/eon-runtime/src/supervisor.rs),
-[docs/CONTRACTS.md:3595](../CONTRACTS.md)).
+[EON-C15 Status](../CONTRACTS.md#eon-c15--same-boot-orbit-recovery)).
 
 <!-- under-the-hood:start -->
 <details>
@@ -88,15 +88,15 @@ Orbit runs on the same boot and login. It does not promise to resurrect a dead
 program or restore the old layout. Full Eon projects recovered runs into a new
 synthetic session and tab. The contract remains partially proved, with installed
 Linux supervisor-loss adoption pending
-([docs/CONTRACTS.md:3595](../CONTRACTS.md),
-[docs/CONTRACTS.md:3612](../CONTRACTS.md)).
+([EON-C15 Status](../CONTRACTS.md#eon-c15--same-boot-orbit-recovery),
+[EON-C15 Result, “one new synthetic session and tab”](../CONTRACTS.md#eon-c15--same-boot-orbit-recovery)).
 
 Explain two boundaries: client loss can leave the existing supervisor and
 workspace intact; supervisor loss needs recovery and may change topology.
 Neither implies survival through reboot
 ([supervisor.rs:1614](../../runtime/crates/eon-runtime/src/supervisor.rs),
 [docs/ARCHITECTURE.md:114](../ARCHITECTURE.md),
-[docs/CONTRACTS.md:3612](../CONTRACTS.md)).
+[EON-C15 Result, “one new synthetic session and tab”](../CONTRACTS.md#eon-c15--same-boot-orbit-recovery)).
 
 <!-- owner-only:start -->
 ## Explain it back (owner only)
@@ -108,5 +108,5 @@ you would need before promising their terminals and layout are recoverable.
 ## Going deeper
 
 - [Runtime boundaries, docs/ARCHITECTURE.md:283](../ARCHITECTURE.md).
-- [Same-boot recovery, EON-C15, docs/CONTRACTS.md:3581](../CONTRACTS.md).
+- [Same-boot recovery, EON-C15](../CONTRACTS.md#eon-c15--same-boot-orbit-recovery).
 - Next: [the workspace model](04-workspace-model.md).

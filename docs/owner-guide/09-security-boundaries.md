@@ -22,7 +22,7 @@ variable names the CLI's calling terminal. It routes and validates that asserted
 terminal; it does not grant or reduce authority. The
 **native principal** is the supervised presentation process, checked through
 operating-system peer and process-start identity, with native-key exemptions
-([docs/CONTRACTS.md:3016](../CONTRACTS.md),
+([EON-C10, “Control authority”](../CONTRACTS.md#eon-c10--typed-workspace-control),
 [cli.rs:3318](../../runtime/crates/eon-runtime/src/cli.rs)).
 
 A **native-key** exception lets the identified window process use its own
@@ -39,7 +39,7 @@ isolation among unrestricted processes of the same user. A socket client can
 hold other owner authority even when content commands are disabled
 ([control.rs:209](../../runtime/crates/eon-runtime/src/control.rs),
 [control.rs:689](../../runtime/crates/eon-runtime/src/control.rs),
-[docs/CONTRACTS.md:3025](../CONTRACTS.md),
+[EON-C10, “owner endpoint”](../CONTRACTS.md#eon-c10--typed-workspace-control),
 [SECURITY.md:43](../../SECURITY.md)).
 
 ## Run it
@@ -107,7 +107,7 @@ accepted risks. The security model describes an older audit snapshot plus
 dated updates. For current authority, use the EON-C10 clause and code above,
 not a historical finding as if no fix had landed
 ([docs/SECURITY-MODEL.md:3](../SECURITY-MODEL.md),
-[docs/CONTRACTS.md:1780](../CONTRACTS.md)).
+[EON-C10, control authority amendment of 2026-11-17](../CONTRACTS.md#eon-c10--typed-workspace-control)).
 
 <!-- owner-only:start -->
 ## Explain it back (owner only)
@@ -119,7 +119,7 @@ OS-level socket reachability. Revisit the [worked example](examples/README.md).
 
 ## Going deeper
 
-- [Control authority, EON-C10, docs/CONTRACTS.md:3016](../CONTRACTS.md).
+- [Control authority, EON-C10](../CONTRACTS.md#eon-c10--typed-workspace-control).
 - [Accepted risks, SECURITY.md:35](../../SECURITY.md).
 - [Dated threat model, docs/SECURITY-MODEL.md:1](../SECURITY-MODEL.md).
 - Next: [packaging and proof](10-packaging-and-proof.md).

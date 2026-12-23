@@ -12,7 +12,7 @@ already has a supervisor and terminal processes. EON-C41 separates package
 maintenance from live adoption: installation selection does not replace the
 controller of existing work. Its Running work clause says Check, refusal,
 failure and successful selection do not stop/re-exec a supervisor, replace
-Venus or move terminals ([docs/CONTRACTS.md:9601](../CONTRACTS.md)).
+Venus or move terminals ([EON-C41 Result, “Running work”](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance)).
 
 Package maintenance has implemented slices for Nix profiles and installer-owned
 Linux prefixes. Nix is the package build/composition system; a profile selects
@@ -20,7 +20,7 @@ installed packages, and a prefix is an installation directory. The contract's
 overall status remains Planned, with those
 slices listed. Full in-place Update remains planned in the current usage
 documentation. Do not describe a completed package update as proof of live
-controller adoption ([docs/CONTRACTS.md:9404](../CONTRACTS.md),
+controller adoption ([EON-C41 Status](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance),
 [docs/USAGE.md:1438](../USAGE.md)).
 
 A subtle case arises inside an older window. Its internal command directory
@@ -29,7 +29,7 @@ newer installation. The **handoff** function sends untargeted package
 maintenance to an external launcher, with a guard against handing off twice.
 The process it replaces is this maintenance CLI, not the workspace supervisor
 ([update.rs:228](../../eon/crates/eon/src/update.rs),
-[docs/CONTRACTS.md:9460](../CONTRACTS.md)).
+[EON-C41 Result, “One target”](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance)).
 
 Workspace commands do not hand off: a pane in an Eon window has that window's
 own `eon` first on PATH, so after a profile refresh `eon window reload` run from
@@ -60,7 +60,7 @@ launches” in the contract. The caller's `exec` is a process replacement, but
 it is not replacement of the window's Runtime
 ([update.rs:238](../../eon/crates/eon/src/update.rs),
 [update.rs:271](../../eon/crates/eon/src/update.rs),
-[docs/CONTRACTS.md:9604](../CONTRACTS.md)).
+[EON-C41 Result, “installed for fresh launches”](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance)).
 
 <!-- under-the-hood:start -->
 <details>
@@ -89,7 +89,7 @@ flag is present ([update.rs:229-237](../../eon/crates/eon/src/update.rs),
 
 This function explains maintenance routing. It does not alone establish every
 installer cancellation, trust or rollback property; EON-C41 names those other
-obligations and its proof records ([docs/CONTRACTS.md:9404](../CONTRACTS.md)).
+obligations and its proof records ([EON-C41](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance)).
 
 </details>
 <!-- under-the-hood:end -->
@@ -100,15 +100,18 @@ obligations and its proof records ([docs/CONTRACTS.md:9404](../CONTRACTS.md)).
 
 EON-C41 requires preserving running work during installation selection, but
 its overall status remains Planned
-([docs/CONTRACTS.md:9601](../CONTRACTS.md), [docs/CONTRACTS.md:9406](../CONTRACTS.md)).
+([EON-C41 Result, “Running work”](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance),
+[EON-C41 Status](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance)).
 
 Recorded live-work proof covers Nix-profile installs; prefix and native macOS
 Install/HTTPS proof remain open
-([docs/CONTRACTS.md:9760](../CONTRACTS.md), [docs/CONTRACTS.md:9767](../CONTRACTS.md)).
+([EON-C41 Proof, “2026-11-08 isolated Linux observation”](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance),
+[EON-C41 Proof, “Prefix and native macOS Install/HTTPS proof remain open”](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance)).
 
 Full in-place Update remains planned. Presentation reload replaces only Venus,
 not the whole Runtime/terminal set
-([docs/USAGE.md:1438](../USAGE.md), [docs/CONTRACTS.md:109](../CONTRACTS.md)).
+([docs/USAGE.md:1438](../USAGE.md),
+[EON-C1 Result, “EON-C11 Reload may replace only Venus”](../CONTRACTS.md#eon-c1--exact-compatible-component-launch)).
 
 <!-- owner-only:start -->
 ## Explain it back (owner only)
@@ -121,6 +124,6 @@ live adoption ([docs/USAGE.md:847](../USAGE.md)).
 
 ## Going deeper
 
-- [Installation update ownership, EON-C41, docs/CONTRACTS.md:9404](../CONTRACTS.md).
+- [Installation update ownership, EON-C41](../CONTRACTS.md#eon-c41--installation-update-ownership-and-provenance).
 - [User-facing update behavior, docs/USAGE.md:279](../USAGE.md).
 - Next: [security boundaries](09-security-boundaries.md).

@@ -28,10 +28,10 @@ deferred. Linux Agent popups with an agent configuration use managed launch;
 without that configuration, and on macOS, the built-in path remains. This is
 not evidence that the entire later contract target has shipped. EON-C40's
 overall status is Planned, and its runtime proof remains pending
-([docs/CONTRACTS.md:8609](../CONTRACTS.md),
+([EON-C40, amendment of 2026-11-13](../CONTRACTS.md#eon-c40--managed-agent-admission-and-execution),
 [docs/USAGE.md:183](../USAGE.md),
-[docs/CONTRACTS.md:8598](../CONTRACTS.md),
-[docs/CONTRACTS.md:8607](../CONTRACTS.md)).
+[EON-C40 Status](../CONTRACTS.md#eon-c40--managed-agent-admission-and-execution),
+[EON-C40 Status, “runtime proof is pending”](../CONTRACTS.md#eon-c40--managed-agent-admission-and-execution)).
 
 ## Run it
 
@@ -101,15 +101,15 @@ Point to the pieces you can defend: persistent Orbit terminals, a typed
 workspace CLI, reported attention and shared managed-backend eligibility. They
 connect work and observation in one workspace. This source does not establish
 better model answers or a measured advantage over a competing product
-([orbit/docs/CONTRACTS.md:50](../../orbit/docs/CONTRACTS.md),
+([ORB-C1](../../orbit/docs/CONTRACTS.md#orb-c1--session-survival-across-client-loss),
 [cli/parity.rs:1](../../runtime/crates/eon-runtime/src/cli/parity.rs),
 [attention.rs:1](../../runtime/crates/eon-runtime/src/attention.rs),
 [decision.rs:63](../../eon/crates/eon-agent/src/decision.rs)).
 
 Those mechanisms do not upgrade the managed-agents contract's Planned status
 or resolve its pending runtime proof
-([docs/CONTRACTS.md:8598](../CONTRACTS.md),
-[docs/CONTRACTS.md:8607](../CONTRACTS.md)).
+([EON-C40 Status](../CONTRACTS.md#eon-c40--managed-agent-admission-and-execution),
+[EON-C40 Status, “runtime proof is pending”](../CONTRACTS.md#eon-c40--managed-agent-admission-and-execution)).
 
 Eligibility is also not a security attestation. The documented backend name
 does not attest its permissions, and the headless run path has Linux/systemd
@@ -126,6 +126,6 @@ launch it; eligibility alone has not started anything.
 
 ## Going deeper
 
-- [Moved behavior and target scope, EON-C40, docs/CONTRACTS.md:8596](../CONTRACTS.md).
+- [Moved behavior and target scope, EON-C40](../CONTRACTS.md#eon-c40--managed-agent-admission-and-execution).
 - [Agent command scope, docs/USAGE.md:93](../USAGE.md).
 - Next: [updates and live work](08-updates-and-live-work.md).

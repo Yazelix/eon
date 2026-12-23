@@ -12,7 +12,7 @@ PTY and terminal state. Venus supplies the window. That separation lets Orbit
 keep the terminal running when its graphical client disconnects. ORB-C1 promises
 reattachment to the same live terminal while Orbit remains running
 ([docs/ARCHITECTURE.md:42](../ARCHITECTURE.md),
-[orbit/docs/CONTRACTS.md:49](../../orbit/docs/CONTRACTS.md)).
+[ORB-C1](../../orbit/docs/CONTRACTS.md#orb-c1--session-survival-across-client-loss)).
 
 Three events need different names. **Detach** removes the window while keeping
 work. **Quit** asks Runtime to Stop the window's terminals. In a healthy full
@@ -25,14 +25,14 @@ send Stop. If workspace state is unavailable, Close falls back to detach
 Losing the graphical client unexpectedly is a client disconnect; losing Orbit
 itself falls outside ORB-C1's survival boundary. A reboot ends live terminals
 ([docs/ARCHITECTURE.md:42](../ARCHITECTURE.md),
-[orbit/docs/CONTRACTS.md:62](../../orbit/docs/CONTRACTS.md),
+[ORB-C1 Boundary](../../orbit/docs/CONTRACTS.md#orb-c1--session-survival-across-client-loss),
 [README.md:185](../../README.md)).
 
 Orbit expresses the attachment lifecycle in **Bend**, a language used here for
 session policy. Its Rust host handles the PTY and other operating-system
 mechanics. You can read the small policy without learning Bend: a state carries
 a process ID, and an operation returns the next state
-([orbit/docs/CONTRACTS.md:60](../../orbit/docs/CONTRACTS.md),
+([ORB-C1 Owner](../../orbit/docs/CONTRACTS.md#orb-c1--session-survival-across-client-loss),
 [orbit/src/lifecycle.bend:1](../../orbit/src/lifecycle.bend)).
 
 ## Run it
@@ -51,7 +51,7 @@ returns `Detached{pid}`. The identifier stays the same. `begin_stop` produces
 `Stopping{pid}` instead. In the second output, read “while Orbit remains
 running” and the boundary excluding Orbit or machine restart
 ([orbit/src/lifecycle.bend:23](../../orbit/src/lifecycle.bend),
-[orbit/docs/CONTRACTS.md:55](../../orbit/docs/CONTRACTS.md)).
+[ORB-C1 Result and Boundary](../../orbit/docs/CONTRACTS.md#orb-c1--session-survival-across-client-loss)).
 
 <!-- under-the-hood:start -->
 <details>
@@ -79,7 +79,7 @@ The small state machine explains the policy. To check real process survival,
 ORB-C1 names the `shell_survives_detach_and_one_client_reattaches` lifecycle
 test and real-PTY checks, alongside policy laws. Reading this function is a
 different kind of evidence from executing those checks
-([orbit/docs/CONTRACTS.md:74](../../orbit/docs/CONTRACTS.md)).
+([ORB-C1 Proof](../../orbit/docs/CONTRACTS.md#orb-c1--session-survival-across-client-loss)).
 
 </details>
 <!-- under-the-hood:end -->
@@ -93,8 +93,8 @@ continues owning the terminal while the window is absent. That supports long
 work through client loss, but it is no promise to preserve a program through
 Orbit failure or reboot. Runtime also has a separate same-boot recovery path
 for surviving Orbit runs after supervisor loss; chapter 3 describes its proof
-limits ([orbit/docs/CONTRACTS.md:49](../../orbit/docs/CONTRACTS.md),
-[docs/CONTRACTS.md:3581](../CONTRACTS.md)).
+limits ([ORB-C1](../../orbit/docs/CONTRACTS.md#orb-c1--session-survival-across-client-loss),
+[EON-C15](../CONTRACTS.md#eon-c15--same-boot-orbit-recovery)).
 
 <!-- owner-only:start -->
 ## Explain it back (owner only)
@@ -105,6 +105,6 @@ need three different answers. Point to the line where detach keeps `pid`.
 
 ## Going deeper
 
-- [ORB-C1 and its checks, orbit/docs/CONTRACTS.md:49](../../orbit/docs/CONTRACTS.md).
+- [ORB-C1 and its checks](../../orbit/docs/CONTRACTS.md#orb-c1--session-survival-across-client-loss).
 - [Naming and lifecycle, docs/ARCHITECTURE.md:34](../ARCHITECTURE.md).
 - Next: [the window and renderer](02-window-and-renderer.md).
