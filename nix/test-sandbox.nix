@@ -180,6 +180,11 @@ let
       exit 1
     }
     IFS=: read -r account_name _ account_uid account_gid _ account_home _ <<< "$account"
+    # Bench runtime socket paths require a UID of at most four digits.
+    sandbox_uid=$account_uid
+    if [ "$sandbox_uid" -gt 9999 ]; then
+      sandbox_uid=1000
+    fi
     case $account_home in
       /*) ;;
       *) echo "eon-test: OS account home must be absolute" >&2; exit 1 ;;
@@ -249,7 +254,7 @@ let
     sandbox_private=$(mktemp -d)
     trap 'rm -rf "$sandbox_private"' EXIT
     printf '%s:x:%s:%s:Eon isolated test account:/tmp/eon-slot-account:/bin/sh\n' \
-      "$account_name" "$account_uid" "$account_gid" > "$sandbox_private/passwd"
+      "$account_name" "$sandbox_uid" "$account_gid" > "$sandbox_private/passwd"
     printf 'passwd: files\ngroup: files\n' > "$sandbox_private/nsswitch.conf"
 
     # The sandbox has no network, so fetch the locked crates first.
@@ -309,6 +314,7 @@ let
         --remount-ro /etc
       )
       bwrap --die-with-parent --new-session --unshare-all \
+        --unshare-user --uid "$sandbox_uid" \
         --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run \
         "''${writable[@]}" --dir /tmp/home \
         --perms 0700 --dir /tmp/run --perms 0700 --dir /tmp/eon-slot-account \
@@ -328,6 +334,7 @@ let
     hidden+=(--tmpfs /tmp/eon-test-hidden/.config/eon --tmpfs /tmp/eon-test-hidden/.local/state/eon)
     # shellcheck disable=SC2016 # Variables below belong to the isolated child.
     sandbox bash -c '
+      test "$(id -u)" -le 9999 || exit 2
       account=$(getent passwd "$(id -u)") || exit 2
       IFS=: read -r _ _ _ _ _ home _ <<< "$account"
       test "$home" = /tmp/eon-slot-account || exit 2
