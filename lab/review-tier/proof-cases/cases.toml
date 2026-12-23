@@ -85,19 +85,38 @@ expected = [
 ]
 
 [[case]]
-name = "eon-m1ate-r2 description fallback, dirty and borrowed ids"
+name = "eon-m1ate-r2 description over notes, dirty and borrowed ids"
 commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
 tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
 proof = """
 - Commit: `698c2bd0fb9d8e74bf763b6321ba585a99db8931-dirty`
 - Tree: pending (on base `c2cde4f2fa9bfccbf863ccd0ec991b601eb28569`)
 """
-bead = '{"id": "eon-x", "description": "Scope.\n- Portability disposition: paired-ish"}'
+bead = '''
+{"id": "eon-x", "description": "Scope.\n- Portability disposition: paired-ish",
+  "notes": "Portability disposition: neutral"}
+'''
 expected = [
     "proof Commit is 698c2bd0fb9d8e74bf763b6321ba585a99db8931-dirty, not the candidate's 698c2bd0fb9d8e74bf763b6321ba585a99db8931",
     "proof Tree is pending, not the candidate's c2cde4f2fa9bfccbf863ccd0ec991b601eb28569",
     "Portability \"paired-ish\" is not one of neutral, paired, Linux-only, platform blocker",
 ]
+
+[[case]]
+name = "eon-m1ate-r2 notes fallback"
+commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
+tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
+proof = "- Commit: 698c2bd0fb9d8e74bf763b6321ba585a99db8931\n- Tree: c2cde4f2fa9bfccbf863ccd0ec991b601eb28569\n"
+bead = '{"id": "eon-x", "notes": "Class: fix.\nPortability disposition: neutral"}'
+expected = []
+
+[[case]]
+name = "eon-m1ate-r2 invalid notes fallback"
+commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
+tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
+proof = "- Commit: 698c2bd0fb9d8e74bf763b6321ba585a99db8931\n- Tree: c2cde4f2fa9bfccbf863ccd0ec991b601eb28569\n"
+bead = '{"id": "eon-x", "notes": "Portability disposition: neutrality"}'
+expected = ["Portability \"neutrality\" is not one of neutral, paired, Linux-only, platform blocker"]
 
 [[case]]
 name = "eon-m1ate-r2 no disposition and no identity"

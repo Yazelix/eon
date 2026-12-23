@@ -113,7 +113,11 @@ fn findings(
         || bead["description"].as_str().and_then(disposition),
         disposition(proof),
     );
-    match value.or_else(|| noted.next_back()).or_else(body) {
+    match value
+        .or_else(|| noted.next_back())
+        .or_else(body)
+        .or_else(|| bead["notes"].as_str().and_then(disposition))
+    {
         None => found.push("no Portability disposition in the proof or the bead".into()),
         Some(value) if !PORTABILITY.iter().any(|name| canonical(&value, name)) => {
             let (word, names) = (
