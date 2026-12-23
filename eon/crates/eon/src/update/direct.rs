@@ -44,13 +44,14 @@ fn version(value: &str) -> Option<[u64; 3]> {
     ])
 }
 
-fn archive_version(url: &str) -> Option<&str> {
+fn archive_version(url: &str) -> Option<(&str, &str)> {
     let path = url
         .strip_prefix(REPOSITORY)?
         .strip_prefix("/releases/download/v")?;
-    let (number, file) = path.split_once('/')?;
+    let (tag, file) = path.split_once('/')?;
+    let number = tag.split_once('-').map_or(tag, |(number, _)| number);
     version(number)?;
-    (file == format!("eon-{number}-x86_64-linux.tar.zst")).then_some(number)
+    (file == format!("eon-{number}-x86_64-linux.tar.zst")).then_some((number, tag))
 }
 
 fn private_directory(path: &Path) -> bool {
@@ -166,9 +167,17 @@ pub(super) fn inspect(
     if *recorded_hash != hash {
         return Some(report);
     }
-    let Some(number) = archive_version(url) else {
+    let Some((number, tag)) = archive_version(url) else {
         return Some(report);
     };
+    if let Some((_, suffix)) = tag.split_once('-') {
+        let publishable = |b: u8| b.is_ascii_alphanumeric() || b == b'.';
+        if !suffix.is_empty() && suffix.bytes().all(publishable) {
+            let message = "This is a prerelease install; eon update covers stable releases only. Reinstall from a stable release or inspect and update manually.";
+            unavailable(&mut report, "provenance-invalid", message);
+        }
+        return Some(report);
+    }
     let entry = root.join("eon");
     if !fs::symlink_metadata(&entry).is_ok_and(|meta| meta.is_symlink()) {
         return Some(report);
@@ -1167,15 +1176,30 @@ mod tests {
     }
 
     #[test]
-    fn a_former_owner_archive_fails_provenance_before_discovery() {
+    fn invalid_and_prerelease_archives_fail_provenance_before_discovery() {
         let tree = Tree::new();
         let (prefix, places) = payload(&tree);
         let source = prefix.join("versions").join(HASH).join(".eon-source");
-        let former = text(&source).unwrap().replace("eonterm", "Yazelix");
-        fs::write(source, former).unwrap();
-        let report = inspect(Some(&prefix), invoked(), &places, at(0)).unwrap();
-        let provenance = (report.proved, report.availability.reason);
-        assert_eq!(provenance, (false, Some("provenance-invalid")));
+        let receipt = text(&source).unwrap().replace("v0.1.21/", "v0.1.21-rc.1/");
+        let manual = "This prefix lacks a valid installer-owned selector and receipt chain; inspect it manually.";
+        let prerelease = "This is a prerelease install; eon update covers stable releases only. Reinstall from a stable release or inspect and update manually.";
+        for (receipt, expected) in [
+            (receipt.replace("rc.1", "rc.01"), prerelease),
+            (text(&source).unwrap().replace("eonterm", "Yazelix"), manual),
+            (receipt.replace("eonterm", "Yazelix"), manual),
+            (receipt.replace("eon-0.1.21", "eon-0.1.22"), manual),
+            (receipt.replace("-rc.1/", "-/"), manual),
+            (receipt.replace("rc.1", "rc-1"), manual),
+            (receipt.replace("rc.1", "rc+1"), manual),
+            (receipt, prerelease),
+        ] {
+            fs::write(&source, &receipt).unwrap();
+            let report = inspect(Some(&prefix), invoked(), &places, at(0)).unwrap();
+            assert_eq!((report.proved, report.capability.install), (false, false));
+            assert_eq!(report.availability.reason, Some("provenance-invalid"));
+            assert_eq!(report.capability.reason, Some("provenance-invalid"));
+            assert_eq!(report.capability.next_step.as_deref(), Some(expected));
+        }
     }
 
     #[test]
