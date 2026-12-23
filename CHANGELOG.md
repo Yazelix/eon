@@ -92,9 +92,12 @@ names the old key and its replacement.
 - `eon update` and `eon doctor` explain that prerelease installations require
   a manual update or a reinstall from a stable release (`eon-fwozj`, `eon-zp14c`).
 - Reinstalling a stable release with the same payload now rewrites its
-  `.eon-source` record (`eon-q0ejl`).
+  `.eon-source` record, so `eon update` no longer takes it for a prerelease
+  (`eon-q0ejl`).
 - If the supervisor stalls and disconnects partway through a reply before
-  the deadline, Eon reports a read error instead of `reply timed out` (`eon-wdqsj`).
+  the deadline while the client keeps reading, Eon reports a read error instead
+  of `reply timed out`. Time that Eon spends waiting inside a read no longer
+  counts as a slow client (`eon-wdqsj`).
 - Action needed: if you copied the optional `SessionStart` hook into
   `~/.claude/settings.json`, `~/.codex/hooks.json` or `~/.codex/config.toml`,
   replace it with the one in [Agents in Eon](docs/USAGE.md#agents-in-eon). The

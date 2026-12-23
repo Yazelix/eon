@@ -224,8 +224,9 @@ record between the pathname check and open, Orbit returns `ESTALE`.
 `record_guard_rejects_replacement_before_locking` swaps in a locked record
 and gets `EBUSY` instead when the lock attempt comes first.
 A record published between that identity check and the lock attempt also ends
-in `ESTALE`, and the same test sees it overwritten without the pathname
-recheck under the lock.
+in `ESTALE` once its publisher has released the old record's lock. Until then
+the lock attempt gets `EBUSY`. The same test sees the new record overwritten
+without the pathname recheck under the lock.
 If another holder locks the run's own record, tombstone publication fails
 with `EBUSY` and cleanup leaves the record untouched while the lock is
 held, as `record_guard_leaves_busy_and_replaced_records_alone` checks.

@@ -107,13 +107,17 @@ distribution).
 
 Only while `agent.toml` is absent, configuration falls back to `$ROTA_CONFIG`,
 then `$XDG_CONFIG_HOME/rota/config.toml`, or `~/.config/rota/config.toml` when
-XDG_CONFIG_HOME is unset. A present Eon file wins even when ROTA_CONFIG is set;
+XDG_CONFIG_HOME is unset, empty or relative. The fallback ignores an empty or
+relative HOME too. If Eon has found its own configuration home but the fallback
+has no path left, the error is `cannot locate config: set ROTA_CONFIG`.
+A present Eon file wins even when ROTA_CONFIG is set;
 an unreadable or invalid Eon file exits 2 instead of falling back. The fallback
 is transitional and is removed with rota retirement (`eon-eon-agent-lr8sx.20`).
 No command migrates or rewrites these configuration files.
-The adapter still needs a resolvable Eon configuration home: if HOME,
-XDG_CONFIG_HOME and EON_CONFIG_HOME are all unset, set HOME or EON_CONFIG_HOME
-even when ROTA_CONFIG points to the fallback file.
+The adapter still needs a resolvable Eon configuration home: if HOME and
+EON_CONFIG_HOME are unset or empty, and XDG_CONFIG_HOME is unset, empty or
+relative, set HOME or EON_CONFIG_HOME even when ROTA_CONFIG points to the
+fallback file.
 
 Start from the [example](../eon/crates/eon-agent/config.example.toml), replacing
 its placeholder paths and commands. Paths are literal; `~` and environment

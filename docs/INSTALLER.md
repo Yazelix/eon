@@ -117,7 +117,10 @@ revision (null for dirty/unknown source), build and platform; `attribute` is
 null for this direct channel. `provenance.json` records the installer producer
 output alongside the existing composition inputs. Installation adds the
 versioned `.eon-source` record with `eon-install-v1`, the archive SHA-256 and
-exact URL. Neither receipt establishes trust or prefix ownership on its own.
+exact URL. An installer newer than v0.2.0 replaces the record when it reinstalls
+an archive that is already in `versions/SHA256`, so that it names the URL of the
+latest install. The v0.2.0 installer leaves the record unchanged, and so does a
+rollback. Neither receipt establishes trust or prefix ownership on its own.
 
 `eon update --check [--json] [--prefix /ABS/PREFIX]` discovers the greatest
 published numbered official Linux release and its exact archive URL. Without
@@ -340,8 +343,8 @@ The limits are:
   parser files in `$(eon config dir)/helix/runtime/grammars`. The archive's
   `THIRD-PARTY-NOTICES/` lists included components and license terms.
 - **Interrupted install:** it can leave a `.eon-stage-*` directory in the
-  prefix or a `.eon-source-*` file in `versions/SHA256`
-  ([Failure and recovery](#failure-and-recovery)).
+  prefix. An installer newer than v0.2.0 can also leave a `.eon-source-*` file in
+  `versions/SHA256` ([Failure and recovery](#failure-and-recovery)).
 - **Restart:** restarting the machine ends live terminals, as in the Nix
   channel.
 
