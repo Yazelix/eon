@@ -131,7 +131,6 @@ fn failed_launches() {
     let directory = TempDir::new();
     let socket = directory.join("orbit.sock");
     let silent = executable(&directory, "silent", "#!/bin/sh\nexec sleep 600\n");
-    // A stale socket is not readiness either: only a new one ends the wait.
     let stale = directory.join("stale.sock");
     leave_socket(&stale, 0o600);
     for socket in [&socket, &stale] {
@@ -290,8 +289,7 @@ pub fn run() {
     session.converse("two", "<two>");
 
     // The sender detaches while its receiver waits, and the next client gets in even though the
-    // receiver is still open. A receiver that gets no message for a while waits for the next one. If
-    // it had not come that far yet, its next `recv` would have to end just the same.
+    // receiver is still open. A receiver that gets no message for a while waits for the next one.
     let (mut receiver, sender) = attach(&socket).split();
     let (received, messages) = mpsc::channel();
     let waiting = thread::spawn(move || {
@@ -303,19 +301,19 @@ pub fn run() {
     messages.recv_timeout(HANG).expect("the first message");
     let pause = || messages.recv_timeout(seconds(0.1)).is_err();
     wait_state("a pause in the messages before the detach", pause);
-    assert!(
-        !waiting.is_finished(),
-        "the receiver ended before the detach"
-    );
+    assert!(!waiting.is_finished(), "the receiver ended early");
     sender.detach().expect("detach");
     wait_state("the detached receiver's end", || waiting.is_finished());
     let _open = waiting.join().expect("the receiver");
     session.converse("three", "<three>");
 
-    // The launcher's process reaps the stopped server, whose handle is long gone.
-    let server = session.server;
-    drop(session);
-    assert!(!alive(server), "the server was not reaped");
+    // The launcher's process, or init once that has exited, reaps the stopped server.
+    let stopped = |session: Session| {
+        let (server, shell) = (session.server, session.child);
+        drop(session);
+        assert!(!alive(server) && !alive(shell), "the session remains");
+    };
+    stopped(session);
 
     // The embedder exits. An empty command without SHELL runs /bin/sh.
     let directory = TempDir::new();
@@ -325,6 +323,7 @@ pub fn run() {
     let status = helper.ended("the embedder's own exit");
     assert!(status.success(), "{status}");
     session.converse("echo \"<$0>\"", "</bin/sh>");
+    stopped(session);
 
     // The embedder's controlling terminal hangs up. No command runs SHELL. Only the embedder holds
     // the terminal's other side, so no hangup can end it while it still has to stop its server.
@@ -336,4 +335,5 @@ pub fn run() {
     let status = helper.ended("the embedder's end after its terminal hung up");
     assert_eq!(status.signal(), Some(libc::SIGHUP), "{status}");
     session.converse("four", "<four>");
+    stopped(session);
 }
