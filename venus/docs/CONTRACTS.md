@@ -10,6 +10,21 @@ in-tree `eon-orbit-protocol` crate and canonical EONW v52 through the in-tree
 records when that behavior entered the wire; the current consumer is the
 in-tree version. VEN-C31 entered with ORBF v3 in ORBS v14.
 
+## Status
+
+- **Planned:** accepted contract with no sufficient implementation evidence
+- **Candidate:** implemented and verified without an accepted proof-bearing
+  revision
+- **Partially proved:** a useful exact slice is proved but required evidence is
+  still open
+- **Proved:** the listed immutable revision and evidence cover the contract
+- **Retired:** explicitly replaced, removed, or demoted to a feature; its ID is
+  never reused
+
+Proofs cite revisions of this repository. "Pending re-proof in this repository"
+marks an earlier proof that was not repeated after consolidation; it is
+re-proved when that platform or feature is next touched.
+
 ## Proof environments
 
 - **Automated:** x86_64 Linux; sandboxed `cargo test --locked --offline
@@ -31,14 +46,11 @@ automated proof. Later proof records retain their own exact scope.
 
 - **Status:** Candidate; the pre-Bend baseline is candidate evidence, and
   installed configured typography and geometry remain pending.
-  Amended on 2026-11-06
-  (approved by eon-overseer, MINOR D2 on `eon-2kvr`) by `eon-2kvr`: the
+  Amended on 2026-11-06 (approved by eon-overseer, MINOR D2 on `eon-2kvr`) by `eon-2kvr`: the
   admission mode is `stdin-ready-focus-v2`.
   Amended on 2026-12-09 (approved by Lucca via desk) by `eon-yp6vg.85`:
   the seat hot-unplug text-input boundary is withdrawn.
-  Amended on 2026-12-11 (EON-C19 and VEN-C19 interface-font amendments approved
-  under the owner's delegation, 2026-12-11, including the 2026-12-11 desk call
-  on interface-font failure and equal-name default selection) by `eon-l41xa`:
+  Amended on 2026-12-11 (EON-C19 and VEN-C19 interface-font amendments approved under the owner's delegation, 2026-12-11, including the 2026-12-11 desk call on interface-font failure and equal-name default selection) by `eon-l41xa`:
   independent interface-font startup resolution with packaged-provenance default
   and diagnostic fallback.
 - **Consumer:** One direct or caller-launched Venus surface.
@@ -133,29 +145,13 @@ automated proof. Later proof records retain their own exact scope.
   and installed Accelerando playback and its performance.
   Re-proof of VEN-C19 on the beta candidate is pending under eon-igae.7.1.
 
-## Status
-
-- **Planned:** accepted contract with no sufficient implementation evidence
-- **Candidate:** implemented and verified without an accepted proof-bearing
-  revision
-- **Partially proved:** a useful exact slice is proved but required evidence is
-  still open
-- **Proved:** the listed immutable revision and evidence cover the contract
-- **Retired:** explicitly replaced, removed, or demoted to a feature; its ID is
-  never reused
-
-Proofs cite revisions of this repository. "Pending re-proof in this repository"
-marks an earlier proof that was not repeated after consolidation; it is
-re-proved when that platform or feature is next touched.
-
 ## VEN-C5 — Native hyperlinks
 
 - **Status:** Partially proved; the pre-Bend Linux baseline is candidate
   evidence, and the remaining native Linux hyperlink observations are
   pending. Apple Silicon hover, Command+C, and Command+click are observed
   natively under `VEN-C16`.
-  Amended on 2026-11-09 (approved by eon-overseer under Lucca's standing
-  delegation) by `eon-onvk0`: plain-text loopback hosts with a port
+  Amended on 2026-11-09 (approved by eon-overseer under Lucca's standing delegation) by `eon-onvk0`: plain-text loopback hosts with a port
   (`localhost`, `127.0.0.1`, `[::1]`) are detected and targeted as `http://`,
   controlled by `[terminal] detect_local_hosts`.
   Amended on 2026-12-01 (approved by eon-desk, item 3) by `eon-grp8v`: Open modifier on Linux and macOS.
@@ -265,8 +261,7 @@ re-proved when that platform or feature is next touched.
 
 - **Status:** Partially proved; the pre-Bend Linux baseline is candidate
   evidence, and broader native quality remains unproved.
-  Amended on 2026-12-06 (pre-v0.2.0 cleanup approved by Lucca under
-  `eon-57jc3`) by `eon-57jc3.2`: retired `--cursor-effect-v1` (with its
+  Amended on 2026-12-06 (pre-v0.2.0 cleanup approved by Lucca under `eon-57jc3`) by `eon-57jc3.2`: retired `--cursor-effect-v1` (with its
   uncolored `none` static fallback) and the `--cursor-trail-color-v1` `tail`
   profile; `--cursor-trail-duration-v1 0` is the static cursor.
 - **Consumer:** One Venus native surface consuming canonical Orbit frames and an
@@ -576,7 +571,7 @@ re-proved when that platform or feature is next touched.
   Re-proof of VEN-C4's installed Linux failure-reporting slice on the beta
   candidate is pending under eon-igae.7.5; renderer-recreation and
   remote-state amendments retain their own approval and proof.
-  The Desk approved the Rune recovery wording on 2026-11-29 (eon-yp6vg.74).
+  Amended on 2026-11-29 (approved by the Desk) by `eon-yp6vg.74`: the Rune recovery wording.
   `rune_recovery_native` covers standalone quiet loss on x86_64 Linux,
   Sway 1.12 and lavapipe (exact candidate tree in the eon-yp6vg.74 proof record).
   Rune `3bff6449` (tree `47582a50`) recovered from Wayland loss during
@@ -747,63 +742,45 @@ re-proved when that platform or feature is next touched.
 ## VEN-C8 — Eon workspace presentation
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-04 under Lucca's standing
-  approval rule, relayed by eon-overseer: by `eon-8wh7h`, the slow notice and
-  product text for unavailable notices; by `eon-hbpkq`, Alt+Shift+1..9 and
-  Alt+Shift+0 show workspace positions. Amended on 2026-11-05 (approved by
-  Lucca, relayed by eon-overseer) by `eon-agent-parity-a9g0.3`: Enter on the
+  Amended on 2026-11-04 (under Lucca's standing approval rule, relayed by eon-overseer) by `eon-8wh7h`: the slow notice and product text for unavailable notices.
+  Amended on 2026-11-04 (under Lucca's standing approval rule, relayed by eon-overseer) by `eon-hbpkq`: Alt+Shift+1..9 and Alt+Shift+0 show workspace positions.
+  Amended on 2026-11-05 (approved by Lucca, relayed by eon-overseer) by `eon-agent-parity-a9g0.3`: Enter on the
   final-close prompt sends the held close directly by its named target without
-  first focusing its tab. Amended on 2026-11-06 under Lucca's standing
-  approval rule, relayed by eon-overseer, by `eon-7cf0y.15`: Command+Q on
+  first focusing its tab.
+  Amended on 2026-11-06 (under Lucca's standing approval rule, relayed by eon-overseer) by `eon-7cf0y.15`: Command+Q on
   macOS acts as a close request.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): `[session] number_keys`, session IDs `sN`; the final
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): `[session] number_keys`, session IDs `sN`; the final
   close says it closes the session.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-7cf0y.17`: Quit sends EON-C11's Reserved Stop.
-  Amended on 2026-11-09 by `eon-whjhd`, approved by Lucca (delegated:
-  'auto-decide'): a Stack tab above each column and plain titles on every
-  pane. Amended on 2026-11-10 by `eon-ipc6f`, approved by eon-overseer under
-  Lucca's standing approval: right pane action notches, selected-pane button
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-7cf0y.17`: Quit sends EON-C11's Reserved Stop.
+  Amended on 2026-11-09 (approved by Lucca (delegated: 'auto-decide')) by `eon-whjhd`: a Stack tab above each column and plain titles on every
+  pane.
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing approval) by `eon-ipc6f`: right pane action notches, selected-pane button
   traversal and AccessKit actions, reusing existing zoom and final-close behavior.
-  Amended on 2026-11-10 by `eon-2ibdd`, approved by eon-overseer under Lucca's
-  standing rule: one continuous pane header band, with title-span edge focus
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-2ibdd`: one continuous pane header band, with title-span edge focus
   and rounded title hover; geometry, actions and other heading tabs retained.
-  Amended on 2026-11-10 by `eon-u5uv2`, approved by eon-overseer under Lucca's
-  standing rule (Lucca: "D plus the gap fix"): the band only on the expanded,
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule (Lucca: "D plus the gap fix")) by `eon-u5uv2`: the band only on the expanded,
   lone or zoomed pane, collapsed titles as compact gaps in their row's line,
   and one tab rise of space between a collapsed title and the band below it.
-  Amended on 2026-11-10 by `eon-vzf2k`, approved by eon-overseer under Lucca's
-  standing rule: pane buttons draw and accept pointer actions only on the
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-vzf2k`: pane buttons draw and accept pointer actions only on the
   selected pane or a one-pane Stack; reserved geometry and semantic actions
   stay unchanged.
-  Amended on 2026-11-10 by `eon-xaq6c`, approved by eon-overseer under Lucca's
-  standing rule. The expanded pane's band follows the collapsed row pitch.
-  Amended on 2026-11-11 by `eon-yjrru`, approved by eon-overseer under Lucca's
-  standing rule. The first expanded band follows the same pitch below the
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-xaq6c`. The expanded pane's band follows the collapsed row pitch.
+  Amended on 2026-11-11 (approved by eon-overseer under Lucca's standing rule) by `eon-yjrru`. The first expanded band follows the same pitch below the
   Stack line.
-  Amended on 2026-11-11 by `eon-t5boa`, approved by eon-overseer under Lucca's
-  standing rule (plan v5, overseer decisions of 2026-11-10): each Stack tab
+  Amended on 2026-11-11 (approved by eon-overseer under Lucca's standing rule (plan v5, overseer decisions of 2026-11-10)) by `eon-t5boa`: each Stack tab
   carries a Close button that always asks first, in a prompt worded from
   Runtime's answer, with a fixed confirmation delay before Enter counts.
-  Amended on 2026-11-11 by `eon-jg86j`, approved by eon-overseer under Lucca's
-  standing rule (Lucca's “auto-decide”, relayed 2026-11-11): pane header bands
+  Amended on 2026-11-11 (approved by eon-overseer under Lucca's standing rule (Lucca's “auto-decide”, relayed 2026-11-11)) by `eon-jg86j`: pane header bands
   keep the shared column fill; terminal padding never reaches header chrome.
-  Presentation amended by `eon-wuau8.3`, approved by Lucca on 2026-11-10
-  (selection, accents and labels), with zoom and contrast decisions relayed
-  by eon-overseer under Lucca's auto-decide mandate on 2026-11-11.
-  Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
-  eon-lead): EONW v48 and terminal routing for released shortcuts.
-  `eon-mpnuk` clarified prompt confirmation on 2026-11-28 (delegated Eon Desk).
-  `eon-yp6vg.15` extended the first-present Enter rule to peer-window Quit and
-  retired the Rune deferral on 2026-11-28 (Option A, delegated Eon Desk).
-  Amended on 2026-12-05 by `eon-mac-launch-kz4p.59`, in text Lucca approved
-  on 2026-11-07 ("i agree"): macOS native application Quit requests follow the
+  Amended on 2026-11-11 (approved by Lucca on 2026-11-10 (selection, accents and labels), with zoom and contrast decisions relayed by eon-overseer under Lucca's auto-decide mandate on 2026-11-11) by `eon-wuau8.3`: Presentation.
+  Amended on 2026-11-23 (approved by Lucca, relayed by eon-lead) by `eon-ici95.1`: EONW v48 and terminal routing for released shortcuts.
+  Amended on 2026-11-28 (approved by delegated Eon Desk) by `eon-mpnuk`: clarified prompt confirmation.
+  Amended on 2026-11-28 (approved by delegated Eon Desk, Option A) by `eon-yp6vg.15`: extended the first-present Enter rule to peer-window Quit and
+  retired the Rune deferral.
+  Amended on 2026-12-05 (in text Lucca approved on 2026-11-07 ("i agree")) by `eon-mac-launch-kz4p.59`: macOS native application Quit requests follow the
   window close request; Linux is unchanged.
-  Amended on 2026-12-09 by `eon-ih692` (approved by Lucca on 2026-12-09, last
-  sentence corrected with his approval on 2026-12-10): the slow notice stays
+  Amended on 2026-12-09 (approved by Lucca on 2026-12-09, last sentence corrected with his approval on 2026-12-10) by `eon-ih692`: the slow notice stays
   until Venus applies a completed-exchange snapshot five seconds or more after
   the first completed-exchange snapshot applied after the last slow report, or
   until a newer workspace notice replaces it. Synthetic popup-hide snapshots
@@ -1532,8 +1509,7 @@ re-proved when that platform or feature is next touched.
 
 ## VEN-C14 — Supervised native presentation lifecycle
 
-- **Amendment (2026-11-14):** `eon-81emk`, approved by eon-overseer under
-  Lucca's delegation (INBOX 08:26:11Z):
+- Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation (INBOX 08:26:11Z)) by `eon-81emk`:
 
   In supervised workspace mode, Venus reports native window focus together
   with its locally keyboard-focused terminal, or no terminal while
@@ -1546,8 +1522,7 @@ re-proved when that platform or feature is next touched.
   eonbase send none.
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-06 (approved by eon-overseer, MINOR
-  D2 under Lucca's 2026-11-06 decisions on `eon-2kvr`) by `eon-2kvr`: native
+  Amended on 2026-11-06 (approved by eon-overseer, MINOR D2 under Lucca's 2026-11-06 decisions on `eon-2kvr`) by `eon-2kvr`: native
   window focus reports.
   Amended on 2026-12-01 (approved by eon-desk, item 10) by `eon-28737`: Present for an already focused window.
 - **Consumer:** One Eon-supervised Venus process.
@@ -1828,20 +1803,17 @@ re-proved when that platform or feature is next touched.
 ## VEN-C18 — Shared popup and picker-first presentation
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-09 by `eon-whjhd`, approved by Lucca (delegated:
-  'auto-decide'): Stack tabs share the framed-title treatment and the tabs'
-  gap below the bar. Amended on 2026-11-10 by `eon-2ibdd`, approved by
-  eon-overseer under Lucca's standing rule: distinguish VEN-C8's continuous pane
+  Amended on 2026-11-09 (approved by Lucca (delegated: 'auto-decide')) by `eon-whjhd`: Stack tabs share the framed-title treatment and the tabs'
+  gap below the bar.
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-2ibdd`: distinguish VEN-C8's continuous pane
   bands from the unchanged Stack, popup, Agents and dialog title tabs.
-  Amended on 2026-11-10 by `eon-5g0e5`, approved by eon-overseer under Lucca's
-  standing rule: popup and Agents headings carry a right action notch holding
-  a Hide button. Amended on 2026-11-10 by `eon-u5uv2`, approved by eon-overseer
-  under Lucca's standing rule: the references to VEN-C8's pane band follow its
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-5g0e5`: popup and Agents headings carry a right action notch holding
+  a Hide button.
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-u5uv2`: the references to VEN-C8's pane band follow its
   expanded-pane scope.
-  Amended on 2026-11-11 by `eon-t5boa`, approved by eon-overseer under Lucca's
-  standing rule (plan v5, overseer decisions of 2026-11-10): Stack headings
+  Amended on 2026-11-11 (approved by eon-overseer under Lucca's standing rule (plan v5, overseer decisions of 2026-11-10)) by `eon-t5boa`: Stack headings
   carry the right action notch too, holding VEN-C8's Close button.
-  Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
+  Amended on 2026-11-26 (approved by eon-desk) by `eon-u788h`:
   activating the shown tab returns to its panes. It landed in
   `9368a6d3`. `eon-u788h` reports an isolated installed x86_64 Linux run of
   tree `18f83d57539a1d7bf7070e1d9cb353f425d38e06` that covered pointer
@@ -1999,14 +1971,11 @@ re-proved when that platform or feature is next touched.
 ## VEN-C20 — Native shortcut viewer
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-hbpkq`: a popup on one workspace position key takes only that
-  key. Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-gl1xo`: a pointer press outside the dialog closes it.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): the Shortcuts row says session.
-  Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
-  eon-lead): the live release set in the Shortcuts viewer and footer.
+  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing rule) by `eon-hbpkq`: a popup on one workspace position key takes only that
+  key.
+  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing rule) by `eon-gl1xo`: a pointer press outside the dialog closes it.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): the Shortcuts row says session.
+  Amended on 2026-11-23 (approved by Lucca, relayed by eon-lead) by `eon-ici95.1`: the live release set in the Shortcuts viewer and footer.
   Amended on 2026-12-01 (approved by eon-desk, items 7 and 8) by `eon-28737`: focus reports and four Shortcuts bypasses.
 - **Consumer:** One person using a Venus surface attached to an Eon workspace.
 - **Trigger:** Physical Alt+Slash toggles the viewer while unlocked (VEN-C8).
@@ -2141,45 +2110,29 @@ re-proved when that platform or feature is next touched.
 ## VEN-C21 — Native Eon Bar session header
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-06 (approved by Lucca, "B", relayed by
-  eon-overseer) by `eon-e3a1z.1`: the version label moves to the bottom hints bar's right
-  end. Amended on 2026-11-06 (approved by Lucca, "lets do it", relayed by eon-overseer)
-  by `eon-e3a1z.2`: the clock moves to the bottom hints bar's left end. Amended on
-  2026-11-06 (approved by Lucca, "no outline for the clock", relayed by eon-overseer)
-  by `eon-e3a1z.3`: the clock is plain text in the version label's colour. Amended on
-  2026-11-06 (eon-overseer's decision, under Lucca's "your decision") by `eon-e3a1z.3`:
+  Amended on 2026-11-06 (approved by Lucca, "B", relayed by eon-overseer) by `eon-e3a1z.1`: the version label moves to the bottom hints bar's right
+  end.
+  Amended on 2026-11-06 (approved by Lucca, "lets do it", relayed by eon-overseer) by `eon-e3a1z.2`: the clock moves to the bottom hints bar's left end.
+  Amended on 2026-11-06 (approved by Lucca, "no outline for the clock", relayed by eon-overseer) by `eon-e3a1z.3`: the clock is plain text in the version label's colour.
+  Amended on 2026-11-06 (eon-overseer's decision, under Lucca's "your decision") by `eon-e3a1z.3`:
   the clock's inset mirrors the version's.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): session IDs `sN` and the `sessions` popup entry.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): the heading and label say session, and the label's
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): session IDs `sN` and the `sessions` popup entry.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): the heading and label say session, and the label's
   accessible name, needs-input suffix and tooltip quote the session strings.
-  Amended on 2026-11-09 by `eon-whjhd`, approved by Lucca (delegated:
-  'auto-decide'): title tabs sit one card gap below the pills.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-7cf0y.6`: the icon opens the Window menu; proven with an isolated
+  Amended on 2026-11-09 (approved by Lucca (delegated: 'auto-decide')) by `eon-whjhd`: title tabs sit one card gap below the pills.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-7cf0y.6`: the icon opens the Window menu; proved with an isolated
   installed x86_64 Linux Wayland candidate on 2026-11-07.
-  Amended on 2026-11-11 by `eon-wuau8.2`: Lucca approved interface-font
-  readings and quiet filled capsules ("ok"), and plain `?` ("ok, but im not so
-  sure") on 2026-11-10. The shared critical/pace red is slightly brighter to
+  Amended on 2026-11-11 (Lucca approved interface-font readings and quiet filled capsules ("ok"), and plain `?` ("ok, but im not so sure") on 2026-11-10) by `eon-wuau8.2`. The shared critical/pace red is slightly brighter to
   preserve 4.5:1 contrast on the capsule fill, approved by eon-overseer under
   Lucca's standing delegation on 2026-11-11.
-  Presentation amended by `eon-wuau8.3`, approved by Lucca on 2026-11-10
-  (selection, accents and labels), with zoom and contrast decisions relayed
-  by eon-overseer under Lucca's auto-decide mandate on 2026-11-11.
-  Amended by `eon-sidebar-app-icons-y99b7.10`, approved by eon-overseer under
-  Lucca's delegation on 2026-11-14: Background's round-dot pulse shares the
+  Amended on 2026-11-11 (approved by Lucca on 2026-11-10 (selection, accents and labels), with zoom and contrast decisions relayed by eon-overseer under Lucca's auto-decide mandate on 2026-11-11) by `eon-wuau8.3`: Presentation.
+  Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation on 2026-11-14) by `eon-sidebar-app-icons-y99b7.10`: Background's round-dot pulse shares the
   attention-motion guard and update budget; colour adaptation precedes pulse
   opacity and stale dimming.
-  Amended on 2026-11-14 by `eon-wuau8.9`: neutral outlines and right-aligned
-  level dots, with a red outline only at Critical; icons stay left-aligned and
-  values align before the reserved dot space. Both sentence replacements
-  approved by eon-overseer under Lucca's standing delegation (2026-11-13:
-  "auto-decide. i only decide major stuff"), following Lucca's option C choice
-  relayed by eon-desk on 2026-11-14. It landed in `701af557`. Its installed
+  Amended on 2026-11-14 (both sentence replacements approved by eon-overseer under Lucca's standing delegation (2026-11-13: "auto-decide. i only decide major stuff"), following Lucca's option C choice relayed by eon-desk on 2026-11-14) by `eon-wuau8.9`: neutral outlines and right-aligned level dots, with a red outline only at Critical; icons stay left-aligned and values align before the reserved dot space. It landed in `701af557`. Its installed
   appearance is unproved: `eon-wuau8.9` reports 1x and 2x captures but records
   no package for render source `a967a13555383e110b3a1fc7c78ae3a6065d63b1`.
-  Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
+  Amended on 2026-11-26 (approved by eon-desk) by `eon-u788h`:
   the session label is read-only with passive hover. It landed in `9368a6d3`.
   `eon-u788h` reports a 1280×800 installed x86_64 Linux capture and pointer
   observation of tree `18f83d57539a1d7bf7070e1d9cb353f425d38e06`. It records no
@@ -2188,7 +2141,7 @@ re-proved when that platform or feature is next touched.
   Amended on 2026-12-01 (approved by eon-desk, item 13) by `eon-28737`: quota and system reading ownership.
   Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-grp8v`: beta re-proof bead and host-label condition.
   Amended on 2026-12-09 (approved by Lucca) by `eon-t9ka2`: one shared icon box and gap for every bar chip (replacing the `eon-wuau8.9` value alignment).
-  Amended on 2026-12-18 (approved by eon-desk) by eon-h8i4k: green quota pace dot when on pace to last until reset.
+  Amended on 2026-12-18 (approved by eon-desk) by `eon-h8i4k`: green quota pace dot when on pace to last until reset.
   Amended on 2026-12-18 (approved by eon-desk) by `eon-mp94i`: one continuous green-to-red quota pace scale replacing the green and gray split.
   Amended on 2026-12-22 (approved by eon-desk) by `eon-727sl`: blue dot for a day-long or longer
   quota window that will leave 25% or more unused, and a hollow ring while it is too early to judge.
@@ -2573,8 +2526,7 @@ re-proved when that platform or feature is next touched.
 
 - **Status:** Partially proved; the pre-Bend Linux baseline is candidate
   evidence.
-  Amended on 2026-11-07 (approved
-  by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): it names
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): it names
   Orbit's terminals and the new Eon window instead of Sessions and a workspace.
 - **Consumer:** A Venus window supervised by full Eon on x86_64 Linux Wayland.
 - **Trigger:** Physical Alt+Shift+N while unlocked (VEN-C8), including while
@@ -2701,12 +2653,12 @@ re-proved when that platform or feature is next touched.
   and the Antigravity program mark (`eon-sidebar-app-icons-y99b7.13`), and the
   reserved icon slot, unknown-app monogram and generic agent glyph
   (`eon-sidebar-app-icons-y99b7.2`).
-  Lucca approved the current-row outline presentation on 2026-11-11 ("ahhh
-  i like it"); its live acceptance follows landing. The bare translucent-row
+  Amended on 2026-11-11 (approved by Lucca, "ahhh i like it") by `eon-wuau8.4`: the current-row outline presentation. Its live
+  acceptance follows landing.
+  The bare translucent-row
   badges, contour fallback and font-sized row badges (`eon-0ntg1`) have
   scale-1 installed proof on x86_64 Linux Wayland; Lucca's live look is pending.
-  Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
-  eon-lead): release of the next-attention shortcut.
+  Amended on 2026-11-23 (approved by Lucca, relayed by eon-lead) by `eon-ici95.1`: release of the next-attention shortcut.
   Lucca approved the sidebar contract on 2026-10-21 (draft 15 on
   `eon-agent-sidebar-yx8.1`, there under an earlier draft ID). `eon-agent-sidebar-yx8.3`
   implements visibility, layout and hiding for width, Alt+Shift+H, the
@@ -2714,62 +2666,47 @@ re-proved when that platform or feature is next touched.
   `eon-agent-sidebar-yx8.13` implements contents, row navigation, F6 and row
   accessibility; `eon-agent-sidebar-yx8.8` implements Alt+G and
   Alt+Shift+G; `eon-agent-sidebar-yx8.11` adds the name;
-  `eon-agent-sidebar-yx8.9` proves the epic on the installed product;
-  `eon-agent-sidebar-yx8.16` adds the shown-popup marker, approved by Lucca
-  on 2026-10-23; `eon-popup-marker-always-52rk` keeps the marker on every
-  popup's row and lists popup rows first, approved by Lucca through
-  eon-overseer the same day; `eon-sidebar-you-are-here-3743` replaces the
-  header marker with the current row, approved by Lucca through eon-overseer
-  on 2026-10-23; after installed dogfood the same day, Lucca replaced its
-  first tint with an outline. Amended on 2026-11-09 by `eon-whjhd`, approved by
-  Lucca (delegated: 'auto-decide'): Agents shares its tab clearance with the
-  Stack tabs. Amended on 2026-11-10 by `eon-x8d5x`, approved by Lucca
-  (option 2, relayed through eon-overseer): popup rows share pane-row fills
-  and carry a larger popup marker at the right edge. Amended on 2026-11-10 by
-  `eon-5g0e5`, approved by eon-overseer under Lucca's standing rule: the
+  `eon-agent-sidebar-yx8.9` proves the epic on the installed product.
+  Amended on 2026-10-23 (approved by Lucca) by `eon-agent-sidebar-yx8.16`: adds the shown-popup marker.
+  Amended on 2026-10-23 (approved by Lucca through eon-overseer) by `eon-popup-marker-always-52rk`: keeps the marker on every
+  popup's row and lists popup rows first.
+  Amended on 2026-10-23 (approved by Lucca through eon-overseer) by `eon-sidebar-you-are-here-3743`: replaces the header marker with
+  the current row. After installed dogfood the same day, Lucca replaced its first tint with an outline.
+  Amended on 2026-11-09 (approved by Lucca (delegated: 'auto-decide')) by `eon-whjhd`: Agents shares its tab clearance with the
+  Stack tabs.
+  Amended on 2026-11-10 (approved by Lucca (option 2, relayed through eon-overseer)) by `eon-x8d5x`: popup rows share pane-row fills
+  and carry a larger popup marker at the right edge.
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-5g0e5`: the
   Agents heading's Hide button and its keyboard stop.
-  Amended on 2026-11-10 (approved plan v5, relayed by eon-overseer) by
-  `eon-cq38r`: EONW v39; Hide sets the sidebar closed through `SetSidebar`.
-  Amended on 2026-11-11 by `eon-wpbjz`, approved by Lucca through
-  eon-overseer: the popup marker became a thin rounded-square outline.
-  Amended by `eon-5bft1`, approved by Lucca on 2026-11-11 ("1 ok, do it"):
+  Amended on 2026-11-10 (approved plan v5, relayed by eon-overseer) by `eon-cq38r`: EONW v39; Hide sets the sidebar closed through `SetSidebar`.
+  Amended on 2026-11-11 (approved by Lucca through eon-overseer) by `eon-wpbjz`: the popup marker became a thin rounded-square outline.
+  Amended on 2026-11-11 (approved by Lucca on 2026-11-11 ("1 ok, do it")) by `eon-5bft1`:
   two overlapping rounded-square outlines. On 2026-11-12 eon-overseer
   approved reducing the marker stroke only when it would fill the squares.
-  Presentation amended by `eon-wuau8.3`, approved by Lucca on 2026-11-10
-  (selection, accents and labels), with zoom and contrast decisions relayed
-  by eon-overseer under Lucca's auto-decide mandate on 2026-11-11.
-  Pointer scrolling and its overflow thumb amended by `eon-r1scq`, approved
-  by eon-overseer under Lucca's standing delegation on 2026-11-12; proof pending.
-  Attention badge backing presentation amended by `eon-wuau8.7`, approved
-  by eon-overseer under Lucca's standing delegation on 2026-11-12;
-  installed acceptance pending.
-  Amended by `eon-0ntg1`, approved by Lucca through eon-overseer on
-  2026-11-12: no backing at any opacity, conditional glyph contour, and
+  Amended on 2026-11-11 (approved by Lucca on 2026-11-10 (selection, accents and labels), with zoom and contrast decisions relayed by eon-overseer under Lucca's auto-decide mandate on 2026-11-11) by `eon-wuau8.3`: Presentation.
+  Amended on 2026-11-12 (approved by eon-overseer under Lucca's standing delegation on 2026-11-12) by `eon-r1scq`: Pointer scrolling and its overflow thumb. Proof pending.
+  Amended on 2026-11-12 (approved by eon-overseer under Lucca's standing delegation on 2026-11-12) by `eon-wuau8.7`: Attention badge backing presentation. Installed acceptance pending.
+  Amended on 2026-11-12 (approved by Lucca through eon-overseer on 2026-11-12) by `eon-0ntg1`: no backing at any opacity, conditional glyph contour, and
   font-sized sidebar/inbox badges; tab/bar sizes and the popup marker stay
   unchanged. Scale-1 installed proof on x86_64 Linux ran
   `/nix/store/zd3v4bjj7wj64ji76s3kxjg75838f0pr-eon-0.1.24`, built from tree
   `e6d3c776938ab245bf1602d936fd61d552c6d9a6` before a review fix to the row dot
   size (`eon-0ntg1`);
   Lucca's live look remains pending.
-  Amended by `eon-sidebar-app-icons-y99b7.9`, approved by eon-overseer under
-  Lucca's delegation on 2026-11-14: sidebar/inbox badge and app-mark sizing and
+  Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation on 2026-11-14) by `eon-sidebar-app-icons-y99b7.9`: sidebar/inbox badge and app-mark sizing and
   whole-row centring follow their shared presentation owner.
-  Amended by `eon-sidebar-app-icons-y99b7.10`, approved by eon-overseer under
-  Lucca's delegation on 2026-11-14: Background's round-dot pulse shares the
+  Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation on 2026-11-14) by `eon-sidebar-app-icons-y99b7.10`: Background's round-dot pulse shares the
   attention-motion guard and update budget; colour adaptation precedes pulse
   opacity and stale dimming.
-  Amended by `eon-sidebar-app-icons-y99b7.12`, approved by the lead on
-  2026-11-21: exact `app=antigravity` maps to Antigravity's one-colour icon
+  Amended on 2026-11-21 (approved by the lead on 2026-11-21) by `eon-sidebar-app-icons-y99b7.12`: exact `app=antigravity` maps to Antigravity's one-colour icon
   tinted `#FFFFFF`/`#202124` for row-background contrast and the `Antigravity`
   fallback label (with already-landed `app=opencode` → `OpenCode` aligned in
   the contract text); installed proof pending.
-  Amended by `eon-sidebar-app-icons-y99b7.13`, approved by the lead on
-  2026-11-21 (Lucca: "why is the icon all white? boring", then "yeah" to the
-  full-colour proposal): exact `app=antigravity` draws Google Antigravity's
+  Amended on 2026-11-21 (approved by the lead on 2026-11-21 (Lucca: "why is the icon all white? boring", then "yeah" to the full-colour proposal)) by `eon-sidebar-app-icons-y99b7.13`: exact `app=antigravity` draws Google Antigravity's
   official full-colour icon, unaltered and untinted, in place of the one-colour
   mask; the label and the other programs' marks are unchanged; installed proof
   pending.
-  Amended by `eon-sidebar-app-icons-y99b7.2` (approved 2026-11-23 by eon-desk under Lucca's delegation): every
+  Amended on 2026-11-23 (approved 2026-11-23 by eon-desk under Lucca's delegation) by `eon-sidebar-app-icons-y99b7.2`: every
   row reserves the shared square icon slot so row text lines up (popup rows
   keep both the left slot and right-edge popup marker without overlap); built-in
   marks stay exact and case-sensitive; any other `app` shows an uppercased
@@ -2778,12 +2715,10 @@ re-proved when that platform or feature is next touched.
   glyph (Lucide `bot` mask); a terminal without records leaves the slot empty;
   monogram tile, letter and generic glyph follow the row's contrast-adapted
   and stale palette; installed proof pending.
-  Amended by `eon-wih11` (approved 2026-11-25 by eon-desk under Lucca's
-  delegation): a sidebar pane row's second line ends with the pane's tag, which
+  Amended on 2026-11-25 (approved 2026-11-25 by eon-desk under Lucca's delegation) by `eon-wih11`: a sidebar pane row's second line ends with the pane's tag, which
   alone shortens when the line does not fit, and its accessible name adds the
   whole tag; installed proof pending.
-  Amended by `eon-0acni` (approved `eon-desk 2026-12-17 [contract-desk]`
-  following Lucca's `"b"` pick of 2026-12-17, `EON-D3`): exact `app=codex`
+  Amended on 2026-12-17 (approved `eon-desk 2026-12-17 [contract-desk]` following Lucca's `"b"` pick of 2026-12-17, `EON-D3`) by `eon-0acni`: exact `app=codex`
   draws OpenAI's unaltered official full-colour Codex app icon
   (`codex-app-ga-logo.dfddfb85d7.png`), untinted and not dimmed when stale,
   keeping OpenAI Blossom on the Eon Bar quota chip only. Installed proof
@@ -3412,7 +3347,7 @@ re-proved when that platform or feature is next touched.
     above.
   - **Evidence:** The CPU tests, live regression and installed observation
     described above.
-- **Open proof:** The Desk approved Rune recovery on 2026-11-29 (eon-yp6vg.74).
+- **Open proof:** Amended on 2026-11-29 (approved by the Desk) by `eon-yp6vg.74`: Rune recovery.
   `rune_recovery_native` and `every_short_recovery_order_preserves_input_admission`
   cover the selected terminal. Rune `3bff6449` (tree `47582a50`) recovered from
   Wayland loss during presentation in the unarmed and armed
@@ -3425,11 +3360,9 @@ re-proved when that platform or feature is next touched.
 - **Status:** Partially proved: on x86_64 Linux Wayland every clause is proved
   except those listed under Open proof. Approved by Lucca on 2026-10-29
   (relayed by eon-overseer) on `eon-ngwf.2`, which implements it.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session, and a row of another session
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session, and a row of another session
   adds `, in session NAME` to its accessible name.
-  Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
-  eon-lead): release of the attention inbox shortcut.
+  Amended on 2026-11-23 (approved by Lucca, relayed by eon-lead) by `eon-ici95.1`: release of the attention inbox shortcut.
   Amended on 2026-12-01 (approved by eon-desk, item 7) by `eon-28737`: Inbox terminal focus reports.
 - **Consumer:** One person using a Venus window attached to a full Eon workspace, under every
   `sidebar` value.

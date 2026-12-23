@@ -88,6 +88,8 @@ Eon composes these and keeps their ownership intact.
 
 ## Rules that bite
 
+Rule numbers are never renumbered, and rules are retired in place.
+
 1. **Contracts need approval; features need a bead.** Stop for approval from
    Lucca or from eon-desk under his delegation before adding, changing,
    replacing, or retiring an `EON-C`, `ORB-C` or `VEN-C` contract. Only major

@@ -10,7 +10,7 @@ and remaining limitations. Owning Beads and Git retain execution history;
 - **Candidate:** implemented and mechanically verified without an accepted final
   proof revision
 - **Partially proved:** one exact useful slice is proved with a required gap
-- **Proven:** an exact check, component set, platform and artifact cover the
+- **Proved:** an exact check, component set, platform and artifact cover the
   contract
 - **Retired:** explicitly replaced, removed, or demoted to a feature; its ID is
   never reused
@@ -71,7 +71,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   hardens, or preserves and records exact child revisions.
 - Historical execution evidence belongs in Beads and Git, not this current-state
   index. User-visible chronology belongs in `CHANGELOG.md`.
-- Later work touching a proven owner reruns its indexed checks. Its owning Bead
+- Later work touching a proved owner reruns its indexed checks. Its owning Bead
   records the result in the commit that carries the change. Edit this index only
   when a contract, its checks, status, or gap changes; existing proof records
   stay valid as written.
@@ -79,26 +79,19 @@ names its socket. CLI JSON names a session `session` and a terminal
 ## EON-C1 — Exact compatible component launch
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-03 (approved by Lucca, relayed by
-  eon-overseer) by `eon-369s`: Nix derives the Eon Bar's icon image. Amended
-  on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22`
-  (S3): `eon window attach` reopens a window. Amended on 2026-11-06 (approved
-  by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S4): `eon -V` and
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-369s`: Nix derives the Eon Bar's icon image.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3): `eon window attach` reopens a window.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S4): `eon -V` and
   `eon --version`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-09 (approved by eon-overseer under Lucca's delegation) by
-  `eon-8uxif`: `eon report`. Amended on 2026-11-19 (approved by the lead
-  under Lucca's standing delegation) by `eon-6zoxr`: local Doctor and report.
-  Amended on 2026-11-19 (approved by eon-lead under Lucca's 2026-11-19 rule) by
-  `eon-9iriq`: Doctor's `quota` check of agy's version.
-  Amended on 2026-11-25 (approved by eon-desk under Lucca's standing
-  2026-11-13 delegation) by `eon-n588l`: Doctor's `quota` check names the agy
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-09 (approved by eon-overseer under Lucca's delegation) by `eon-8uxif`: `eon report`.
+  Amended on 2026-11-19 (approved by the lead under Lucca's standing delegation) by `eon-6zoxr`: local Doctor and report.
+  Amended on 2026-11-19 (approved by eon-lead under Lucca's 2026-11-19 rule) by `eon-9iriq`: Doctor's `quota` check of agy's version.
+  Amended on 2026-11-25 (approved by eon-desk under Lucca's standing 2026-11-13 delegation) by `eon-n588l`: Doctor's `quota` check names the agy
   version it finds instead of judging its eligibility.
   Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-28737`: EON-C3's Anima playback fallback.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: report redaction for XDG base directories.
-  Amended on 2026-12-01 (approved by eon-desk under Lucca's delegation,
-  relayed by eon-lead) by `eon-11iaw`: compact, full and command help.
+  Amended on 2026-12-01 (approved by eon-desk under Lucca's delegation, relayed by eon-lead) by `eon-11iaw`: compact, full and command help.
 - **Consumer:** A user launching Eon or eonbase from one accepted product
   generation.
 - **Trigger:** Eon starts a new composed runtime or adopts an exact live run.
@@ -288,8 +281,7 @@ names its socket. CLI JSON names a session `session` and a terminal
 ## EON-C2 — One component compatibility graph
 
 - **Status:** Candidate; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
-  `eon-0w5w1`: local Nix compositions with another Atuin.
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by `eon-0w5w1`: local Nix compositions with another Atuin.
 - **Consumer:** Every Eon distribution and runtime launch path.
 - **Trigger:** A product generation resolves or validates its component set.
 - **Result:** One versioned manifest defines component identity, compatibility,
@@ -334,12 +326,10 @@ names its socket. CLI JSON names a session `session` and a terminal
 ## EON-C3 — Distribution-neutral runtime inputs
 
 - **Status:** Candidate; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-03 (approved by Lucca, relayed by
-  eon-overseer) by `eon-369s`: the Eon icon's image is an opaque input.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-369s`: the Eon icon's image is an opaque input.
   Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-28737`: optional Anima playback fallback.
   Amended on 2026-12-01 (approved by eon-desk, item 2) by `eon-grp8v`: Reload's Nix store check.
-  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
-  `eon-0w5w1`: the Atuin fallback input and a local Atuin's fingerprint.
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by `eon-0w5w1`: the Atuin fallback input and a local Atuin's fingerprint.
 - **Consumer:** Eon launch and every distribution channel.
 - **Trigger:** A channel supplies exact component artifacts to Eon.
 - **Result:** Eon receives explicit component paths, treats Nix store paths as
@@ -441,10 +431,10 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 ## EON-C5 — Direct bundle lifecycle
 
-- **Status:** Candidate, pending re-proof in this repository (proven before
+- **Status:** Candidate, pending re-proof in this repository (proved before
   consolidation for the unpublished Linux slice).
-  Amended on 2026-11-11 by `eon-igae.15.7`.
-  Preflight amendment approved in `eon-update-button-f10d1.8`.
+  Amended on 2026-11-11 (landing approved by Lucca on 2026-11-12, per the bead) by `eon-igae.15.7`.
+  Amended on 2026-12-01 (approved by eon-desk, comment 10757) by `eon-update-button-f10d1.8`: preflight.
 - **Consumer:** A user installing Eon without adopting an unrelated toolchain.
 - **Trigger:** Install, upgrade, inspect, roll back or remove a direct Eon bundle.
 - **Result:** The operation affects only the selected Eon bundle and its owned
@@ -492,7 +482,7 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 ## EON-C6 — Shared graph across distribution channels
 
-- **Status:** Candidate, pending re-proof in this repository (proven before
+- **Status:** Candidate, pending re-proof in this repository (proved before
   consolidation for the manual and installed Linux slices).
   Confirmed on 2026-12-21 by eon-desk for `eon-0w5w1`, with no change to this
   text: a person's local `atuinPackage` composition is not a published channel.
@@ -548,14 +538,9 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 - **Status:** Partially proved. The Linux pre-Bend baseline is candidate
   evidence; the Apple Silicon proof remains limited to its recorded slice.
-  Amended on 2026-11-06 (tier approved by Lucca
-  2026-10-27, relayed by eon-overseer; `EON-C37` scope answered by Lucca
-  2026-11-06; exact text approved by eon-overseer under Lucca's 2026-11-04
-  auto-approve rule) by `eon-igae.5`: the Apple Silicon macOS preview tier.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing
-  minor-contract rule) by `eon-mac-launch-kz4p.54`: Nix app-bundle launch.
+  Amended on 2026-11-06 (tier approved by Lucca 2026-10-27, relayed by eon-overseer; `EON-C37` scope answered by Lucca 2026-11-06; exact text approved by eon-overseer under Lucca's 2026-11-04 auto-approve rule) by `eon-igae.5`: the Apple Silicon macOS preview tier.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing minor-contract rule) by `eon-mac-launch-kz4p.54`: Nix app-bundle launch.
 - **Consumer:** A user launching a supported Eon distribution on an approved
   native platform.
 - **Trigger:** Build, install, or launch an approved Eon channel.
@@ -685,38 +670,29 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 ## EON-C8 — Durable tab and pane workspace
 
-- **Amendment (2026-11-14):** `eon-pj2ed`, approved by eon-overseer under
-  Lucca's delegation: the durable notice keeps its exact generation-hex target
+- Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation) by `eon-pj2ed`: the durable notice keeps its exact generation-hex target
   when the preferred `default` generation changes (EON-C23).
 
-- **Amendment 2026-11-12:** `eon-agent-parity-a9g0.1.4`, approved by
-  eon-overseer under Lucca's standing rule: tab and pane identities cannot
+- Amended on 2026-11-12 (approved by eon-overseer under Lucca's standing rule) by `eon-agent-parity-a9g0.1.4`: tab and pane identities cannot
   retarget after supervisor recovery; EON-C15 owns their allocation ranges.
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-05 (approved by Lucca,
-  relayed by eon-overseer) by `eon-agent-parity-a9g0.3`: tabs and panes in any
+  Amended on 2026-11-05 (approved by Lucca, relayed by eon-overseer) by `eon-agent-parity-a9g0.3`: tabs and panes in any
   tab of the addressed workspace close by ID without moving focus, CLI closes
   use target-scoped busy confirmation, and a native confirmed close sends its
-  named action directly without focusing its tab first. Amended on 2026-11-06
-  (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S2): the
+  named action directly without focusing its tab first.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S2): the
   notice names `eon window stop ID`, a default-namespace window by its
   generation's first 8 hex digits.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): `[session] warning_close_last_tab`; the final close says
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): `[session] warning_close_last_tab`; the final close says
   it closes the session; EONW v36.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-10 (approved plan v5, relayed by eon-overseer) by
-  `eon-cq38r`: consent-bound column close over exact generation and run IDs on EONW v39.
-  Amended on 2026-11-11 by `eon-t5boa`, approved by eon-overseer under Lucca's
-  standing rule (plan v5, overseer decisions of 2026-11-10): Venus's Stack
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-10 (approved plan v5, relayed by eon-overseer) by `eon-cq38r`: consent-bound column close over exact generation and run IDs on EONW v39.
+  Amended on 2026-11-11 (approved by eon-overseer under Lucca's standing rule (plan v5, overseer decisions of 2026-11-10)) by `eon-t5boa`: Venus's Stack
   Close button always asks under the column-close rule.
   Amended on 2026-12-01 (approved by eon-desk, item 14) by `eon-28737`: continuous Stack fill.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for pickers, sideways pane moves and column close.
-  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
-  Rex API comparison, exact text approved under the owner's delegation on
-  2026-12-11): Stop hints name a full typed window.
+  Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: Stop hints name a full typed window.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed hint proof remains open.
 - **Consumer:** One local Eon session user.
@@ -1351,40 +1327,32 @@ names its socket. CLI JSON names a session `session` and a terminal
 ## EON-C9 — Managed shell environment
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-06 (approved by Lucca, relayed by
-  eon-overseer) by `eon-7cf0y.22` (S4): `eon config path` and `eon config dir`
-  replace `config-path` and `config-dir`. Amended on 2026-11-10 (approved by
-  Lucca, relayed by eon-overseer) by `eon-xodrj.3`: Eon's packaged Helix is
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S4): `eon config path` and `eon config dir`
+  replace `config-path` and `config-dir`.
+  Amended on 2026-11-10 (approved by Lucca, relayed by eon-overseer) by `eon-xodrj.3`: Eon's packaged Helix is
   built without Steel, and a configuration root whose path is not valid UTF-8
-  no longer fails Helix launch. Amended on 2026-11-10 (approved by Lucca,
-  relayed by eon-overseer) by `eon-igae.17.1`: the `no-helix` product package
-  selects no Helix. Amended on 2026-11-11 (approved under Lucca's
-  “auto-decide”, relayed by eon-overseer) by `eon-ckaya`: managed Starship
+  no longer fails Helix launch.
+  Amended on 2026-11-10 (approved by Lucca, relayed by eon-overseer) by `eon-igae.17.1`: the `no-helix` product package
+  selects no Helix.
+  Amended on 2026-11-11 (approved under Lucca's “auto-decide”, relayed by eon-overseer) by `eon-ckaya`: managed Starship
   prompt calls use a packaged default without a leading blank line when
   neither an explicit config path nor the person's home config exists.
-  Amended on 2026-11-11 (approved by eon-overseer under Lucca's standing
-  delegation) by `eon-configurability-qkq8.13`: offline configuration checking
+  Amended on 2026-11-11 (approved by eon-overseer under Lucca's standing delegation) by `eon-configurability-qkq8.13`: offline configuration checking
   with structured JSON diagnostics.
-  Amended on 2026-11-19 by `eon-9iriq` (approved by eon-lead under Lucca's
-  2026-11-19 rule): the Google quota reader drops Codex's `C.UTF-8` locale
+  Amended on 2026-11-19 (approved by eon-lead under Lucca's 2026-11-19 rule) by `eon-9iriq`: the Google quota reader drops Codex's `C.UTF-8` locale
   names without asking the desktop session.
-  Amended on 2026-11-21 by `eon-260mh.2.3` (approved by eon-lead under
-  Lucca's delegation): children the supervisor starts no longer inherit a
+  Amended on 2026-11-21 (approved by eon-lead under Lucca's delegation) by `eon-260mh.2.3`: children the supervisor starts no longer inherit a
   Neovim server's `NVIM` or `NVIM_LISTEN_ADDRESS`.
-  Amended on 2026-11-26 (approved by eon-desk under Lucca's standing
-  2026-11-13 delegation) by `eon-rxdur`: `eon import nova` creates an absent
+  Amended on 2026-11-26 (approved by eon-desk under Lucca's standing 2026-11-13 delegation) by `eon-rxdur`: `eon import nova` creates an absent
   Eon `config.toml` from Nova's configuration and otherwise changes no file.
-  Amended on 2026-12-01 (approved by eon-desk under Lucca's delegation,
-  relayed by eon-lead) by `eon-11iaw`: `config.toml` discovery in config help.
-  Amended on 2026-12-11 by `eon-w958v` (approved under the owner's delegation):
+  Amended on 2026-12-01 (approved by eon-desk under Lucca's delegation, relayed by eon-lead) by `eon-11iaw`: `config.toml` discovery in config help.
+  Amended on 2026-12-11 (approved under the owner's delegation) by `eon-w958v`:
   `eon config check [--json]` reports all four configuration warning codes,
   and unknown `keys.release` entries and `agents.terminal_access` strings
   follow EON-C28 instead of failing configuration load.
-  Amended on 2026-12-12 by `eon-zbsip` (approved under the owner's delegation,
-  2026-12-12): string settings consumed by launch arguments, paths, or update
+  Amended on 2026-12-12 (approved under the owner's delegation, 2026-12-12) by `eon-zbsip`: string settings consumed by launch arguments, paths, or update
   targets reject decoded NUL bytes with the setting key and escaped value.
-  Amended on 2026-12-21 by `eon-0w5w1` (approved by eon-desk under Lucca's
-  delegation): the Atuin on the person's PATH comes before the bundled one.
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by `eon-0w5w1`: the Atuin on the person's PATH comes before the bundled one.
   On 2026-12-22 eon-desk also approved the exception for Atuin's PTY proxy.
 - **Consumer:** People and agents inspecting Eon configuration defaults and
   paths, checking configuration or importing Nova configuration, Eon terminals
@@ -1682,9 +1650,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     `session_path_contains_one_managed_prefix`,
     `shell_configuration_is_strict_and_defaults_without_a_file` and
     `managed_invocation_names_are_bounded`.
-  - **Command marks:** EON-C9 amendment for `eon-xjzr4.2` approved by the
-    overseer on 2026-11-11 under Lucca's auto-decide mandate, including the
-    native-Nushell suppression policy approved at 16:55 UTC. The Linux
+  - **Command marks:** Amended on 2026-11-11 (approved by the overseer under Lucca's auto-decide mandate, including the native-Nushell suppression policy approved at 16:55 UTC) by `eon-xjzr4.2`. The Linux
     `managed-command-path` check exercises real managed-shell prompts,
     failures, interruption, pipelines, user hooks and nested shells;
     exact candidate proof is recorded in that bead.
@@ -1792,14 +1758,11 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 ## EON-C10 — Typed workspace control
 
-- **Amendment (2026-12-11):** `eon-laoe4`, approved by eon-desk (recorded on
-  the bead): an `eon edit` request never reloads a buffer itself, and the
+- Amended on 2026-12-11 (approved by eon-desk (recorded on the bead)) by `eon-laoe4`: an `eon edit` request never reloads a buffer itself, and the
   editor's own focus reload may refresh an unmodified buffer whose file changed
   on disk. Unsaved buffers are never touched.
 
-- **Amendment (2026-12-07):** `eon-bilf4` (owner: Lucca, 2026-12-06,
-  breaking-change audit `eon-g2x6p` MUST #3; approved by Lucca on
-  2026-12-07). User value: gives scripts and coding agents consistent,
+- Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p` MUST #3; approved by Lucca on 2026-12-07) by `eon-bilf4`. User value: gives scripts and coding agents consistent,
   versioned top-level JSON objects across stable CLI commands and guarantees
   structured failures when the command recognizes `--json`. LOC cost: Rust
   +252 prod / +257 test, Doc +100 (measured).
@@ -1859,8 +1822,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     Under EON-C9, `config defaults` treats it as an output failure and
     exits 1 with a stderr diagnostic.
 
-- Amended on 2026-11-28 (approved by Lucca, relayed by eon-lead) by
-  `eon-bq146`: `eon session registry set-aside [--json]` runs without a
+- Amended on 2026-11-28 (approved by Lucca, relayed by eon-lead) by `eon-bq146`: `eon session registry set-aside [--json]` runs without a
   window, caller or supervisor and applies EON-C38 Set-aside. It exits 0
   when it moves the registry and when the registry is valid or absent,
   including a missing state directory.
@@ -1877,46 +1839,38 @@ names its socket. CLI JSON names a session `session` and a terminal
   that set-aside can resolve names the failing path and the command; its
   code stays `session-registry`.
 
-- **Amendment (2026-11-25):** `eon-dm8m6`, approved by eon-desk under
-  Lucca's 2026-11-13 delegation for contract text: a Files invocation that
+- Amended on 2026-11-25 (approved by eon-desk under Lucca's 2026-11-13 delegation for contract text) by `eon-dm8m6`: a Files invocation that
   shows a hidden Files moves it to the tab's current directory in place.
 
-- **Amendment (2026-11-21):** `eon-260mh.2.3`, approved by eon-lead under
-  Lucca's delegation (`eon-260mh.2.1`): owner-authority sockets (workspace,
+- Amended on 2026-11-21 (approved by eon-lead under Lucca's delegation (`eon-260mh.2.1`)) by `eon-260mh.2.3`: owner-authority sockets (workspace,
   Orbit, Editor listeners) stay under the window's runtime root, and Eon
   makes no isolation promise between unrestricted same-user processes.
 
-- **Amendment (2026-11-17):** `eon-260mh.2.1`, approved by eon-lead under
-  Lucca's delegation: control authority. The supervisor admits every EONW
+- Amended on 2026-11-17 (approved by eon-lead under Lucca's delegation) by `eon-260mh.2.1`: control authority. The supervisor admits every EONW
   request by principal and by the effects it may have, before any effect.
   The workspace socket is the owner endpoint: its clients, with or without
   a calling terminal, hold the person's authority. The supervised
   presentation process is the native principal. `EON_TERMINAL` remains
   routing and never changes authority.
 
-- **Amendment (2026-11-17):** `eon-260mh.2.4`, approved by eon-lead under
-  Lucca's delegation (`eon-260mh.2.1`): Quick search runs no listener; Runtime
+- Amended on 2026-11-17 (approved by eon-lead under Lucca's delegation (`eon-260mh.2.1`)) by `eon-260mh.2.4`: Quick search runs no listener; Runtime
   leaves it through terminal input.
 
-- **Amendment (2026-11-16):** `eon-89ho`, approved by eon-lead under Lucca's
-  delegation (bead decision D1, 2026-11-12): `eon pane create --tab TAB`
+- Amended on 2026-11-16 (approved by eon-lead under Lucca's delegation (bead decision D1, 2026-11-12)) by `eon-89ho`: `eon pane create --tab TAB`
   adds the pane to an explicit tab of the addressed session without
   changing the shown session, active tab or desktop focus. EONW v47
   carries the optional tab on the one pane-creation request.
 
-- **Amendment (2026-11-16):** `eon-260mh.6`, `eon-260mh.7`, approved by
-  eon-lead under the maintainer's accepted agent-authority scope:
+- Amended on 2026-11-16 (approved by eon-lead under the maintainer's accepted agent-authority scope) by `eon-260mh.6` / `eon-260mh.7`:
   Scrollback's native key exemption requires authenticated presentation
   origin; direct requests from other processes receive the same
   terminal-access denial with or without a caller. ReloadPresentation and
   Orbit attachment remain the named exception tracked by `eon-260mh.2.5`.
 
-- **Amendment (2026-11-15):** `eon-t3fyd.3`, approved by eon-overseer under
-  Lucca's delegation: lifetime/build separation, active-build selection and
+- Amended on 2026-11-15 (approved by eon-overseer under Lucca's delegation) by `eon-t3fyd.3`: lifetime/build separation, active-build selection and
   controlling-build Routing under EON-C11/C23. Update execution remains planned.
 
-- **Amendment (2026-11-14):** `eon-81emk`, approved by eon-overseer under
-  Lucca's delegation (INBOX 08:26:11Z):
+- Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation (INBOX 08:26:11Z)) by `eon-81emk`:
 
   Session inspection JSON adds `focus`, describing keyboard focus in the
   selected Eon window independently of the session being inspected. It is
@@ -1943,20 +1897,16 @@ names its socket. CLI JSON names a session `session` and a terminal
   Stop and the six-byte EONW prefix are unchanged. Inspection gains no
   terminal contents or additional input authority.
 
-- **Amendment (2026-11-14):** `eon-pj2ed`, approved by eon-overseer under
-  Lucca's delegation: caller-free default-namespace control and explicit
+- Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation) by `eon-pj2ed`: caller-free default-namespace control and explicit
   default-window selection (`w-default` from EONW v52) use EON-C23's
   current-or-sole-running selection. Proof pending in
   `eon-pj2ed`; existing evidence below retains its original scope.
 
-- **Neovim amendment (`eon-xodrj.6.2`):** EON-C10 amendments A-C were
-  approved by eon-overseer under Lucca's delegation on 2026-11-12, recorded
-  on eon-xodrj.6.1. S1 owns listener launch/metadata; S2 owns file routing,
+- Amended on 2026-11-12 (approved by eon-overseer under Lucca's delegation, recorded on eon-xodrj.6.1) by `eon-xodrj.6.2`: Neovim, EON-C10 amendments A-C. S1 owns listener launch/metadata; S2 owns file routing,
   positions and acknowledged reuse. Existing Helix proof covers Helix only;
   Neovim proof is recorded separately in eon-xodrj.6.2.2.
 
-- **Amendment 2026-11-11:** Approved by Lucca, relayed by eon-overseer, in
-  `eon-g3vdz` / `eon-l4e7s`: startup failures report stage observations,
+- Amended on 2026-11-11 (approved by Lucca, relayed by eon-overseer) by `eon-g3vdz` / `eon-l4e7s`: startup failures report stage observations,
   cleanup confirmation and command replay uncertainty. Proof is scoped to
   the automated x86_64 Linux checks of tree
   `6b982caf4baa4006a64007b8a9fae6c4052955b8`, landed in `283bf76a`, and to
@@ -1965,15 +1915,12 @@ names its socket. CLI JSON names a session `session` and a terminal
   `171452008c1ca9ba7ed0b0c3200c5643e4d30f33` before the review fixes. This does
   not upgrade the contract's overall proof status.
 
-- **Amendment 2026-11-12:** Approved by Lucca under his "auto-decide"
-  delegation, relayed by eon-overseer, in `eon-jbr1w`: complete window-build
+- Amended on 2026-11-12 (approved by Lucca under his "auto-decide" delegation, relayed by eon-overseer) by `eon-jbr1w`: complete window-build
   routing, retain caller validation and explain how to clear a foreign caller.
   Proof is pending this bead's exact-tree checks and isolated observation.
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-14 by `eon-agent-parity-a9g0.1.1` plus `.1.3`,
-  approved by eon-overseer under Lucca's delegation in the parent's
-  2026-11-06 Decisions comment (P1–P5, D6–D7). Runtime popup creation and
+  Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation in the parent's 2026-11-06 Decisions comment (P1–P5, D6–D7)) by `eon-agent-parity-a9g0.1.1` plus `.1.3`. Runtime popup creation and
   exact popup-ID focus are implemented with automated candidate proof;
   CLI creation and popup-ID focus are implemented by
   `eon-agent-parity-a9g0.1.2`, with automated candidate proof in
@@ -1994,58 +1941,45 @@ names its socket. CLI JSON names a session `session` and a terminal
   focus passed. Agent used a harmless configured command, not a provider
   admission test. `.1.2` records commands, component revisions, snapshots,
   captures and exact process identities; this does not prove all of C10.
-  Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
-  eon-lead): EONW v48 and live CLI projection of released shortcuts.
+  Amended on 2026-11-23 (approved by Lucca, relayed by eon-lead) by `eon-ici95.1`: EONW v48 and live CLI projection of released shortcuts.
 
-  Amended on 2026-11-03 (approved by Lucca, relayed by
-  eon-overseer) by `eon-ciwn.1`: EON-C39's event subscription is the
-  one connection that carries more than one response. Amended on 2026-11-03
-  (approved by Lucca, relayed by eon-overseer) by
-  `eon-quick-search-parity-23y9.3`: the Files quick-search keys, and
-  `eon popup hide`. Amended on 2026-11-03 (approved by Lucca, relayed by
-  eon-overseer) by `eon-quick-search-parity-23y9.2`: Project and Files show
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-ciwn.1`: EON-C39's event subscription is the
+  one connection that carries more than one response.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-quick-search-parity-23y9.3`: the Files quick-search keys, and
+  `eon popup hide`.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-quick-search-parity-23y9.2`: Project and Files show
   the tab's pair (EON-C18), and `eon tab directory` on a pending tab is a
-  pick. Amended on 2026-11-04 (approved by Lucca, relayed by eon-overseer) by
-  `eon-knowp`: a stopped transient popup's tab shows again the popup it
-  covered. Amended on 2026-11-04 (approved by eon-overseer under Lucca's
-  standing rule) by `eon-vhhon`: a Toggle of the selected `eon-workspaces`
-  popup presses Enter in it. Amended on 2026-11-05 (approved by Lucca,
-  relayed by eon-overseer, `eon-u5bvd.1` record 03) by `eon-u5bvd.3`: EONW
-  carries EON-C35's read of retained history. Amended on 2026-11-05 (approved
-  by Lucca, relayed by eon-overseer, `eon-u5bvd.1` record 03) by
-  `eon-u5bvd.4`: the Scrollback popup and its private snapshot. Amended on
-  2026-11-05 (approved by Lucca, relayed by eon-overseer, `eon-u5bvd.1`
-  record 03) by `eon-u5bvd.5`: Scrollback's CLI path, `eon pane history
-  --edit`. Amended on 2026-11-05 (approved by Lucca, relayed by eon-overseer)
-  by `eon-agent-parity-a9g0.3`: `eon tab close TAB [--yes] [--json]` and
+  pick.
+  Amended on 2026-11-04 (approved by Lucca, relayed by eon-overseer) by `eon-knowp`: a stopped transient popup's tab shows again the popup it
+  covered.
+  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing rule) by `eon-vhhon`: a Toggle of the selected `eon-workspaces`
+  popup presses Enter in it.
+  Amended on 2026-11-05 (approved by Lucca, relayed by eon-overseer, `eon-u5bvd.1` record 03) by `eon-u5bvd.3`: EONW
+  carries EON-C35's read of retained history.
+  Amended on 2026-11-05 (approved by Lucca, relayed by eon-overseer, `eon-u5bvd.1` record 03) by `eon-u5bvd.4`: the Scrollback popup and its private snapshot.
+  Amended on 2026-11-05 (approved by Lucca, relayed by eon-overseer, `eon-u5bvd.1` record 03) by `eon-u5bvd.5`: Scrollback's CLI path, `eon pane history
+  --edit`.
+  Amended on 2026-11-05 (approved by Lucca, relayed by eon-overseer) by `eon-agent-parity-a9g0.3`: `eon tab close TAB [--yes] [--json]` and
   `eon pane close PANE [--yes] [--json]` resolve in any tab of the addressed
   workspace without moving focus and use target-scoped busy confirmation.
-  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by
-  `eon-7cf0y.22` (S1): window IDs, prefixes and `eon window ls`. Amended on
-  2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22`
-  (S2): Commands runs `eon window stop previous`. Amended on 2026-11-06
-  (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3):
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S1): window IDs, prefixes and `eon window ls`.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S2): Commands runs `eon window stop previous`.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3):
   `--window` takes window IDs and prefixes and `--generation` is removed.
-  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by
-  `eon-7cf0y.22` (S4): Commands runs `eon config path`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): session IDs `sN`, terminal IDs `terminal-N`,
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S4): Commands runs `eon config path`.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): session IDs `sN`, terminal IDs `terminal-N`,
   `ambiguous-session` and `session-limit`, the picker runs `eon-sessions`; EONW
   v36.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S2): `eon session`, `eon session ls` and `eon session
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S2): `eon session`, `eon session ls` and `eon session
   new|switch|rename|close` replace the workspace commands, which fail naming
   their replacement; SESSION names the operand, the Commands entries say
   session, JSON names a target's session `session`, and each pane and popup
   names its terminal `terminal` instead of `session`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-rcxu5`: a stale caller's `unknown-caller` names its terminal and
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-rcxu5`: a stale caller's `unknown-caller` names its terminal and
   window, and a selected supervisor of another EONW runs its recorded build
   (EON-C11, Routing).
-  Quoted amendment direction approved on 2026-11-08 by Lucca
-  ("2 we fix and push", relayed by eon-overseer) for `eon-remote-workspaces-52i4.5`:
+  Amended on 2026-11-08 (quoted direction approved by Lucca, "2 we fix and push", relayed by eon-overseer) by `eon-remote-workspaces-52i4.5`:
   EONW v40 carries each session's persistent ID beside its window-local
   `sN`. Ordinary inspection and `session ls` include `persistent_id` and
   `registration_error`. `persistent_id` is null only for an existing recovered
@@ -2084,51 +2018,39 @@ names its socket. CLI JSON names a session `session` and a terminal
   events and success; a post-publication sync failure reports uncertainty and
   retains the last confirmed in-memory name. The next change rereads disk under
   the lock; no rollback is claimed.
-  Amendment approved on 2026-11-08 by Lucca
-  ("ok", relayed by eon-overseer) for `eon-remote-workspaces-52i4.5`: a confirmed
+  Amended on 2026-11-08 (approved by Lucca, "ok", relayed by eon-overseer) by `eon-remote-workspaces-52i4.5`: a confirmed
   close sends the exact persistent target when present, otherwise the recovered
   member's local handle after verifying that the supervisor endpoint and local
   member are unchanged. Confirmation accepts a null-to-confirmed ID transition
   on that same member and uses its confirmed ID when available.
-  Amended on 2026-11-09 (approved by Lucca on 2026-11-09, relayed by
-  eon-overseer) by `eon-fv1j0`: `tab create --directory DIRECTORY` becomes
+  Amended on 2026-11-09 (approved by Lucca on 2026-11-09, relayed by eon-overseer) by `eon-fv1j0`: `tab create --directory DIRECTORY` becomes
   `tab create --dir DIR`, with no alias.
-  Amended on 2026-11-09 (approved by Lucca, relayed by eon-overseer) by
-  `eon-cglv2.1`: `eon tab switch TAB [--json]` selects a tab as a click does,
+  Amended on 2026-11-09 (approved by Lucca, relayed by eon-overseer) by `eon-cglv2.1`: `eon tab switch TAB [--json]` selects a tab as a click does,
   and `eon focus` takes a pane, not a tab.
-  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-el45.1`: `tab create --worktree` and the `eon worktree`
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-el45.1`: `tab create --worktree` and the `eon worktree`
   commands are EON-C42's.
-  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-5g0e5`: `eon sidebar show|hide|toggle`, best effort under a
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-5g0e5`: `eon sidebar show|hide|toggle`, best effort under a
   concurrent visibility change.
-  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-xodrj.4` for the built-in Editor popup.
-  Amended on 2026-11-12 by `eon-xodrj.5` under Lucca's approved S4 design,
-  with the timeout and routing corrections approved by eon-overseer under
-  Lucca's standing rule: Editor file routing and EONW v41 edit-result semantics.
-  Amended on 2026-11-10 (approved by Lucca, relayed by eon-overseer) by
-  `eon-igae.17.1`: `[editor] command` has no default in the `no-helix`
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-xodrj.4` for the built-in Editor popup.
+  Amended on 2026-11-12 (under Lucca's approved S4 design, with the timeout and routing corrections approved by eon-overseer under Lucca's standing rule) by `eon-xodrj.5`: Editor file routing and EONW v41 edit-result semantics.
+  Amended on 2026-11-10 (approved by Lucca, relayed by eon-overseer) by `eon-igae.17.1`: `[editor] command` has no default in the `no-helix`
   package, where an unset command resolves from `$VISUAL`, then `$EDITOR`.
-  Amended on 2026-11-10 (approved plan v5, relayed by eon-overseer) by
-  `eon-cq38r`: `eon column close` and Runtime-owned sidebar show/hide on EONW v39.
+  Amended on 2026-11-10 (approved plan v5, relayed by eon-overseer) by `eon-cq38r`: `eon column close` and Runtime-owned sidebar show/hide on EONW v39.
   The `eon keys [--json]` keymap inspection clause is Candidate (`eon-configurability-qkq8.4`).
-  Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
+  Amended on 2026-11-26 (approved by eon-desk) by `eon-u788h`:
   tab activation to reveal panes follows VEN-C18. It landed in
   `9368a6d3`. `eon-u788h` reports an isolated installed x86_64 Linux run of
   tree `18f83d57539a1d7bf7070e1d9cb353f425d38e06` that checked tab switching
   and popup dismissal through the CLI. It records no package, so installed
   behavior is unproved.
   Amended on 2026-12-01 (approved by eon-desk, item 2) by `eon-grp8v`: Editor-popup replies, confirmed session close and History framing.
-  Amended on 2026-12-06 (pre-v0.2.0 cleanup approved by Lucca under
-  `eon-57jc3`) by `eon-57jc3.2`: `eon workspace` and `eon workspaces` are
+  Amended on 2026-12-06 (pre-v0.2.0 cleanup approved by Lucca under `eon-57jc3`) by `eon-57jc3.2`: `eon workspace` and `eon workspaces` are
   ordinary invalid commands (exit 2) and no longer name their `eon session`
   replacement.
   Amended on 2026-12-06 (approved by Lucca under `eon-57jc3`) by `eon-57jc3.1`:
   `[popups.files]` and `[popups.editor]` reject their Eon-owned settings
   instead of ignoring them with a warning.
-  Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit
-  `eon-g2x6p` MUST #2) by `eon-yuyo5`: external session, pane, popup, and
+  Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p` MUST #2) by `eon-yuyo5`: external session, pane, popup, and
   event CLI projections (JSON and human output) omit raw Orbit `endpoint`
   socket paths while EONW retains them internally for Venus; raw wire frames,
   component argv, `EON_WINDOW_RUNTIME_DIR`, and runtime/state storage paths
@@ -2137,19 +2059,14 @@ names its socket. CLI JSON names a session `session` and a terminal
   runtime layout that remote workspaces (`EON-C34`) or host changes need to
   move freely. LOC cost: Rust -6 shipped prod / +8 tooling (`mac-proof`) /
   +20–30 test lines; Doc ~+45 lines.
-  Amended on 2026-12-07 (approved by Lucca via eon-desk 12:59 BRT; owner:
-  Lucca, 2026-12-06, breaking-change audit `eon-g2x6p` MUST #5) by
-  `eon-zj0fh`: custom popup IDs take the reserved `user-` prefix and 16 of the
+  Amended on 2026-12-07 (approved by Lucca via eon-desk 12:59 BRT; owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p` MUST #5) by `eon-zj0fh`: custom popup IDs take the reserved `user-` prefix and 16 of the
   32 entries. User value: a new built-in never takes a custom popup's ID or
   pushes a valid configuration past 32 entries. LOC cost: Rust +40 prod / +72
   test lines; Doc +35 lines.
-  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
-  Rex API comparison, exact text approved under the owner's delegation on
-  2026-12-11): Typed targets refuse stale or wrong-kind IDs.
+  Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: Typed targets refuse stale or wrong-kind IDs.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed target proof remains open.
-  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
-  `eon-9ef7p.2`: the INTERNAL list excepts ORB-C19's standalone Orbit
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by `eon-9ef7p.2`: the INTERNAL list excepts ORB-C19's standalone Orbit
   interfaces.
 - **Consumer:** One local CLI or approved composition controlling a live Eon
   supervisor.
@@ -3547,8 +3464,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   Check the beta compatibility corpus on the same tree.
 
 
-- **Tutor amendment (2026-11-15):** Exact text approved by eon-overseer under
-  Lucca's delegation on `eon-orp67` (23:50Z comment). Core CLI and progress
+- Amended on 2026-11-15 (exact text approved by eon-overseer under Lucca's delegation, 23:50Z comment) by `eon-orp67`: Tutor. Core CLI and progress
   proof belongs to `eon-orp67.1`. Startup hint proof belongs to `eon-orp67.4`.
   Optional checking (`eon-orp67.3`) remains Planned.
 
@@ -3616,34 +3532,28 @@ popup or automatic tutorial launch.
 
 ## EON-C11 — Runtime generations and presentation
 
-- **Amendment (2026-12-22):** `eon-yody0`, approved by eon-desk under the
-  contract-text decision right. A lifetime directory also holds `dds.sock`, its
+- Amended on 2026-12-22 (approved by eon-desk under the contract-text decision right) by `eon-yody0`: A lifetime directory also holds `dds.sock`, its
   Files Yazis' shared socket. Cleanup removes it by exact name and only once
   dead. A live or unsafe one retains the metadata and the directory.
 
-- **Amendment (2026-12-01):** `eon-1yjwc`, approved by eon-desk under the
-  contract-text decision right. Implicit Quit checks product ownership and
+- Amended on 2026-12-01 (approved by eon-desk under the contract-text decision right) by `eon-1yjwc`: Implicit Quit checks product ownership and
   a named Stop can still reach an unclassified peer.
 
-- **Amendment (2026-11-15):** `eon-t3fyd.3`, approved by eon-overseer under
-  Lucca's delegation (15:54 and 16:27): independent full-Eon lifetimes,
+- Amended on 2026-11-15 (approved by eon-overseer under Lucca's delegation (15:54 and 16:27)) by `eon-t3fyd.3`: independent full-Eon lifetimes,
   active-build launch/selection, retained exact attach, namespace arbitration,
   bounded overflow cleanup and active-launcher Routing/Delegation. Preparatory
   publication checks do not implement public Update. Proof belongs to this bead;
   the contract's overall support/proof status is unchanged.
 
-- **Amendment (2026-11-14):** `eon-t3fyd.14`, implementing the private
-  identity/active-launch format approved 2026-11-13 under Lucca's delegation
+- Amended on 2026-11-14 (approved 2026-11-13 under Lucca's delegation) by `eon-t3fyd.14`: implementing the private identity/active-launch format
   (layout SHA-256 `e6fa46de1b6a072216271c19387247e9ffb067783105642cb9048e1cb20f3612`).
   Automated proof belongs to this bead; installed proof remains scoped to the
   overseer's accepted artifact and observation.
 
-- **Amendment (2026-11-14):** `eon-pj2ed`, approved by eon-overseer under
-  Lucca's delegation: default namespace selection follows EON-C23; bare launch
+- Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation) by `eon-pj2ed`: default namespace selection follows EON-C23; bare launch
   retains exact-current behavior. Proof pending in `eon-pj2ed`.
 
-- **Amendment 2026-11-11:** Approved by Lucca, relayed by eon-overseer, in
-  `eon-g3vdz` / `eon-l4e7s`: separate terminal start and cleanup budgets,
+- Amended on 2026-11-11 (approved by Lucca, relayed by eon-overseer) by `eon-g3vdz` / `eon-l4e7s`: separate terminal start and cleanup budgets,
   retain failed-start cleanup owners, and extend client waits through initial
   Files fallback; Reserved Stop bytes stay unchanged. Proof is scoped to the
   automated x86_64 Linux checks of tree
@@ -3653,51 +3563,41 @@ popup or automatic tutorial launch.
   `171452008c1ca9ba7ed0b0c3200c5643e4d30f33` before the review fixes. This does
   not upgrade the contract's overall proof status.
 
-- **Amendment 2026-11-12:** Approved by Lucca under his "auto-decide"
-  delegation, relayed by eon-overseer, in `eon-jbr1w`: complete window-build
+- Amended on 2026-11-12 (approved by Lucca under his "auto-decide" delegation, relayed by eon-overseer) by `eon-jbr1w`: complete window-build
   routing, retain caller validation and explain how to clear a foreign caller.
   Proof is pending this bead's exact-tree checks and isolated observation.
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-12 by `eon-u199d.3`, approved by eon-overseer under
-  Lucca's standing mandate: same-build reload rereads configuration and
+  Amended on 2026-11-12 (approved by eon-overseer under Lucca's standing mandate) by `eon-u199d.3`: same-build reload rereads configuration and
   rollback restores accepted Venus launch arguments. Installed proof is
   pending the overseer's isolated post-refresh observation.
-  Amended on 2026-11-11 by `eon-u199d.1`, approved by eon-overseer under
-  Lucca's auto-decide mandate: explicit Venus-only Reload. Its isolated
+  Amended on 2026-11-11 (approved by eon-overseer under Lucca's auto-decide mandate) by `eon-u199d.1`: explicit Venus-only Reload. Its isolated
   installed proof and user documentation remain pending in `eon-u199d.2`.
-  Amended on 2026-10-30
-  (approved by Lucca, relayed by eon-overseer) by
-  `eon-agent-parity-a9g0.15`: only the Venus a supervisor starts attaches to
-  its window's terminals, proven by its amendment proof below. Amended on
-  2026-11-03 (approved under eon-7cf0y's approval mode, relayed by
-  eon-overseer) by `eon-7cf0y.12`: `eon quit` asks only while a terminal is
+  Amended on 2026-10-30 (approved by Lucca, relayed by eon-overseer) by `eon-agent-parity-a9g0.15`: only the Venus a supervisor starts attaches to
+  its window's terminals, proved by its amendment proof below.
+  Amended on 2026-11-03 (approved under eon-7cf0y's approval mode, relayed by eon-overseer) by `eon-7cf0y.12`: `eon quit` asks only while a terminal is
   busy, and runtime results and workspace snapshots carry the busy terminals,
-  proven by its amendment proof below. Amended on 2026-11-03 (approved under
-  eon-7cf0y's approval mode, relayed by eon-overseer) by `eon-7cf0y.9`: a
+  proved by its amendment proof below.
+  Amended on 2026-11-03 (approved under eon-7cf0y's approval mode, relayed by eon-overseer) by `eon-7cf0y.9`: a
   generation from another EONW version is stopped through the `eon` it
-  recorded, proven by its amendment proof below. Amended on 2026-11-06
-  (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S1): window
-  IDs, prefixes and `eon window ls`. Amended on 2026-11-06 (approved by Lucca,
-  relayed by eon-overseer) by `eon-7cf0y.22` (S2): `eon window stop
+  recorded, proved by its amendment proof below.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S1): window
+  IDs, prefixes and `eon window ls`.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S2): `eon window stop
   previous|all` and `eon quit --all` cover every window, and Stop and Quit name
-  windows by ID. Amended on 2026-11-06 (approved by Lucca, relayed by
-  eon-overseer) by `eon-7cf0y.22` (S3): `eon attach` and `eon stop` are
+  windows by ID.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3): `eon attach` and `eon stop` are
   removed and another build is run by Delegation, in the form its EONW takes.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S2): a Stop result and `eonbase generations --json` list
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S2): a Stop result and `eonbase generations --json` list
   `terminals` instead of `sessions` (a delegated Stop still reads `sessions`
   from builds before v0.1.20), and `eon quit`'s question names terminals by
   their terminal IDs.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's 2026-11-06
-  rule) by `eon-7cf0y.17`: every Stop is the Reserved Stop, whose bytes no
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's 2026-11-06 rule) by `eon-7cf0y.17`: every Stop is the Reserved Stop, whose bytes no
   EONW revision changes, so a window of another EONW version is stopped
-  without its build; Delegation serves attach only, proven by its amendment
+  without its build; Delegation serves attach only, proved by its amendment
   proof below.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-rcxu5`: a session command or `eon quit` whose window speaks another
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-rcxu5`: a session command or `eon quit` whose window speaks another
   EONW runs as that window's recorded build (Routing).
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: the `eon window attach [ID]` command name.
   Amended on 2026-12-04 (approved by eon-chief) by `eon-pl20e`: per-client and global pending reply caps and slow-reader reply timeout.
@@ -3705,9 +3605,7 @@ popup or automatic tutorial launch.
   Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 18:19 BRT) by `eon-57jc3.3`: the pre-EONW-37 Stop fallback and the recordless full-Eon lifetime fallback are removed.
   Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 19:24 BRT) by `eon-57jc3.3`: only a committed record establishes the product of a peer of another EONW, so a recordless one is `stop-unavailable` to every Stop that does not name its ID, and a missing record refuses recovery before any surviving host is stopped.
   Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p` MUST #3; approved by Lucca on 2026-12-07; user value: versioned lifecycle JSON roots and structured `--json` errors; LOC cost: shared with `eon-bilf4`, Rust +252 prod / +257 test, Doc +100) by `eon-bilf4`: top-level `--json` replies for `eon quit`, `eon quit --all`, `eon window reload`, `eonbase generations`, and `eonbase stop` carry EON-C10's `"schema_version": 1`; per-generation items inside `window stop` / `quit --all` `results` stay unversioned (`{"stopped":{...}}` or `{"error":{"code":...,"detail":...}}`).
-  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
-  Rex API comparison, exact text approved under the owner's delegation on
-  2026-12-11): Routing refuses incompatible live owners safely.
+  Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: Routing refuses incompatible live owners safely.
   Estimated shared Rust LOC: Children A and B, +467 production / +420 test.
   Cutover proof remains open.
   Amended on 2026-12-13 (approved by eon-desk under the owner's delegation) by `eon-zb8qe`:
@@ -4420,10 +4318,8 @@ popup or automatic tutorial launch.
 ## EON-C12 — Standalone exact-command terminal
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): `session-unavailable`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): `session-unavailable`.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
 - **Consumer:** A local user or approved composition needing one native terminal
   surface without Eon session actions.
 - **Trigger:** eonbase launches one exact command after `--`.
@@ -4498,13 +4394,11 @@ popup or automatic tutorial launch.
 
 ## EON-C15 — Same-boot Orbit recovery
 
-- **Amendment 2026-11-12:** `eon-agent-parity-a9g0.1.4`, approved by
-  eon-overseer under Lucca's standing rule (01:10 and 01:15 UTC): disjoint
+- Amended on 2026-11-12 (approved by eon-overseer under Lucca's standing rule (01:10 and 01:15 UTC)) by `eon-agent-parity-a9g0.1.4`: disjoint
   supervisor ranges for session, tab, pane and popup identities, with range 0
   claimed by atomic creation of the existing lifecycle lock.
 
-- **Amendment 2026-11-11:** Approved by Lucca, relayed by eon-overseer, in
-  `eon-g3vdz` / `eon-l4e7s`: fresh failed-start rollback, retained Child
+- Amended on 2026-11-11 (approved by Lucca, relayed by eon-overseer) by `eon-g3vdz` / `eon-l4e7s`: fresh failed-start rollback, retained Child
   ownership through bootstrap/empty topology/Stop, and fallback-aware client
   waits. Proof is scoped to the automated x86_64 Linux checks of tree
   `6b982caf4baa4006a64007b8a9fae6c4052955b8`, landed in `283bf76a`, and to
@@ -4515,15 +4409,12 @@ popup or automatic tutorial launch.
 
 - **Status:** Partially proved; the pre-Bend Linux baseline is candidate
   evidence, and installed Linux supervisor-loss adoption remains pending.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): terminal IDs `terminal-N`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): terminal IDs `terminal-N`.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
   Amended on 2026-12-09 (decided under Lucca's delegation) by `eon-7hvmq`:
   more than 256 valid live runs, not counting pending pairs, refuse recovery
   before any lease, as a partial-acquisition failure, publishing no session.
-  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
-  Rex API comparison): Recovery checks typed terminal and run IDs.
+  Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: Recovery checks typed terminal and run IDs.
   Estimated shared Rust LOC: Child A, +105 production / +132 test.
   V11 recovery proof remains open.
 - **Consumer:** One local Eon or eonbase user on the same boot and login.
@@ -4798,21 +4689,16 @@ popup or automatic tutorial launch.
 
 ## EON-C17 — Tab launch directory
 
-- **Clarification 2026-11-12:** `eon-agent-parity-a9g0.1.4`, approved by
-  eon-overseer: the recovered synthetic tab uses EON-C15's identity range.
+- Amended on 2026-11-12 (approved by eon-overseer) by `eon-agent-parity-a9g0.1.4`: clarification, the recovered synthetic tab uses EON-C15's identity range.
 
 - **Status:** Candidate; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-03 (approved by Lucca,
-  relayed by eon-overseer) by `eon-quick-search-parity-23y9.3`: the Zoxide
-  visit of an accepted `SetTabDirectory`. Amended on 2026-11-03 (approved by
-  Lucca, relayed by eon-overseer) by `eon-quick-search-parity-23y9.2`:
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-quick-search-parity-23y9.3`: the Zoxide
+  visit of an accepted `SetTabDirectory`.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-quick-search-parity-23y9.2`:
   `SetTabDirectory` on a pending tab is a pick of EON-C18's pair.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-09 (approved by Lucca on 2026-11-09, relayed by
-  eon-overseer) by `eon-fv1j0`: a launch's `--dir` is t1's launch directory.
-  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-el45.1`: the worktree tab pointer (EON-C42).
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-09 (approved by Lucca on 2026-11-09, relayed by eon-overseer) by `eon-fv1j0`: a launch's `--dir` is t1's launch directory.
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-el45.1`: the worktree tab pointer (EON-C42).
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for raw directory bytes.
 - **Consumer:** One local Eon session user creating tabs and panes.
 - **Trigger:** Eon creates or recovers a session, creates a tab or pane, or an
@@ -4883,18 +4769,13 @@ popup or automatic tutorial launch.
 ## EON-C18 — Picker-first tab directories
 
 - **Status:** Candidate; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-03 (approved by Lucca, relayed by
-  eon-overseer) by `eon-quick-search-parity-23y9.2`: the Project chooser and
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-quick-search-parity-23y9.2`: the Project chooser and
   Files become one directory pair. Re-proof is pending at v31 under this bead.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): EONW v36.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-09 (approved by Lucca on 2026-11-09, relayed by
-  eon-overseer) by `eon-fv1j0`: launch flags `--dir` and `--no-anima`, and
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): EONW v36.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-09 (approved by Lucca on 2026-11-09, relayed by eon-overseer) by `eon-fv1j0`: launch flags `--dir` and `--no-anima`, and
   `tab create --dir` in place of `--directory`.
-  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-el45.1`: `tab create --worktree` skips the pending
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-el45.1`: `tab create --worktree` skips the pending
   pair (EON-C42).
   Amended on 2026-12-01 (approved by eon-desk, items 5 and 6) by `eon-28737`: first-tab fallback and pending-tab openers.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for the Files popup and multiple pending tabs.
@@ -5090,11 +4971,8 @@ popup or automatic tutorial launch.
 
 - **Status:** Candidate; the pre-Bend baseline is candidate evidence, and
   installed configured typography and geometry remain pending.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-12-11 (EON-C19 and VEN-C19 interface-font amendments approved
-  under the owner's delegation, 2026-12-11, including the 2026-12-11 desk call
-  on interface-font failure and equal-name default selection) by `eon-l41xa`:
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-12-11 (EON-C19 and VEN-C19 interface-font amendments approved under the owner's delegation, 2026-12-11, including the 2026-12-11 desk call on interface-font failure and equal-name default selection) by `eon-l41xa`:
   configurable `[terminal] ui_font_family` with packaged Open Sans default.
 - **Consumer:** Eon and eonbase users opening a native surface.
 - **Trigger:** Create or reopen Venus using one `$EON_CONFIG_HOME/config.toml`
@@ -5189,17 +5067,12 @@ popup or automatic tutorial launch.
 ## EON-C20 — Discoverable native shortcuts
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-hbpkq`: a popup on one workspace position key takes only that
+  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing rule) by `eon-hbpkq`: a popup on one workspace position key takes only that
   key.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): EONW v36.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
-  eon-lead): individual fixed-shortcut releases in `config.toml`.
-  Amended on 2026-12-11 by `eon-w958v` (approved under the owner's delegation,
-  2026-12-11): a `keys.release` string not offered for release is skipped with
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): EONW v36.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-23 (approved by Lucca, relayed by eon-lead) by `eon-ici95.1`: individual fixed-shortcut releases in `config.toml`.
+  Amended on 2026-12-11 (approved under the owner's delegation, 2026-12-11) by `eon-w958v`: a `keys.release` string not offered for release is skipped with
   a warning (EON-C28).
 - **Consumer:** One installed full-Eon user under EON-C7.
 - **Trigger:** The Shortcuts control or the admitted Alt+Slash shortcut
@@ -5359,10 +5232,8 @@ popup or automatic tutorial launch.
 ## EON-C21 — Native workspace header
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): EONW v36.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): EONW v36.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
 - **Consumer:** One installed full-Eon user on native x86_64 Linux Wayland.
 - **Trigger:** The user points at, focuses, scrolls, or activates the top
   session row, its tabs, New tab, Shortcuts, active-tab Close, or blank drag
@@ -5441,48 +5312,38 @@ popup or automatic tutorial launch.
 
 ## EON-C23 — Independent Eon windows
 
-- **Amendment (2026-11-15):** `eon-t3fyd.3`, approved by eon-overseer under
-  Lucca's delegation (15:54, 16:27 and 17:57): current/default preference measures
+- Amended on 2026-11-15 (approved by eon-overseer under Lucca's delegation (15:54, 16:27 and 17:57)) by `eon-t3fyd.3`: current/default preference measures
   active build, lifetime IDs survive build changes, retained exact attach and
   complete-ID selection remain available under C11's inventory bound. Public
   Update remains planned; no wire or identity-record format changes.
 
-- **Amendment (2026-11-14):** `eon-pj2ed`, approved by eon-overseer under
-  Lucca's delegation: `default` selects this build's running generation,
+- Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation) by `eon-pj2ed`: `default` selects this build's running generation,
   otherwise the sole running generation in the default namespace; listing
   agrees and multiple older candidates refuse. `eon-pj2ed` #7623 records the
   two-build proof. Beta re-proof remains pending.
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
-  Amended on 2026-11-06 (approved by Lucca, relayed by
-  eon-overseer) by `eon-7cf0y.22` (S1): window IDs, prefixes and `eon window
-  ls`. Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by
-  `eon-7cf0y.22` (S2): `eon window stop previous|all` over every window,
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S1): window IDs, prefixes and `eon window
+  ls`.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S2): `eon window stop previous|all` over every window,
   window language, `default` answering to its generation's hex digits, and
-  no exact ID winning over another window it begins. Amended on 2026-11-06
-  (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3):
-  `--window` takes window IDs. Amended on 2026-11-06 (approved by Lucca,
-  relayed by eon-overseer) by `eon-7cf0y.22` (S4): `eon window attach` with no
+  no exact ID winning over another window it begins.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3):
+  `--window` takes window IDs.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S4): `eon window attach` with no
   build record names the window.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): terminal IDs `terminal-N`; EONW v36.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-09 (approved by Lucca on 2026-11-09, relayed by
-  eon-overseer) by `eon-fv1j0`: `window new` takes EON-C18's launch flags.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): terminal IDs `terminal-N`; EONW v36.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-09 (approved by Lucca on 2026-11-09, relayed by eon-overseer) by `eon-fv1j0`: `window new` takes EON-C18's launch flags.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for the running-window summary.
   Amended on 2026-12-05 (approved by eon-chief under LOCAL) by `eon-wfh4z`: non-live `eon window ls` rows print `-` for live terminals and emit `null` for `terminals` and `terminal_inventory`.
   Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 19:24 BRT) by `eon-57jc3.3`: `default`, `previous` and `all` send no Stop to a window whose product EON-C11 cannot establish.
   Amended on 2026-12-07 (approved by Lucca on 2026-12-07) by `eon-bilf4`: `eon window ls --json`, `eon window stop ... --json`, and `eon quit --all --json` emit EON-C10's versioned root `{"schema_version":1,"windows":[...]}`.
-  Amended on 2026-12-07 by `eon-z0w0p` (owner: Lucca, 2026-12-06,
-  breaking-change audit `eon-g2x6p` MUST #4; approved by Lucca on
-  2026-12-07), also covering EON-C10, EON-C11 and EON-C39. Users and
+  Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p` MUST #4; approved by Lucca on 2026-12-07) by `eon-z0w0p`, also covering EON-C10, EON-C11 and EON-C39. Users and
   agents can correlate window and generation across CLI replies and decode
   versioned event frames with separate entity IDs and objects. Shared net
   cost: +26 prod / +210 Rust test / +50 fixture / +85 doc lines.
-  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
-  Rex API comparison, exact text approved under the owner's delegation on
-  2026-12-11): Typed IDs distinguish namespaces from lifetimes.
+  Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: Typed IDs distinguish namespaces from lifetimes.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed window proof remains open.
   Amended on 2026-12-13 (approved by eon-desk under the owner's delegation) by `eon-zb8qe`:
@@ -5790,20 +5651,15 @@ popup or automatic tutorial launch.
   candidate evidence, with current-component installed re-proof pending under
   `eon-igae.7.1`. Google has the separate lower and installed evidence below;
   its account-class and plan-tier verification remains open.
-  Amended on 2026-11-19 by `eon-ots4r` (approved by eon-lead under Lucca's
-  2026-11-19 rule): the first `provider_error` since a successful Claude or
+  Amended on 2026-11-19 (approved by eon-lead under Lucca's 2026-11-19 rule) by `eon-ots4r`: the first `provider_error` since a successful Claude or
   Google read retries after five minutes plus up to one minute of jitter.
-  Amended on 2026-11-19 by `eon-9iriq` (approved by eon-lead under Lucca's
-  2026-11-19 rule): agy 1.5.6 is eligible, and `eon doctor` names an ineligible agy
+  Amended on 2026-11-19 (approved by eon-lead under Lucca's 2026-11-19 rule) by `eon-9iriq`: agy 1.5.6 is eligible, and `eon doctor` names an ineligible agy
   version.
-  Amended on 2026-11-25 by `eon-n588l` (approved by eon-desk under Lucca's
-  standing 2026-11-13 delegation): every agy version is eligible; Runtime
+  Amended on 2026-11-25 (approved by eon-desk under Lucca's standing 2026-11-13 delegation) by `eon-n588l`: every agy version is eligible; Runtime
   admits a Google read by its `/usage` report alone and runs no version
   preflight, and `eon doctor` names the version it finds.
-  Amended 2026-11-13 by `eon-o9f3h.4` under Lucca's approved eon-w31ps
-  decision: Google collection, shared scheduling and last-good retention.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): EONW v36.
+  Amended on 2026-11-13 (under Lucca's approved eon-w31ps decision) by `eon-o9f3h.4`: Google collection, shared scheduling and last-good retention.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): EONW v36.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for quota scope and provider failures.
   Amended on 2026-12-10 (decided under Lucca's delegation) by `eon-6anao`: the
   Google percent floors the shortest decimal that round-trips the parsed value,
@@ -5978,7 +5834,7 @@ popup or automatic tutorial launch.
   and owns the immutable rasters. Quota facts, layout, hover, accessibility and
   provider mechanisms remain under their existing contracts.
 
-- **Google amendment** (`eon-o9f3h`, approved by Lucca 2026-11-05):
+- Amended on 2026-11-05 (approved by Lucca) by `eon-o9f3h`: Google.
   Slices 1–4 supply the canonical Google fact/failure slots, CLI JSON
   projection, structured parser, exact selectors, collection, shared scheduling
   and retention. Slice 5 supplies Google chip presentation; slice 6 records
@@ -6157,20 +6013,17 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 ## EON-C28 — 1.x stability
 
 - **Status:** Planned (`eon-igae.1`, approved by Lucca 2026-10-20). It binds
-  from v1.0.0; 0.x releases make no stability promise. Amended on 2026-10-31
-  (approved by Lucca, relayed by eon-overseer) by `eon-c8ytm`: delegated
+  from v1.0.0; 0.x releases make no stability promise.
+  Amended on 2026-10-31 (approved by Lucca, relayed by eon-overseer) by `eon-c8ytm`: delegated
   lifecycle for older generations, newer list and trust values, and no
-  rewrite of `config.toml`. Amended on 2026-11-06 (approved by Lucca, relayed
-  by eon-overseer) by `eon-7cf0y.22` (S3): `eon window attach ID` presents an
-  older window. Amended on 2026-11-06 (approved by Lucca, relayed by
-  eon-overseer) by `eon-7cf0y.22` (S4): `eon config dir`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's 2026-11-06
-  rule) by `eon-7cf0y.17`: older 1.x generations are stopped with the Reserved
+  rewrite of `config.toml`.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3): `eon window attach ID` presents an
+  older window.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S4): `eon config dir`.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's 2026-11-06 rule) by `eon-7cf0y.17`: older 1.x generations are stopped with the Reserved
   Stop, whose bytes and the EONW prefix no 1.x release changes.
-  Amended on 2026-11-10 (approved by Lucca, relayed by eon-overseer) by
-  `eon-igae.17.1`: `eon-hx` exists only in packages that include Helix.
+  Amended on 2026-11-10 (approved by Lucca, relayed by eon-overseer) by `eon-igae.17.1`: `eon-hx` exists only in packages that include Helix.
 - **Consumer:** People, scripts and agents that use Eon 1.0 on x86_64 Linux on
   native Wayland and upgrade within 1.x.
 - **Trigger:** Installing a later 1.x release over 1.0 or another 1.x release.
@@ -6283,36 +6136,23 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Q1–Q8, every Q with its recommendation). `eon-agent-sidebar-yx8.6`
   implements the Runtime model; `eon-agent-sidebar-yx8.7` carries it over
   EONW; `eon-agent-sidebar-yx8.9` proves it on the installed product.
-  Amended on 2026-10-27 (approved by Lucca, relayed by eon-overseer) by
-  `eon-eon-attention-working-hides-finish-7df0`: newer work sees a finish.
-  Amended on 2026-10-27 (approved by Lucca, relayed by eon-overseer) by
-  `eon-agent-background-work-yte0`: waiting on background work.
-  Amended on 2026-10-29 (approved by Lucca, relayed by eon-overseer) by
-  `eon-agent-parity-a9g0.2`: the full record and quotas in CLI JSON.
-  Amended on 2026-10-29 (approved by Lucca, relayed by eon-overseer) by
-  `eon-ngwf.1`: the queue in order over EONW v25 and in CLI JSON.
-  Amended on 2026-10-29 (approved by Lucca, relayed by eon-overseer) by
-  `eon-ngwf.2`: `FocusAttention` across workspaces.
-  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by
-  `eon-ciwn.1`: EON-C39 exposes a stream of its changes.
-  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by
-  `eon-2kvr`: Seen needs native window focus.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): EONW v36.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S2): the attention queue's entries name their `session`; `eon
+  Amended on 2026-10-27 (approved by Lucca, relayed by eon-overseer) by `eon-eon-attention-working-hides-finish-7df0`: newer work sees a finish.
+  Amended on 2026-10-27 (approved by Lucca, relayed by eon-overseer) by `eon-agent-background-work-yte0`: waiting on background work.
+  Amended on 2026-10-29 (approved by Lucca, relayed by eon-overseer) by `eon-agent-parity-a9g0.2`: the full record and quotas in CLI JSON.
+  Amended on 2026-10-29 (approved by Lucca, relayed by eon-overseer) by `eon-ngwf.1`: the queue in order over EONW v25 and in CLI JSON.
+  Amended on 2026-10-29 (approved by Lucca, relayed by eon-overseer) by `eon-ngwf.2`: `FocusAttention` across workspaces.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-ciwn.1`: EON-C39 exposes a stream of its changes.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-2kvr`: Seen needs native window focus.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): EONW v36.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S2): the attention queue's entries name their `session`; `eon
   session --json`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-5g0e5`: `eon sidebar` and the sidebar's Hide button send
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-5g0e5`: `eon sidebar` and the sidebar's Hide button send
   `ToggleSidebar`.
-  Amended on 2026-11-10 (approved plan v5, relayed by eon-overseer) by
-  `eon-cq38r`: `SetSidebar` and disabled-sidebar action rules on EONW v39.
+  Amended on 2026-11-10 (approved plan v5, relayed by eon-overseer) by `eon-cq38r`: `SetSidebar` and disabled-sidebar action rules on EONW v39.
   Amended on 2026-11-19 (approved by eon-lead) by `eon-2kvr.2`:
   desktop notifications and sound hints for eligible attention episodes.
-  Amended on 2026-12-07 (approved by Lucca via eon-desk 00:33 BRT, and by
-  eon-desk under Lucca's delegation 10:51 BRT) by `eon-3872z`: startup
+  Amended on 2026-12-07 (approved by Lucca via eon-desk 00:33 BRT, and by eon-desk under Lucca's delegation 10:51 BRT) by `eon-3872z`: startup
   folder-trust and `--add-dir` dialog classification while no OSC 7501 record
   exists, and the `ORB-C4` synchronized-output watchdog note for in-flight
   `ReadVisible` probes.
@@ -6886,53 +6726,43 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 
 ## EON-C32 — Eon Bar items and order
 
-- **Status:** Partially proved on x86_64 Linux Wayland. Amended on 2026-10-31
-  (approved by Lucca, relayed by eon-overseer) by `eon-hjtns`: the CPU and RAM load
-  levels. Amended on 2026-10-31 (approved by Lucca, relayed by eon-overseer) by
-  `eon-d7itl`: the disk widget. Amended on 2026-10-31 (approved by Lucca,
-  relayed by eon-overseer) by `eon-wc119`: a leftover `show_version` loads as
-  an alias. Amended on 2026-10-31 (approved by Lucca, "ok" to options A and E,
-  recorded on the bead) by `eon-0oh9v`: the CPU label colours by the use it
-  shows, and its hover gives the average. Amended on 2026-11-03 (approved by
-  Lucca, relayed by eon-overseer) by `eon-369s`: the Eon icon leads the Eon Bar,
-  and the version label sits between Shortcuts and Close. Amended on 2026-11-06
-  (approved by Lucca, "B", relayed by eon-overseer) by `eon-e3a1z.1`: the version
-  label moves to the bottom hints bar's right end. Amended on 2026-11-06 (approved
-  by Lucca, "lets do it", relayed by eon-overseer) by `eon-e3a1z.2`: the clock moves
+- **Status:** Partially proved on x86_64 Linux Wayland.
+  Amended on 2026-10-31 (approved by Lucca, relayed by eon-overseer) by `eon-hjtns`: the CPU and RAM load
+  levels.
+  Amended on 2026-10-31 (approved by Lucca, relayed by eon-overseer) by `eon-d7itl`: the disk widget.
+  Amended on 2026-10-31 (approved by Lucca, relayed by eon-overseer) by `eon-wc119`: a leftover `show_version` loads as
+  an alias.
+  Amended on 2026-10-31 (approved by Lucca, "ok" to options A and E, recorded on the bead) by `eon-0oh9v`: the CPU label colours by the use it
+  shows, and its hover gives the average.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-369s`: the Eon icon leads the Eon Bar,
+  and the version label sits between Shortcuts and Close.
+  Amended on 2026-11-06 (approved by Lucca, "B", relayed by eon-overseer) by `eon-e3a1z.1`: the version
+  label moves to the bottom hints bar's right end.
+  Amended on 2026-11-06 (approved by Lucca, "lets do it", relayed by eon-overseer) by `eon-e3a1z.2`: the clock moves
   to the bottom hints bar's left end.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S2): `eon session --json`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-7cf0y.6`: the leading icon opens the Window menu; proven with an
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S2): `eon session --json`.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-7cf0y.6`: the leading icon opens the Window menu; proved with an
   isolated installed x86_64 Linux Wayland candidate on 2026-11-07.
-  Amended on 2026-11-07 (pre-approved by Lucca in
-  `eon-cpu-tooltip-detail-6mnd1`): the CPU temperature threshold keys. The
+  Amended on 2026-11-07 (pre-approved by Lucca) by `eon-cpu-tooltip-detail-6mnd1`: the CPU temperature threshold keys. The
   default warning level was observed on x86_64 Linux with
   `/nix/store/15bzkmhq6c5d28p9waj79f76sxg6w0s2-eon-0.1.21` at `8754407`, when
   it still coloured the whole chip. Changed thresholds and the critical level
   remain unproved.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-chip-grade-60-21mnn`: common notice, warning and critical percentage
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-chip-grade-60-21mnn`: common notice, warning and critical percentage
   levels for CPU, RAM and disk.
-  Amended 2026-11-13 by `eon-o9f3h.3` under Lucca's approved eon-w31ps
-  decision: exact Google selectors and lossless launch arguments.
-  Amended on 2026-11-13 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-wuau8.8`: the configured grades colour the capsule outline. It landed
+  Amended on 2026-11-13 (under Lucca's approved eon-w31ps decision) by `eon-o9f3h.3`: exact Google selectors and lossless launch arguments.
+  Amended on 2026-11-13 (approved by eon-overseer under Lucca's standing rule) by `eon-wuau8.8`: the configured grades colour the capsule outline. It landed
   in `c1b89205`. Its installed appearance is unproved: no package is recorded
   for render source `f1e37f1a0107a1326e5fc68fe34f3b927371536b`.
   The same render source passed the two-run local Tier 2 render gate
   on 2026-11-14 (`eon-wuau8.8` proof).
-  Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation,
-  child bead comment at 04:24 UTC) by `eon-gpu-widget-eon-bar-ri16.1`: NVIDIA
+  Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation, child bead comment at 04:24 UTC) by `eon-gpu-widget-eon-bar-ri16.1`: NVIDIA
   `gpu` and active-gated shared query cadence. The 09:28 UTC
   overseer decision makes GPU opt-in pending power proof (`eon-9wewk`). The 04:26 UTC
   INBOX relay adds `gpu_interval_seconds` for NVIDIA's driver-specific idle
   timer. **GPU amendment proof pending; existing proof does not cover it.**
-  Amended on 2026-11-14 by `eon-wuau8.9`: Lucca via eon-desk: "A is too noisy",
-  then "C" (2026-11-14); amendment text approved by eon-overseer under Lucca's
-  standing delegation. Grades colour a right-aligned dot; the neutral capsule
+  Amended on 2026-11-14 (Lucca via eon-desk: "A is too noisy", then "C" (2026-11-14); amendment text approved by eon-overseer under Lucca's standing delegation) by `eon-wuau8.9`. Grades colour a right-aligned dot; the neutral capsule
   outline turns red only at critical. It landed in `701af557`. Its installed
   appearance is unproved: `eon-wuau8.9` reports 1x and 2x captures on 2026-11-14
   but records no package for render source
@@ -6942,7 +6772,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   r1 absolute gate was waived by eon-overseer (`eon-4porr`), not passed here.
   Amended on 2026-12-01 (approved by eon-desk, item 20) by `eon-28737`: NVIDIA cooldown scope.
   Amended on 2026-12-06 (approved by Lucca under `eon-57jc3`) by `eon-57jc3.1`: the leftover `show_version` alias is removed.
-  Amended on 2026-12-11 by eon-w958v (approved under the owner's delegation): a disk_path containing NUL fails at configuration load.
+  Amended on 2026-12-11 (approved under the owner's delegation) by `eon-w958v`: a disk_path containing NUL fails at configuration load.
 - **Consumer:** Full-Eon session users.
 - **Trigger:** A full-Eon window opens, reopens, or accepts an EON-C11 reload.
 - **Result:** `[bar] widgets` is an ordered list of unique names from
@@ -7163,8 +6993,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 
 ## EON-C33 — Several sessions in one window
 
-- **Amendment 2026-11-12:** `eon-agent-parity-a9g0.1.4`, approved by
-  eon-overseer under Lucca's standing rule: session IDs cannot retarget after
+- Amended on 2026-11-12 (approved by eon-overseer under Lucca's standing rule) by `eon-agent-parity-a9g0.1.4`: session IDs cannot retarget after
   supervisor recovery; EON-C15 owns the allocation ranges.
 
 - **Status:** Partially proved on x86_64 Linux Wayland. Approved by Lucca on 2026-10-22
@@ -7179,29 +7008,22 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   `eon-workspace-switching-shn4.8` implements attention across workspaces,
   the picker's order and needs-input marker, and the label's badge on EONW
   v22.
-  Amended on 2026-10-29 (approved by Lucca, relayed by eon-overseer) by
-  `eon-ngwf.2`: `FocusAttention` across workspaces.
+  Amended on 2026-10-29 (approved by Lucca, relayed by eon-overseer) by `eon-ngwf.2`: `FocusAttention` across workspaces.
   Amended on 2026-11-04 (approved by Lucca) by `eon-p7omw`: Ctrl+X in the
   picker closes the highlighted workspace.
-  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-vhhon`: the picker's own key confirms the highlighted row.
-  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-hbpkq`: Alt+Shift+1..9 and Alt+Shift+0 show the workspace at
-  list position N. Amended on 2026-11-06 (approved by Lucca, relayed by
-  eon-overseer) by `eon-7cf0y.22` (S3): workspace and window close follow `eon
+  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing rule) by `eon-vhhon`: the picker's own key confirms the highlighted row.
+  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing rule) by `eon-hbpkq`: Alt+Shift+1..9 and Alt+Shift+0 show the workspace at
+  list position N.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3): workspace and window close follow `eon
   window stop`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): session IDs `sN`, `[session] number_keys`,
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): session IDs `sN`, `[session] number_keys`,
   `[popups.sessions]`, `ambiguous-session` and `session-limit`; the final close
   says it closes the session.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S2): `eon session ls` and `eon session
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S2): `eon session ls` and `eon session
   new|switch|rename|close`, SESSION, the Commands entries say session.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): the heading names sessions, and its prose says session
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): the heading names sessions, and its prose says session
   for the product concept.
-  Quoted amendment direction approved on 2026-11-08 by Lucca
-  ("2 we fix and push", relayed by eon-overseer) for `eon-remote-workspaces-52i4.5`:
+  Amended on 2026-11-08 (quoted direction approved by Lucca, "2 we fix and push", relayed by eon-overseer) by `eon-remote-workspaces-52i4.5`:
   Close, natural terminal exit and empty-session pruning remove only current
   window membership and retain registrations. Disconnect and reconnect to the
   same supervisor preserve the `sN`/persistent-ID mapping. After a supervisor
@@ -7212,14 +7034,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   that recovered work. No replacement terminal starts to compensate for a
   registry failure. This neither infers old groups/layouts nor expands EON-C15
   recovery guarantees.
-  Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
+  Amended on 2026-11-26 (approved by eon-desk) by `eon-u788h`:
   the session label is read-only and previews the picker shortcut. See
   VEN-C21 for the hover, click and capture evidence. The installed run of
   `eon-u788h` records no package, so the installed behavior of the label is
   unproved.
-  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
-  Rex API comparison, exact text approved under the owner's delegation on
-  2026-12-11): A stale ID cannot resolve as a display name.
+  Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: A stale ID cannot resolve as a display name.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed targeting proof remains open.
 - **Consumer:** One full-Eon user, or an agent working for them, who keeps
@@ -7481,21 +7301,17 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 
 ## EON-C35 — Reading a terminal from the CLI
 
-- **Status:** Proven on x86_64 Linux Wayland. Approved by Lucca on 2026-10-30
-  in the merged text of `eon-agent-parity-a9g0.14`; its `terminal-unavailable`
-  and exit 4 failures amended by Lucca on 2026-10-31 ("agreed", then "ok" for
-  the narrowed exit 4, relayed by eon-overseer, `eon-agent-parity-a9g0.19`).
+- **Status:** Proved on x86_64 Linux Wayland. Approved by Lucca on 2026-10-30
+  in the merged text of `eon-agent-parity-a9g0.14`.
+  Amended on 2026-10-31 (approved by Lucca, "agreed", then "ok" for the narrowed exit 4, relayed by eon-overseer) by `eon-agent-parity-a9g0.19`: its `terminal-unavailable` and exit 4 failures.
   `eon-agent-parity-a9g0.16` implements the Runtime's EONW v26 read and the
   setting, `eon-agent-parity-a9g0.17` the command.
-  `eon pane history` amended by Lucca on 2026-11-05 ("yyes", relayed by
-  eon-overseer, `eon-u5bvd.1` record 03); `eon-u5bvd.3` implements it on
-  EONW v33, and `eon-u5bvd.5` its `--edit` on EONW v34. Amended on 2026-11-06
-  (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3):
+  Amended on 2026-11-05 (approved by Lucca, "yyes", relayed by eon-overseer, `eon-u5bvd.1` record 03) by `eon-u5bvd.3`: `eon pane history`. `eon-u5bvd.3` implements it on
+  EONW v33, and `eon-u5bvd.5` its `--edit` on EONW v34.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3):
   `--generation` is removed.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S2): the target names its `session`; `eon session --json`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S2): the target names its `session`; `eon session --json`.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
   Amended on 2026-12-01 (approved by eon-desk, item 19) by `eon-28737`: exit-4 supervisor error codes.
 - **Consumer:** An agent or script running as the person's user, in an Eon
   terminal or outside one.
@@ -7722,8 +7538,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 
 ## EON-C36 — Sending input to a terminal from the CLI
 
-- **Amendment (2026-11-14):** `eon-81emk`, approved by eon-overseer under
-  Lucca's delegation (INBOX 08:26:11Z):
+- Amended on 2026-11-14 (approved by eon-overseer under Lucca's delegation (INBOX 08:26:11Z)) by `eon-81emk`:
 
   TARGET additionally accepts the literal `focused`, an explicit opt-in to
   the person's keyboard-focused terminal in the selected Eon window. Runtime
@@ -7751,29 +7566,21 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   `eon-pane-send-key-vlgu0` and `eon-0um2b` are Planned until proved;
   paste, `--enter`, typing refusal and `focused` keep their proof below).
   Approved by Lucca on 2026-10-30
-  in the merged text of `eon-agent-parity-a9g0.14`; its `terminal-unavailable`
-  and exit 4 failures amended by Lucca on 2026-10-31 ("agreed", then "ok" for
-  the narrowed exit 4, relayed by eon-overseer, `eon-agent-parity-a9g0.19`).
+  in the merged text of `eon-agent-parity-a9g0.14`.
+  Amended on 2026-10-31 (approved by Lucca, "agreed", then "ok" for the narrowed exit 4, relayed by eon-overseer) by `eon-agent-parity-a9g0.19`: its `terminal-unavailable` and exit 4 failures.
   `eon-agent-parity-a9g0.16` implements the Runtime's EONW v26 send and the
   settings, and carries the Enter delay in its reply;
   `eon-agent-parity-a9g0.18` the command, which waits that delay before it
   sends Enter.
-  Typing refusal and `--force` amended on 2026-11-04, approved as drafted by
-  eon-overseer under Lucca's standing rule, carrying out his “approve” of
-  EONW v32 (`eon-buys1.2`). The amendment's proof is recorded in that bead.
-  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by
-  `eon-7cf0y.22` (S3): `--generation` is removed.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S2): the target names its `session`; `eon session --json`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-12-07 by `eon-jp8kd`. Owner Lucca scoped it on 2026-12-06
+  Amended on 2026-11-04 (approved as drafted by eon-overseer under Lucca's standing rule, carrying out his “approve” of EONW v32) by `eon-buys1.2`: Typing refusal and `--force`. The amendment's proof is recorded in that bead.
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3): `--generation` is removed.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S2): the target names its `session`; `eon session --json`.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-12-07 (approved by Lucca, relayed by eon-desk, per the bead) by `eon-jp8kd`. Owner Lucca scoped it on 2026-12-06
   in pre-beta breaking-change audit `eon-g2x6p` SHOULD #7. Agents can identify
   when a retry may duplicate input. Estimated net cost is 38 Rust production,
   91 Rust test, 8 fixture and 18 documentation lines.
-  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
-  Rex API comparison, exact text approved under the owner's delegation on
-  2026-12-11): a live pre-v52 owner refuses pane send before any
+  Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: a live pre-v52 owner refuses pane send before any
   input is sent. Estimated shared Rust LOC: Child B, +362 production /
   +288 test. Typed send guard and mixed-version refusal proof remains open.
 - **Consumer:** An agent or script running as the person's user, in an Eon
@@ -8074,26 +7881,23 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 
 - **Status:** Planned (`eon-c8ytm`, approved by Lucca 2026-10-31, relayed by
   eon-overseer). It binds from the announcement: v0.2.0 (the beta
-  announcement). Amended on 2026-11-07 (approved by
-  eon-overseer under Lucca's 2026-11-06 rule) by `eon-7cf0y.17`: older
+  announcement).
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's 2026-11-06 rule) by `eon-7cf0y.17`: older
   generations are stopped with the Reserved Stop.
   Amended on 2026-12-06 (approved by Lucca under `eon-57jc3`) by `eon-57jc3.1`: the migration floor resets to v0.2.0, the
   first beta; pre-beta aliases, renamed-table tombstones and their fixtures
   are removed.
-  Amended on 2026-12-07 (approved by Lucca via eon-desk 12:59 BRT) by
-  `eon-tmw1a` (owner: Lucca, 2026-12-06, pre-beta breaking-change audit
+  Amended on 2026-12-07 (approved by Lucca via eon-desk 12:59 BRT) by `eon-tmw1a` (owner: Lucca, 2026-12-06, pre-beta breaking-change audit
   `eon-g2x6p` MUST #1): stability tiers, the deprecation rule and the v0.2.0
   compatibility fixture. User value: from v0.2.0, people, scripts and agents
   can tell what they can build on, get a deprecation window before a stable
   interface goes, and an accidental break fails CI before it ships. Cost: 20
   production lines (6 Rust help-text lines, 14 Nix), 49 Rust test lines with
   a 104-line fixture, and 95 documentation lines.
-  Amended on 2026-12-07 (approved by Lucca via eon-desk 12:59 BRT) by
-  `eon-zj0fh` (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p`
+  Amended on 2026-12-07 (approved by Lucca via eon-desk 12:59 BRT) by `eon-zj0fh` (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p`
   MUST #5): built-in popups stay out of the `user-` namespace and within 16
   entries, and the fixture pins them. User value and cost: see EON-C10.
-  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
-  `eon-9ef7p.2`: ORB-C19's standalone Orbit interfaces are experimental. User
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by `eon-9ef7p.2`: ORB-C19's standalone Orbit interfaces are experimental. User
   value: outside apps can embed Orbit on a named tier. Cost of this amendment:
   documentation only.
   Confirmed on 2026-12-21 by eon-desk for `eon-0w5w1`, with no change to this
@@ -8205,32 +8009,22 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Slice 2a (`eon-remote-workspaces-52i4.5`, Yu Sun's PR #6) implemented it in
   Eon 0.1.22. The remote plan and acceptance matrix are in
   [`REMOTE-WORKSPACES.md`](REMOTE-WORKSPACES.md).
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): session IDs `sN`.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): its prose says session for the product concept.
-  Amended on 2026-11-08 (approved by Lucca, "2 we fix and push" and "ok",
-  relayed by eon-overseer) by `eon-remote-workspaces-52i4.5`: recovery stays
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): session IDs `sN`.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-11-08 (approved by Lucca, "2 we fix and push" and "ok", relayed by eon-overseer) by `eon-remote-workspaces-52i4.5`: recovery stays
   usable through a registry failure, registry work does not hold the
   supervisor's control loop, and startup and recovery registration retry a
   busy registry for up to two seconds.
-  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing
-  rule) by `eon-remote-workspaces-52i4.4`: restated as current behavior after
+  Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-remote-workspaces-52i4.4`: restated as current behavior after
   slice 2a landed, naming the registry's format, the outcomes of a mutation
   and the limits that remain. No behavior changed.
-  Amended on 2026-11-28 (approved by Lucca, relayed by eon-lead) by
-  `eon-bq146`: an explicit command sets an invalid registry aside, and its
+  Amended on 2026-11-28 (approved by Lucca, relayed by eon-lead) by `eon-bq146`: an explicit command sets an invalid registry aside, and its
   failures name the failing path.
-  Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit
-  `eon-g2x6p` MUST #3; approved by Lucca on 2026-12-07; user value:
-  versioned object root for registry listing and lookup; LOC cost: shared with
-  `eon-bilf4`, Rust +252 prod / +257 test, Doc +100) by `eon-bilf4`: CLI JSON
+  Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p` MUST #3; approved by Lucca on 2026-12-07; user value: versioned object root for registry listing and lookup; LOC cost: shared with `eon-bilf4`, Rust +252 prod / +257 test, Doc +100) by `eon-bilf4`: CLI JSON
   for `eon session registry [ID]` and `set-aside` follows EON-C10's versioned
   roots (`{"schema_version":1,"registrations":[...]}` for list,
   `schema_version: 1` on single-ID and `set-aside` objects).
-  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
-  Rex API comparison, exact text approved under the owner's delegation on
-  2026-12-11): One typed ID addresses the same registration.
+  Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: One typed ID addresses the same registration.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed projection proof remains open.
 - **Consumer:** Local Eon session clients and the host's ID-targeted session
@@ -8439,65 +8233,54 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Runtime event projection, `eon-ciwn.6` the EONW v30 codec, `eon-ciwn.7`
   the supervisor subscriptions and `eon-ciwn.8` `eon events`.
   `eon-ciwn.9` implemented `eon pane wait`.
-  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by
-  `eon-ciwn.6`: a snapshot's tabs cross as `TABS` messages, and tab and pane
-  events carry the order of tabs and columns. Amended on 2026-11-03
-  (approved by Lucca, relayed by eon-overseer) from `eon-ciwn.5`: the
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-ciwn.6`: a snapshot's tabs cross as `TABS` messages, and tab and pane
+  events carry the order of tabs and columns.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-ciwn.5`: the
   workspace tab count is derived, the stream's busy list is uncapped and
   busy events carry `name`, and attention and busy events follow a terminal
-  between popup and pane. Amended on 2026-11-03 (approved by Lucca, relayed
-  by eon-overseer) by `eon-ciwn.5`: applying events rebuilds state only for
+  between popup and pane.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-ciwn.5`: applying events rebuilds state only for
   streams without filters or filtered only by `--tab` or `--kind`, and the
-  `queue` event is also sent when an entry's state changes. Amended on
-  2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-ciwn.5`: a
+  `queue` event is also sent when an entry's state changes.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-ciwn.5`: a
   `--tab` stream does not rebuild workspace-wide values, and the text says
-  which kinds a stream admits for rebuilding. Amended on 2026-11-03
-  (approved by Lucca, relayed by eon-overseer) by `eon-ciwn.7`: output has
+  which kinds a stream admits for rebuilding.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-ciwn.7`: output has
   moved when the subscriber has read at least one write unit of up to 4 KiB
-  since the last check. Amended on 2026-11-03 (approved by Lucca, relayed by
-  eon-overseer) by `eon-ciwn.11`: the retained events are bounded by 8 MiB
-  as well as by 1024 events. Amended on 2026-11-04 (approved by eon-overseer
-  under Lucca's standing approval for this fix) by `eon-61efs.1`: Venus
+  since the last check.
+  Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by `eon-ciwn.11`: the retained events are bounded by 8 MiB
+  as well as by 1024 events.
+  Amended on 2026-11-04 (approved by eon-overseer under Lucca's standing approval for this fix) by `eon-61efs.1`: Venus
   subscribes to learn of workspace changes promptly, and the events of a
   change caused by an EONW action are written before that action's reply.
-  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by
-  `eon-7cf0y.22` (S3): `--generation` is removed.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S1): session IDs `sN` and `ambiguous-session`; EONW v36.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S2): `--session SESSION`, the `session` kind and its
+  Amended on 2026-11-06 (approved by Lucca, relayed by eon-overseer) by `eon-7cf0y.22` (S3): `--generation` is removed.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): session IDs `sN` and `ambiguous-session`; EONW v36.
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S2): `--session SESSION`, the `session` kind and its
   `session-created`, `session-renamed`, `session-closed` and `session-shown`
   events, and `sessions` and `session` in the stream's JSON.
-  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
-  by `eon-30skm` (S3): the heading names session events, and its prose says
+  Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): the heading names session events, and its prose says
   session for the product concept.
-  Quoted amendment direction approved on 2026-11-08 by Lucca
-  ("2 we fix and push", relayed by eon-overseer) for `eon-remote-workspaces-52i4.5`:
+  Amended on 2026-11-08 (quoted direction approved by Lucca, "2 we fix and push", relayed by eon-overseer) by `eon-remote-workspaces-52i4.5`:
   EONW v40 initial and gap snapshots and session events carry the same
   local-handle/persistent-ID mapping and `registration_error` as ordinary
   inspection, including a null ID for an unregistered recovered member.
   Confirming registration for an already published recovered member emits
   `session-registered` with its local handle and confirmed ID. Registry presence
   alone never denotes live membership or recoverability.
-  Amendment approved on 2026-11-08 by Lucca
-  ("ok", relayed by eon-overseer) for `eon-remote-workspaces-52i4.5`: a failed registration
+  Amended on 2026-11-08 (approved by Lucca, "ok", relayed by eon-overseer) by `eon-remote-workspaces-52i4.5`: a failed registration
   emits `session-registration-failed` with its diagnostic so subscribers also
   see the failure state. A Registered event requires a confirmed ID, and a
   RegistrationFailed event requires a diagnostic.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for subscriptions.
-  Amended on 2026-12-07 by `eon-z0w0p`; owner, approval, user value and
-  shared cost are recorded in EON-C23.
+  Amended on 2026-12-07 (owner and approval recorded in EON-C23) by `eon-z0w0p`. User value and shared cost are recorded in EON-C23.
   Amended on 2026-12-07 (approved by Lucca via eon-desk) by `eon-ciwn.9`:
-  `pane wait`'s `done` outcome is renamed `settled`. EON-C39 `settled`
-  amendment approved under the owner's delegation, 2026-12-10 (`eon-ciwn.9`):
-  under `--until settled`, the target's pane or popup closing while the
-  window runs counts as settled. EON-C39 `closed` field amendment approved
-  under the owner's delegation, 2026-12-10 (`eon-ciwn.9`): the `attention`
-  event a close sends carries `closed`. EON-C39 `eon pane wait` experimental
-  tier approved by the owner, 2026-12-10 (`eon-ciwn.9`).
-  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
-  Rex API comparison, exact text approved under the owner's delegation on
-  2026-12-11): Event filters reuse typed session targeting.
+  `pane wait`'s `done` outcome is renamed `settled`.
+  Amended on 2026-12-10 (approved under the owner's delegation) by `eon-ciwn.9`: EON-C39 `settled`. Under `--until settled`, the target's pane or popup closing while the
+  window runs counts as settled.
+  Amended on 2026-12-10 (approved under the owner's delegation) by `eon-ciwn.9`: EON-C39 `closed` field. The `attention`
+  event a close sends carries `closed`.
+  Amended on 2026-12-10 (approved by the owner) by `eon-ciwn.9`: EON-C39 `eon pane wait` experimental tier.
+  Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: Event filters reuse typed session targeting.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed filter proof remains open.
 - **Consumer:** An agent or script running as the person's user, in an Eon
@@ -8821,15 +8604,13 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   `eon-eon-agent-lr8sx.22`), approved on 2026-11-07 by Lucca ("i agree",
   recorded on the parent epic at 17:23Z), following the delegated review
   recorded in `eon-eon-agent-lr8sx.1`.
-  Amended on 2026-11-12 (approved by Lucca's "you decide" over eon-desk's
-  yes, relayed by eon-overseer) by `eon-eon-agent-lr8sx.22`, comment 7406.
+  Amended on 2026-11-12 (approved by Lucca's "you decide" over eon-desk's yes, relayed by eon-overseer) by `eon-eon-agent-lr8sx.22`, comment 7406.
   Lucca removed the v0.2.0-cut hold on 2026-11-12
   ("remove this rule / add eon agent to the queue", relayed by eon-desk).
   Slices retain their actual prerequisites and contract-approval gates;
   runtime proof is pending.
 
-  Amended on 2026-11-13: the first delivered form of `eon agent` is rota's
-  code moved unchanged into the Eon workspace (`eon-eon-agent-lr8sx.27`).
+  Amended on 2026-11-13 (approved by eon-overseer under Lucca's delegation, per the bead) by `eon-eon-agent-lr8sx.27`: the first delivered form of `eon agent` is rota's code moved unchanged into the Eon workspace.
   Until the clean-port slices (`.2` to `.16`, deferred) land, `eon agent`
   keeps rota's commands, arguments, output, exit codes, decision records and
   admission rules exactly, rather than the Trigger and Result text below;
@@ -8841,11 +8622,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   resume behavior without a prompt argument. Other moved CLI behavior is
   unchanged. It reads quota from Eon's own facts in process (`.29`). The Trigger and Result below stay the
   later target; each deferred slice, when picked up, is rewritten as an
-  improvement on the moved code. Proven clauses are only those the move's
+  improvement on the moved code. Proved clauses are only those the move's
   beads prove.
 
-  Amended on 2026-11-19 by `eon-ots4r` (bounded stale fallback, approved by
-  Lucca 2026-11-19 via eon-desk): clause 3 below. It is proved by
+  Amended on 2026-11-19 (bounded stale fallback, approved by Lucca 2026-11-19 via eon-desk) by `eon-ots4r`: clause 3 below. It is proved by
   `readings` unit tests (`stale_needs_a_newer_claude_failure`,
   `freshness_admits_a_stale_reading_only_under_thirty_minutes`,
   `a_stale_reading_still_enforces_limits`,
@@ -8854,14 +8634,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   `native_quota_store_admits_one_launch_on_a_stale_claude_reading`; that
   bead's commit is its revision.
 
-  Amended on 2026-11-20 by `eon-eon-agent-lr8sx.39.3` (approved by eon-lead
-  under Lucca's delegation): clause 6 below is replaced. It is proved by
+  Amended on 2026-11-20 (approved by eon-lead under Lucca's delegation) by `eon-eon-agent-lr8sx.39.3`: clause 6 below is replaced. It is proved by
   `tests/projects.rs` and the `projects::tests`, `command::tests` and
   `readings::guard_tests` unit tests in `eon/crates/eon-agent`; that bead's
   commit is its revision.
 
-  Amended on 2026-11-20 by `eon-eon-agent-lr8sx.39.4` (approved by eon-lead
-  under Lucca's delegation): clause 7's waiting and exit codes and the popup
+  Amended on 2026-11-20 (approved by eon-lead under Lucca's delegation) by `eon-eon-agent-lr8sx.39.4`: clause 7's waiting and exit codes and the popup
   exit text below take effect, proved by `tests/wait.rs` and the
   `wait::tests` unit tests in `eon/crates/eon-agent`; that bead's commit is
   its revision. Clause 7's `--pane` forwarding stays pending with `.39.8`.
@@ -8872,9 +8650,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   and the bead's isolated Linux profile runs prove those surfaces. The
   bead's commit is its revision.
 
-  Amended on 2026-11-17 (`eon-eon-agent-lr8sx.39`; approved by eon-lead
-  under Lucca's delegation; its policy clauses carry Lucca's 2026-11-16
-  rules). Each clause takes effect when the named child lands and is proven
+  Amended on 2026-11-17 (approved by eon-lead under Lucca's delegation; its policy clauses carry Lucca's 2026-11-16 rules) by `eon-eon-agent-lr8sx.39`. Each clause takes effect when the named child lands and is proved
   only by that child's proof; until then the moved behavior above stands.
 
   1. **Core and host** (`.39.1`). The managed-agent core is the `rota`
@@ -9025,16 +8801,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
      only on registration failure), and prints the pane ID on stdout, or with
      `--json` `{"pane", "tab", "name", "bead"}` (`"bead": null` when omitted).
 
-  Amended on 2026-12-06 by `eon-4q2ww` (clauses 5 and 9 approved by chief of
-  staff via eon-desk on 2026-12-04 with the inner-hold pane-close condition,
-  and reconciled by chief of staff on 2026-12-06 with the private
-  state-directory pre-validation, synchronized precheck refresh/logging, and
-  indeterminate create-timeout guarantees): Phase A unit, mock, and binary
+  Amended on 2026-12-06 (clauses 5 and 9 approved by chief of staff via eon-desk on 2026-12-04 with the inner-hold pane-close condition, and reconciled by chief of staff on 2026-12-06 with the private state-directory pre-validation, synchronized precheck refresh/logging, and indeterminate create-timeout guarantees) by `eon-4q2ww`: Phase A unit, mock, and binary
   checks in `pane::tests`, `launch::tests`, `cli::tests`, `config::tests`,
   `command::tests` (`eon/crates/eon-agent`) and `eon/crates/eon/tests/agent.rs`
   verify the in-repo implementation at this bead's commit; live installed
   acceptance against a running Eon supervisor remains pending Phase B
-  post-landing cutover (not yet marked `Proven`).
+  post-landing cutover (not yet marked `Proved`).
 
   **Fleet profile** (Lucca, 2026-11-16 and 2026-11-17; configuration, not
   code). Claude accounts are tried in configured order, sclaude then uclaude,
@@ -9047,9 +8819,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   floor rather than a pacing target. Lead launches are exempt. The core keeps
   these limits configurable; changing this profile is Lucca's call.
 
-  Amended on 2026-12-04 by `eon-9kowd` (approved by chief of staff via
-  eon-desk on 2026-12-04 at 16:55 BRT, with option (a) ruling on 2026-12-04
-  at 21:50 BRT): clause 10 below takes effect with `eon-9kowd`, proved by
+  Amended on 2026-12-04 (approved by chief of staff via eon-desk on 2026-12-04 at 16:55 BRT, with option (a) ruling on 2026-12-04 at 21:50 BRT) by `eon-9kowd`: clause 10 below takes effect with `eon-9kowd`, proved by
   `command::tests`, `config::tests`, `launch::tests`, `tests/launch.rs` and
   `tests/run.rs` in `eon/crates/eon-agent`; that bead's commit is its
   revision.
@@ -9077,11 +8847,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       (`launch --role`, `run --role` and configuration; duplicate canonical
       and alias keys in a role-keyed configuration table exit 2).
 
-  Amended on 2026-11-17, **Standalone rota distribution**
-  (`eon-eon-agent-lr8sx.40`; approved by eon-lead under Lucca's delegation;
-  publishing rota is a v0.2.0 beta gate, Lucca 2026-11-17). Each clause takes
-  effect when the named child lands and is proven only by that child's
-  proof; the published crate is proven by the candidate proof on the beta
+  Amended on 2026-11-17 (approved by eon-lead under Lucca's delegation; publishing rota is a v0.2.0 beta gate, Lucca 2026-11-17) by `eon-eon-agent-lr8sx.40`: **Standalone rota distribution**. Each clause takes
+  effect when the named child lands and is proved only by that child's
+  proof; the published crate is proved by the candidate proof on the beta
   cut commit (`.40.10`) and the post-publish check (`.40.11`). For the
   standalone crate, these clauses replace the Boundary's "Full Eon only" and
   "Platform support remains exactly EON-C7's status", which keep governing
@@ -9225,8 +8993,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   they differ from this delivered behavior.
   Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-grp8v`: the gate for clause 7's pane forwarding and clause 9.
 
-  Amended on 2026-12-04 (approved by chief of staff, option 2, 18:13 BRT;
-  guarantee (a) clarified 20:14 BRT) by `eon-if7rp.18`: **Structured request
+  Amended on 2026-12-04 (approved by chief of staff, option 2, 18:13 BRT; guarantee (a) clarified 20:14 BRT) by `eon-if7rp.18`: **Structured request
   inbox**.
   - **Boundary:** Fleet-only, Linux-only (inside Linux-only `rota-cli`; Eon's
     macOS build is unaffected), hidden from user `--help` (`rota --help` and
@@ -9280,9 +9047,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     idempotent retry deduplication so concurrent writers never overwrite each
     other.
 
-  Amended on 2026-12-07 by `eon-nutr6` (owner: Lucca, 2026-12-06,
-  pre-beta breaking-change audit `eon-g2x6p` MUST #6; approved by Lucca on
-  2026-12-07, relayed by eon-desk, with eon-chief's wording fix): **Stability
+  Amended on 2026-12-07 (owner: Lucca, 2026-12-06, pre-beta breaking-change audit `eon-g2x6p` MUST #6; approved by Lucca on 2026-12-07, relayed by eon-desk, with eon-chief's wording fix) by `eon-nutr6`: **Stability
   tiers**. User value: from v0.2.0, people and scripts can tell which agent
   surfaces they can build on and which may change under them. Cost: 12
   production and 7 test Rust lines (one `--help`-only host line), one golden
@@ -9635,21 +9400,15 @@ reference to existing pane creation, not by the unapproved targeting beads.
   `--prefix` for Check are implemented (`eon-update-button-f10d1.6`);
   direct `--install`, `updates.bundle_prefix` and `updates.allowed_signers`
   are implemented (`eon-update-button-f10d1.7`).
-  Amended on 2026-11-11 (approved by Lucca, relayed by eon-overseer) by
-  `eon-igae.17.4`: Nix profile updates retain `default` or `no-helix`.
-  Amended on 2026-11-13 (approved by eon-overseer under Lucca's delegation)
-  by `eon-jbshk`: untargeted in-window package maintenance uses external
+  Amended on 2026-11-11 (approved by Lucca, relayed by eon-overseer) by `eon-igae.17.4`: Nix profile updates retain `default` or `no-helix`.
+  Amended on 2026-11-13 (approved by eon-overseer under Lucca's delegation) by `eon-jbshk`: untargeted in-window package maintenance uses external
   PATH's `eon`, with a one-hop guard and independent build locators.
-  Amended on 2026-11-19 (approved by the lead under Lucca's standing
-  delegation) by `eon-6zoxr`: read-only local diagnostics.
+  Amended on 2026-11-19 (approved by the lead under Lucca's standing delegation) by `eon-6zoxr`: read-only local diagnostics.
   Amended on 2026-12-01 (approved by eon-desk, item 3) by `eon-28737`: direct-install prefix checks.
-  Amended on 2026-12-12 by `eon-zbsip` (approved under the owner's delegation,
-  2026-12-12): `updates.*` settings reject decoded NUL bytes with
+  Amended on 2026-12-12 (approved under the owner's delegation, 2026-12-12) by `eon-zbsip`: `updates.*` settings reject decoded NUL bytes with
   `invalid-configuration`.
-  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
-  `eon-0w5w1`: the receipt of a local Atuin composition.
-  Amended on 2026-12-21 (approved by eon-desk [eon-strict-identity]) by
-  `eon-nxbqb`: the official repository is `eonterm/eon` only. Entries from
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by `eon-0w5w1`: the receipt of a local Atuin composition.
+  Amended on 2026-12-21 (approved by eon-desk [eon-strict-identity]) by `eon-nxbqb`: the official repository is `eonterm/eon` only. Entries from
   before the transfer need one manual re-selection.
 - **Consumer:** A person or local agent acting as that person, using full
   Eon's product CLI or its future Commands/menu action to inspect or update
@@ -10277,13 +10036,7 @@ reference to existing pane creation, not by the unapproved targeting beads.
   guarded run/list/reconcile precedes watch, priority and full quiet commands;
   unimplemented surfaces/defaults remain explicitly Planned, never advertised
   as available. Existing quiet protection is preserved at live cutover.
-  Amendment approved by eon-desk under Lucca's standing delegation on
-  2026-11-14, relayed by eon-overseer in INBOX 2026-11-14T17:37:51Z
-  (recorded approval time approximately 17:45Z): “auto-decide. i only decide
-  major stuff” (2026-11-13), for the bead Lucca approved with “4core is fine”
-  and “go ahead” (2026-11-14).
-
-  Amendment for eon-eon-agent-lr8sx.30: opt-in Boat build execution is
+  Amended on 2026-11-14 (approved by eon-desk under Lucca's standing delegation, relayed by eon-overseer in INBOX 2026-11-14T17:37:51Z, recorded approval time approximately 17:45Z; “auto-decide. i only decide major stuff” (2026-11-13), for the bead Lucca approved with “4core is fine” and “go ahead” (2026-11-14)) by `eon-eon-agent-lr8sx.30`: opt-in Boat build execution is
   first delivered through the moved `eon agent slot run` and `eon agent slot ls`
   commands and their `agent.toml` slot configuration. This does not deliver the
   planned `eon slot` commands, canonical host-policy configuration, host guard,
@@ -10291,15 +10044,12 @@ reference to existing pane creation, not by the unapproved targeting beads.
   apply to that delivered route; its existing local admission and quiet policy
   remain in force. Each route's availability and proof are recorded in its own
   Proof/Open proof entries.
-  Local delegation/source-match amendment approved by eon-lead under Lucca's standing rule
-  on 2026-11-16 (INBOX20:36:52Z), exact bead/23 text after Opus approval.
+  Amended on 2026-11-16 (approved by eon-lead under Lucca's standing rule, INBOX20:36:52Z, exact bead/23 text after Opus approval) by `eon-eon-agent-lr8sx.30`: local delegation/source-match.
 
-  Amendment for eon-klt8h.1 (qualified bootstrap-image pin, cold-only starts,
-  image-based machine selection) approved by eon-lead on 2026-11-20 (INBOX
-  02:18:45Z), exact bead/contract-proposal.md text.
+  Amended on 2026-11-20 (approved by eon-lead, INBOX 02:18:45Z, exact bead/contract-proposal.md text) by `eon-klt8h.1`: qualified bootstrap-image pin, cold-only starts, image-based machine selection.
 
-  Amendment for eon-r8hjf defines the prepaid compute budget for the existing
-  Boat route. Its bead records approval and exact-tree proof.
+  Amended on 2026-11-25 (approved by eon-desk under the contract-text delegation, comment 8860) by `eon-r8hjf`: defines the prepaid compute budget for the existing
+  Boat route. Its bead records exact-tree proof.
 - **Consumer:** A person or cooperating local agent running a heavy foreground
   command, in any project or terminal, under the same operating-system user.
 - **Trigger:**
@@ -10588,8 +10338,7 @@ reference to existing pane creation, not by the unapproved targeting beads.
 - **Status:** Planned (approved by eon-overseer under Lucca's delegation,
   2026-11-12T23:17:46Z; eon-s0oj.1). The schema clause is Candidate;
   get/set/unset remain Planned under `eon-s0oj.2`.
-  Amended 2026-11-13 by `eon-o9f3h.3` (approved by eon-overseer under
-  Lucca's auto-decide delegation): fixed choices plus machine-readable
+  Amended on 2026-11-13 (approved by eon-overseer under Lucca's auto-decide delegation) by `eon-o9f3h.3`: fixed choices plus machine-readable
   parameterized array elements; schema status remains Candidate.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: eleven fixed Bar widget names.
   Amended on 2026-12-07 (approved by Lucca) by `eon-nnu42`. Owner: Lucca,

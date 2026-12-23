@@ -15,6 +15,8 @@ older-CPU compatibility for a published cache artifact.
 ## Status
 
 - **Planned:** accepted contract with no sufficient implementation evidence
+- **Candidate:** implemented and verified without an accepted proof-bearing
+  revision
 - **Partially proved:** useful evidence exists, but a required behavior,
   integration boundary, review, or decision remains open
 - **Proved:** the owning Bead is accepted and the listed immutable revision and
@@ -87,8 +89,7 @@ superseded preview (ORB-C8).
     - Workspace suite
     - On macOS the stale-socket check passed for the previous Rust server; the
       transient PTY EIO check is Linux-only.
-  - Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
-    `eon-9ef7p.2`: a terminal embedder in Consumer. The Result is unchanged.
+  - Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by `eon-9ef7p.2`: a terminal embedder in Consumer. The Result is unchanged.
 
 ## ORB-C2 — Sole terminal-state authority
 
@@ -206,8 +207,8 @@ superseded preview (ORB-C8).
   `eon-title-utf8-ends-terminal-atq2` commit for invalid metadata and the
   `eon-agent-parity-a9g0.15` commit (`9c90032`) for interactive admission,
   proved installed by the `eon-agent-parity-a9g0.19` commit and on Darwin at
-  `6ea9181` (`eon-mac-launch-kz4p.47`). The `eon-fsxwy` publication change has
-  desk Rule 1 approval on 2026-11-27 under Lucca's 2026-11-13 delegation.
+  `6ea9181` (`eon-mac-launch-kz4p.47`).
+  Amended on 2026-11-27 (desk Rule 1 approval under Lucca's 2026-11-13 delegation) by `eon-fsxwy`: the publication change.
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
     check); sandboxed `nix develop -c eon-test` (workspace and installer,
@@ -263,7 +264,7 @@ superseded preview (ORB-C8).
       read back with `eon pane read`, and `eon pane send --enter` ran a
       command in the hidden shell.
   - Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: ORBS v15 and management v10 in Owner.
-  - Typed-ID amendment (`eon-tlam2`): Lucca, 2026-12-06 (Rex API comparison).
+  - Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: typed IDs.
     User value: a valid management v11 lease still names the sole interactive
     peer, with unchanged ORBS framing. Estimated Rust cost shared with
     Child A, +105 production / +132 test.
@@ -488,8 +489,8 @@ superseded preview (ORB-C8).
   `eon-osc8-invalid-utf8-ymts` commit for invalid hyperlink URIs, and the
   `eon-frame-budget-links-m62b` and `eon-frame-budget-text-kzze` commits for
   hyperlinks and cell text past the frame budget, and the `eon-57t2p.13`
-  commit for previews past it. Amended on 2026-12-08 (approved by eon-desk
-  under Lucca's delegation) by `eon-57t2p.13`: the budget clause covers
+  commit for previews past it.
+  Amended on 2026-12-08 (approved by eon-desk under Lucca's delegation) by `eon-57t2p.13`: the budget clause covers
   previews.
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
@@ -522,9 +523,8 @@ superseded preview (ORB-C8).
       exceeds: full text in reading order while it fits, the first codepoint
       in the rest, and links only after the text.
     - Canonical ORBF-in-ORBS codec checks in the workspace suite
-    - Static graphics joined this contract on 2026-10-27 under Lucca's
-      standing approval of 2026-10-26, relayed by eon-overseer
-      (`orb-j2i.2`), and the proof above predates them. From `orb-j2i.11`,
+    - Amended on 2026-10-27 (under Lucca's standing approval of 2026-10-26, relayed by eon-overseer) by `orb-j2i.2`: static graphics joined
+      this contract, and the proof above predates them. From `orb-j2i.11`,
       frames state `kitty_graphics` true, carry placement entries and blank
       placeholder cells, and Venus draws the images. ORB-C16's proof covers
       that: its real-PTY checks on Orbit's side, and `orb-j2i.12`'s installed
@@ -653,17 +653,12 @@ superseded preview (ORB-C8).
   ORBS v16 client on Apple Silicon (Venus or Eon); ORB-C14 covers Orbit's own
   native behavior.
 - **Proof:** the `eon-awmq.3` import commit, with the `eon-awmq.7.3` commit
-  for scroll position, selection clearing and granular ticks. Amended on
-  2026-11-26 (approved by eon-desk under Lucca's standing 2026-11-13
-  delegation) by `eon-41sxd`: a successful semantic paste that emits PTY
+  for scroll position, selection clearing and granular ticks.
+  Amended on 2026-11-26 (approved by eon-desk under Lucca's standing 2026-11-13 delegation) by `eon-41sxd`: a successful semantic paste that emits PTY
   bytes returns primary history to the live area, while management lease
   input does not. The `eon-41sxd` commit proves it.
-  Amended on 2026-12-02 (approved by eon-desk) for protected preview delivery
-  under pressure, with proof in the `eon-preview-answer-survives-frames-u979`
-  landing commit.
-  Amended on 2026-12-04 (approved by the chief of staff and Lucca) to account
-  for superseded held previews through Bend and ORBS v16, with proof in the
-  same landing commit.
+  Amended on 2026-12-02 (approved by eon-desk) by `eon-preview-answer-survives-frames-u979`: protected preview delivery under pressure, with proof in the `eon-preview-answer-survives-frames-u979` landing commit.
+  Amended on 2026-12-04 (approved by the chief of staff and Lucca) by `eon-preview-answer-survives-frames-u979`: account for superseded held previews through Bend and ORBS v16, with proof in the same landing commit.
   Re-proved at the `eon-57t2p.13` commit, whose previews keep every row and
   degrade under ORB-C6's frame budget instead of leaving out the rows past
   it.
@@ -819,10 +814,8 @@ superseded preview (ORB-C8).
   libghostty limitation is outside the click-ladder correction.
 - **Proof:** the `eon-awmq.3` import commit, with the `eon-awmq.7.3` commit
   for history, span delimiters, drag-back, highlighted cells and pressure, and
-  the `eon-jur9p` commit for the trimmed highlight (amended 2026-11-28, approved
-  by desk under Lucca's 2026-11-13 delegation; the empty soft-wrapped row
-  sentence, conditioned on later copied text, and "the selected range libghostty
-  presents" approved by desk on 2026-11-28 under the same delegation)
+  the `eon-jur9p` commit for the trimmed highlight.
+  Amended on 2026-11-28 (approved by desk under Lucca's 2026-11-13 delegation; the empty soft-wrapped row sentence, conditioned on later copied text, and "the selected range libghostty presents" approved by desk on 2026-11-28 under the same delegation) by `eon-jur9p`: trimmed highlight.
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
     check); sandboxed `nix develop -c eon-test` (workspace and installer,
@@ -1086,7 +1079,7 @@ superseded preview (ORB-C8).
       the host/platform helpers by unit fault injection only (an unprivileged
       harness cannot raise kernel `EPERM` at the OS boundary).
   - Amended on 2026-12-04 (approved by eon-desk) by `eon-wdknp`: unsignalable (EPERM) distinct foreground process group in Boundary.
-  - ORB-C12 `--resume-stops` amendment approved under the owner's delegation, 2026-12-10 (`eon-m7x9h`).
+  - Amended on 2026-12-10 (approved under the owner's delegation) by `eon-m7x9h`: ORB-C12 `--resume-stops`.
 - **Open proof:**
   - Real OS-boundary proof of a kernel-raised `EPERM` on a distinct foreground
     process group (requires a cross-UID or privileged foreground job outside
@@ -1191,8 +1184,8 @@ superseded preview (ORB-C8).
   the `eon-7cf0y.8` commit for management v5 (the `ProgramStatus`
   foreground), the `eon-buys1.1` commit for management v6 (the lease
   input quiet window), and the `eon-u5bvd.2` commit for management v7
-  (`ReadHistory`). Amended on 2026-11-11 (approved by Lucca, relayed by
-  eon-overseer, in `eon-g3vdz` / `eon-l4e7s`): distinguish the
+  (`ReadHistory`).
+  Amended on 2026-11-11 (approved by Lucca, relayed by eon-overseer) by `eon-g3vdz` / `eon-l4e7s`: distinguish the
   fifteen-second new-terminal budget from five-second recovery and fresh
   five-second rollback. Ready marking and management-only cleanup authority
   remain unchanged. Proof is limited to the beads' exact-tree checks and
@@ -1242,7 +1235,7 @@ superseded preview (ORB-C8).
       rejects v9-framed `ORBR` live records and tombstones
       (`UnsupportedVersion`). Update preflight refuses v9 hosts
       (`HostProtocol`) before handoff.
-  - Typed-ID amendment (`eon-tlam2`): Lucca, 2026-12-06 (Rex API comparison).
+  - Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: typed IDs.
     User value: Orbit validates each live identity kind before allowing
     management. Estimated Rust cost shared with Child A, +105 production /
     +132 test.
@@ -1562,10 +1555,10 @@ superseded preview (ORB-C8).
   `eon-agent-sidebar-yx8.1`). `eon-agent-sidebar-yx8.4` stores the records
   and decides their lifetime; `eon-agent-sidebar-yx8.5` serves the
   `ProgramStatus` reply; `eon-agent-sidebar-yx8.11` adds the terminal title
-  to the reply. Amended on 2026-10-27 (approved by Lucca, relayed by
-  eon-overseer) by `eon-agent-background-work-yte0`: the reply counts
-  background processes. Amended on 2026-11-01 (approved under eon-7cf0y's
-  approval mode, relayed by eon-overseer) by `eon-7cf0y.8`: the reply carries
+  to the reply.
+  Amended on 2026-10-27 (approved by Lucca, relayed by eon-overseer) by `eon-agent-background-work-yte0`: the reply counts
+  background processes.
+  Amended on 2026-11-01 (approved under eon-7cf0y's approval mode, relayed by eon-overseer) by `eon-7cf0y.8`: the reply carries
   the foreground (management v5). The `eon-agent-sidebar-yx8.5` commit, with
   the `eon-agent-sidebar-yx8.4` commit for the records and their lifetime, the
   `eon-agent-sidebar-yx8.12` commit for creation sequences, the
@@ -1649,7 +1642,7 @@ superseded preview (ORB-C8).
     reviewed tree `c1ff6be0` for `eon-pane-send-key-vlgu0` (landed in
     `c6e9762b`). The `orbit-program-status` check covered status records,
     foreground sampling and the management census.
-  - ORB-C15 `--resume-stops` amendment approved under the owner's delegation, 2026-12-10 (`eon-m7x9h`).
+  - Amended on 2026-12-10 (approved under the owner's delegation) by `eon-m7x9h`: ORB-C15 `--resume-stops`.
   - Amended on 2026-12-22 (approved by eon-desk) by `eon-ajk0u` and `eon-ffne8`:
     skipped pairs and their effect, which values are checked, the fourth
     deviation, and the limit for BEL. Behaviour is unchanged.
