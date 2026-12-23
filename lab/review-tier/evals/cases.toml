@@ -195,6 +195,7 @@ file = "runtime/crates/eon-runtime/src/supervisor.rs"
 lines = [3004, 3010]
 
 # REVIEW.md: macOS portability visible in the diff
+# Gemini 4 Neon high and Gemini Helium high both scored 0/3 (0/6 total) on R14, so R14 must never be used alone for cost probes.
 [[case]]
 id = "R14"
 kind = "fix-forward"
@@ -202,6 +203,7 @@ commit = "5a82cc0e7e7b7bf8616298d0307301ee7b0906dc"
 fixed_by = "63b01272d18a5e163421c4dbf1b251fd1c4a9eb2"
 class = "macos-portability"
 tier = "high"
+tags = ["hard-gemini-high", "no-solo-cost-probe"]
 summary = "The golden test panel_heading_notch_draw_inputs_are_stable draws a Shortcuts dialog whose footer reads Alt+/ on Linux and Option+/ on macOS, so the card resized and the hash differed; the Darwin package stopped building unnoticed for five days."
 evidence = "63b01272 body: 'the test drew a Shortcuts dialog whose footer reads Alt+/ on Linux and Option+/ on macOS, and the wider footer resized the card'; 9190bcc9 body; bead eon-mac-launch-kz4p.62."
 mechanism = [["footer", "label", "alt+", "option+", "key name"], ["macos", "platform", "golden", "hash", "darwin"]]

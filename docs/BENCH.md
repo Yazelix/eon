@@ -373,6 +373,12 @@ mechanism groups, not all), `located` or `missed`, unless
 case and report SHA-256. Its line ends with the cases-file and scorer hashes;
 a `retired` case keeps its ID and is never scored.
 
+Cases in `cases.toml` may carry `tags` from the allowlist
+(`hard-gemini-high`, `no-solo-cost-probe`). A `hard-gemini-high` case is one
+that Gemini high reviewers never caught across `0/6` runs, and a
+`no-solo-cost-probe` case (such as `R14`, `0/6` for Gemini high) must never
+be used alone for cost probes.
+
 Planned follow-up beads under `eon-2r02l` (plan items `E1a`, `E1b` and `R10`
 of `eon-2r02l.11`) add the reviewer-role containment:
 

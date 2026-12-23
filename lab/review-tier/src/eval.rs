@@ -39,6 +39,8 @@ const CLASSES: &[&str] = &[
     "legacy-shim",
 ];
 
+const CASE_TAGS: &[&str] = &["hard-gemini-high", "no-solo-cost-probe"];
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cases {
@@ -81,6 +83,9 @@ pub struct Case {
     /// Kept so cited IDs stay valid and still checked, but never scored.
     #[serde(default)]
     retired: bool,
+    /// From CASE_TAGS. Read by people choosing cases, never by the scorer.
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,6 +198,15 @@ fn validate(case: &Case) -> std::result::Result<(), String> {
     }
     if !CLASSES.contains(&case.class.as_str()) {
         return Err(format!("unknown class {:?}", case.class));
+    }
+    let mut tags = BTreeSet::new();
+    for tag in &case.tags {
+        if !CASE_TAGS.contains(&tag.as_str()) {
+            return Err(format!("unknown tag {tag:?}"));
+        }
+        if !tags.insert(tag.as_str()) {
+            return Err(format!("duplicate tag {tag:?}"));
+        }
     }
     if case.tier == Tier::Low {
         return Err("tier must be medium or high".into());
@@ -617,6 +631,7 @@ mod tests {
                 lines,
             }],
             retired: false,
+            tags: Vec::new(),
         }
     }
 
@@ -633,6 +648,12 @@ mod tests {
         let cases = parse(include_str!("../evals/cases.toml")).unwrap();
         assert!(!cases.case.is_empty());
         assert!(!cases.darwin.is_empty());
+        let r14 = find(&cases.case, "R14").unwrap();
+        assert_eq!(
+            r14.tags,
+            ["hard-gemini-high", "no-solo-cost-probe"],
+            "R14 must carry both tags"
+        );
     }
 
     #[test]
@@ -661,6 +682,12 @@ mod tests {
                 .into(),
             format!("{base}{base}"),
             format!("{base}\n[[darwin]]\ncommit = \"{SHA}\"\ndarwin = \"none\"\nbuild = true\n"),
+            base.replace("tier = \"high\"", "tier = \"high\"\ntags = [\"unknown\"]"),
+            base.replace("tier = \"high\"", "tier = \"high\"\ntags = [\"\"]"),
+            base.replace(
+                "tier = \"high\"",
+                "tier = \"high\"\ntags = [\"hard-gemini-high\", \"hard-gemini-high\"]",
+            ),
         ];
         for text in bad {
             assert!(parse(&text).is_err(), "{text}");
