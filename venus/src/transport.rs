@@ -2818,46 +2818,84 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn deadline_stream_write_obeys_total_deadline_under_backpressure() {
-        let ms = Duration::from_millis;
-        let (mut client, mut server) = UnixStream::pair().unwrap();
+    fn filled_unix_pair() -> (UnixStream, UnixStream, usize) {
+        let (mut client, server) = UnixStream::pair().unwrap();
         let _ = rustix::net::sockopt::set_socket_send_buffer_size(&client, 16 * 1024);
-        let peer = thread::spawn(move || {
-            for _ in 0..20 {
-                thread::sleep(ms(30));
-                if !matches!(server.read(&mut [0; 4096]), Ok(1..)) {
-                    break;
+        let _ = rustix::net::sockopt::set_socket_recv_buffer_size(&server, 16 * 1024);
+        client.set_nonblocking(true).unwrap();
+        let (mut filled, chunk) = (0, [b'p'; 4096]);
+        for size in [4096, 256, 1] {
+            loop {
+                match client.write(&chunk[..size]) {
+                    Ok(n) if n > 0 => filled += n,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    other => panic!("prefill write failed: {other:?}"),
                 }
             }
+        }
+        assert!(filled > 0);
+        client.set_nonblocking(false).unwrap();
+        (client, server, filled)
+    }
+
+    #[test]
+    fn deadline_stream_write_obeys_total_deadline_under_backpressure() {
+        use mpsc::RecvTimeoutError::Timeout;
+        let (ms, timeout) = (Duration::from_millis, timed_out());
+        let err_of = |what| ExchangeError::NotAnswering(format!("{what}: {timeout}"));
+        let send_err = err_of("Cannot send Eon workspace action");
+        let read_err = err_of("Cannot read Eon workspace response header");
+
+        let (mut client, mut server, filled) = filled_unix_pair();
+        let payload = vec![b'x'; filled * 30];
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let peer = thread::spawn(move || {
+            let mut buf = vec![0; filled];
+            while stop_rx.recv_timeout(ms(25)) == Err(Timeout)
+                && server.read_exact(&mut buf).is_ok()
+            {}
         });
         let started = Instant::now();
         let err = DeadlineStream::new(&mut client, started + ms(120))
             .unwrap()
-            .write_all(&vec![b'x'; 1024 * 1024])
+            .write_all(&payload)
             .unwrap_err();
-        assert!(started.elapsed() < ms(450));
-        drop(client);
+        let elapsed = started.elapsed();
+        drop((stop_tx, client));
         peer.join().unwrap();
+        assert!(elapsed < ms(450), "write timeout took {elapsed:?}");
         assert_eq!(err.kind(), ErrorKind::TimedOut);
-        assert_eq!(err.raw_os_error(), timed_out().raw_os_error());
+        assert_eq!(err.raw_os_error(), timeout.raw_os_error());
 
-        let (mut client, mut server) = UnixStream::pair().unwrap();
-        let _ = rustix::net::sockopt::set_socket_send_buffer_size(&client, 16 * 1024);
+        let (mut client, _server, _) = filled_unix_pair();
+        let res = exchange_on_stream(&mut client, b"x", false, Instant::now() + ms(40));
+        assert_eq!(res, Err(send_err));
+
+        let (mut client, mut server, filled) = filled_unix_pair();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(0);
+        let (start_tx, start_rx) = mpsc::channel();
         let peer = thread::spawn(move || {
-            server.read_exact(&mut [0]).unwrap();
-            thread::sleep(ms(220));
-            if server.read_exact(&mut vec![0; 512 * 1024 - 1]).is_ok() {
-                thread::sleep(ms(280));
-                let _ = server.write_all(&snapshot_reply());
+            let (mut scratch, reply) = (vec![0; filled + 1], snapshot_reply());
+            ready_tx.send(()).unwrap();
+            let started: Instant = start_rx.recv().unwrap();
+            let wait = |t: Instant| {
+                start_rx.recv_timeout(t.saturating_duration_since(Instant::now())) == Err(Timeout)
+            };
+            if wait(started + ms(150))
+                && server.read_exact(&mut scratch).is_ok()
+                && wait(started + ms(500))
+            {
+                let _ = server.write_all(&reply);
             }
         });
-        let payload = vec![b'x'; 512 * 1024];
-        let res = exchange_on_stream(&mut client, &payload, false, Instant::now() + ms(400));
-        drop(client);
+        ready_rx.recv().unwrap();
+        let started = Instant::now();
+        start_tx.send(started).unwrap();
+        let res = exchange_on_stream(&mut client, b"x", false, started + ms(400));
+        drop((start_tx, client));
         peer.join().unwrap();
-        let want = format!("Cannot read Eon workspace response header: {}", timed_out());
-        assert_eq!(res, Err(ExchangeError::NotAnswering(want)));
+        assert_eq!(res, Err(read_err));
     }
 
     #[test]
