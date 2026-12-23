@@ -1086,6 +1086,13 @@ impl PendingPaneAction {
     }
 }
 
+#[derive(Default)]
+struct ClosingPopup {
+    // A stale acceptance leaves no ticket and waits for the next refresh, which may fail.
+    ticket: Option<u64>,
+    deferred_loss: bool,
+}
+
 /// A Sessions key's opening request, then its exact reply until the next key.
 struct PendingPicker {
     workspace: String,
@@ -1844,8 +1851,7 @@ struct Application {
     /// The selected terminal's presented identity, which pairs its input; column output
     /// repaints without changing it.
     presentation: PresentationState,
-    /// Close ticket and deferred loss. An accepted dismissal can leave the popup shown.
-    closing_popup: Option<(u64, bool)>,
+    closing_popup: Option<ClosingPopup>,
     frame_timings: FrameTimings,
     links: LinkInteraction,
     workspace_transport: Option<WorkspaceTransport>,
@@ -4527,7 +4533,7 @@ impl Application {
             .quit
             .on_workspace(self.workspace_model.snapshot(), &event);
         if let WorkspaceEvent::AnswersLostThrough(through) = event {
-            self.fail_popup_close(|t| t <= through);
+            self.fail_popup_close(|ticket| ticket.is_none_or(|t| t <= through));
             self.pending_picker
                 .take_if(|p| p.ticket.is_some_and(|t| t <= through));
             self.pending_pane.take_if(|p| p.ticket <= through);
@@ -4551,7 +4557,11 @@ impl Application {
             popup,
         } = event
         {
-            self.fail_popup_close(|t| t == ticket && (!accepted || popup.is_some()));
+            if !accepted || popup.is_some() {
+                self.fail_popup_close(|t| t == Some(ticket));
+            } else if let Some(close) = &mut self.closing_popup {
+                close.ticket.take_if(|t| *t == ticket);
+            }
             self.answer_picker(ticket, popup);
             self.settle_pane_action(Some((ticket, accepted)));
             // A refused action's notice is new even when it repeats a poll's or an earlier one.
@@ -4569,15 +4579,15 @@ impl Application {
             return;
         }
         let current = self.workspace_model.snapshot();
-        let next = match &event {
-            WorkspaceEvent::Response(eon_workspace_protocol::v52::Response::Snapshot(next))
-            | WorkspaceEvent::PopupHidden(next) => Some(next),
+        let (next, refresh) = match &event {
+            WorkspaceEvent::Response(WorkspaceResponse::Snapshot(next)) => (Some(next), true),
+            WorkspaceEvent::PopupHidden(next) => (Some(next), false),
             WorkspaceEvent::Unavailable { .. }
             | WorkspaceEvent::Response(WorkspaceResponse::Failure(_)) => {
                 self.presentation.popup_close = None;
-                None
+                (None, true)
             }
-            _ => None,
+            _ => (None, false),
         };
         if self.pending_picker.as_ref().is_some_and(|pending| {
             next.is_some_and(|snapshot| !pending.in_scope(snapshot))
@@ -4774,6 +4784,10 @@ impl Application {
         if focus_lost {
             self.change_workspace_focus(WorkspaceFocus::Terminal, true, false);
         }
+        if refresh {
+            // Endpoint replacement already cleared a successful close. A failed refresh settles too.
+            self.fail_popup_close(|ticket| ticket.is_none());
+        }
         if received_snapshot {
             self.settle_pane_action(None);
             self.settle_attention_jump(None);
@@ -4899,7 +4913,7 @@ impl Application {
         match transport.send(action) {
             Ok(ticket) => {
                 if closing {
-                    self.closing_popup.get_or_insert((ticket, false)).0 = ticket;
+                    self.closing_popup.get_or_insert_default().ticket = Some(ticket);
                 }
                 bench_trace("workspace_queued", ticket);
                 Some(ticket)
@@ -4918,8 +4932,10 @@ impl Application {
         }
     }
 
-    fn fail_popup_close(&mut self, failed: impl FnOnce(u64) -> bool) {
-        if let Some((_, true)) = self.closing_popup.take_if(|(ticket, _)| failed(*ticket)) {
+    fn fail_popup_close(&mut self, failed: impl FnOnce(Option<u64>) -> bool) {
+        if let Some(close) = self.closing_popup.take_if(|close| failed(close.ticket))
+            && close.deferred_loss
+        {
             if self.retry_allowed() {
                 self.terminal.orbit_retry.schedule(Instant::now());
             }
@@ -5756,10 +5772,10 @@ impl Application {
             }
             (_, TransportEvent::RetryableLoss(detail)) => {
                 let view = self.view_mut(column);
-                let peer_close = was_attached && detail != MANAGED_BUSY_RETRY_DETAIL;
+                let peer_close = detail != MANAGED_BUSY_RETRY_DETAIL;
                 let retry = apply_retryable_loss(&mut view.model, detail, view.retry_suppressed);
                 match (column, &mut self.closing_popup) {
-                    (None, Some((_, deferred))) if retry && peer_close => *deferred = true,
+                    (None, Some(close)) if retry && peer_close => close.deferred_loss = true,
                     _ => schedule_retry = retry,
                 }
             }
@@ -6721,7 +6737,10 @@ impl Application {
         {
             return format!("Connecting to Eon window at {}", socket.display());
         }
-        let defer_loss = self.closing_popup.is_some_and(|(_, deferred)| deferred);
+        let defer_loss = self
+            .closing_popup
+            .as_ref()
+            .is_some_and(|close| close.deferred_loss);
         match self.terminal.model.connection() {
             ConnectionState::Connecting | ConnectionState::Attached
                 if self.workspace_model.snapshot().is_some() =>

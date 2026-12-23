@@ -445,84 +445,154 @@ fn deliberate_popup_close_defers_orbit_loss_without_hiding_failures() {
     let WorkspaceAction::DismissPopup(target) = &dismiss else {
         unreachable!()
     };
-    let setup = |action: &WorkspaceAction| {
+    let setup = |attached: bool, action: &WorkspaceAction| {
         let mut app = test_app(&["--workspace", "eon.sock"], Some("stdin-focus-v2"));
         let (ws, _rx) = WorkspaceTransport::capture();
         app.workspace_transport = Some(ws);
         install_noop_window(&mut app);
-        let _orbit = JumpRig::attach_to(&mut app, shown.clone());
-        app.presentation
-            .publish(app.presentation.candidate(Some(1)));
+        let _orbit = Transport::capture_next();
+        app.handle_workspace(Response(WorkspaceResponse::Snapshot(shown.clone())));
+        if attached {
+            app.handle_transport(Server(ServerMessage::Attached));
+            app.presentation
+                .publish(app.presentation.candidate(Some(1)));
+        }
         assert_eq!(app.queue_workspace_ticket(action.clone()), Some(0));
         app
     };
 
-    let eof = || TransportEvent::RetryableLoss(EOF.into());
-    let lost = format!("Orbit connection lost: {EOF}");
-    let answer = |ticket, accepted, popup| Answered {
-        ticket,
-        accepted,
-        popup,
-    };
-    let kept = answer(0, true, Some((shown.workspace.clone(), target.clone())));
-    let refused = Response(WorkspaceResponse::Failure(Failure {
-        code: "refused".into(),
-        detail: "busy".into(),
-    }));
-    let unavailable = Unavailable {
-        notice: "queue full".into(),
-        detail: None,
-    };
-    let rejection = vec![refused, answer(0, false, None)];
-    let overflow = || AnswersLostThrough(0);
-    let dropped = vec![unavailable, overflow()];
-    for (action, events, notice) in [
-        (&toggle, vec![PopupClosed(1), answer(0, true, None)], ""),
-        (&dismiss, vec![answer(0, true, None), PopupClosed(1)], ""),
-        (&dismiss, vec![PopupClosed(1), answer(9, false, None)], ""),
-        (&dismiss, vec![kept], &lost),
-        (&dismiss, rejection, "Eon refused: busy"),
-        (&dismiss, dropped, "queue full"),
-        (&dismiss, vec![answer(0, false, None)], &lost),
-        (&dismiss, vec![PopupClosed(1), overflow()], &lost),
-    ] {
-        for (before, after) in [(vec![], events.clone()), (events, vec![])] {
-            let mut app = setup(action);
-            app.apply_workspace_events(before);
-            app.handle_transport(eof());
-            let (ws, view) = (&app.workspace_model, &app.terminal);
-            let focus = keyboard_focus_report(true, WorkspaceFocus::Terminal, false, ws, view);
-            assert!(focus.terminal.is_none() && view.model.image_attachment().is_none());
-            assert!(matches!(view.model.connection(), Lost { detail } if detail == EOF));
-            if !after.is_empty() {
-                assert!(app.status().is_empty() && view.orbit_retry.deadline.is_none());
+    let loss = |detail: &str| TransportEvent::RetryableLoss(detail.into());
+    let reset = "Cannot read from Orbit: socket reset";
+    // A quick close can end Orbit's session before Venus reads `Attached`.
+    for (attached, detail) in [(true, EOF), (false, EOF), (false, reset)] {
+        let lost = format!("Orbit connection lost: {detail}");
+        let answer = |ticket, accepted, popup| Answered {
+            ticket,
+            accepted,
+            popup,
+        };
+        let kept = answer(0, true, Some((shown.workspace.clone(), target.clone())));
+        let refused = Response(WorkspaceResponse::Failure(Failure {
+            code: "refused".into(),
+            detail: "busy".into(),
+        }));
+        let unavailable = Unavailable {
+            notice: "queue full".into(),
+            detail: None,
+        };
+        let late = vec![answer(0, true, None), refused.clone()];
+        let rejection = vec![refused, answer(0, false, None)];
+        let overflow = || AnswersLostThrough(0);
+        let dropped = vec![unavailable, overflow()];
+        for (action, events, notice) in [
+            (&toggle, vec![PopupClosed(1), answer(0, true, None)], ""),
+            (&dismiss, vec![answer(0, true, None), PopupClosed(1)], ""),
+            (&dismiss, vec![PopupClosed(1), answer(9, false, None)], ""),
+            (&dismiss, vec![kept], &lost),
+            (&dismiss, rejection, "Eon refused: busy"),
+            (&dismiss, dropped, "queue full"),
+            (&dismiss, late, "Eon refused: busy"),
+            (&dismiss, vec![answer(0, false, None)], &lost),
+            (&dismiss, vec![PopupClosed(1), overflow()], &lost),
+        ] {
+            for (before, after) in [(vec![], events.clone()), (events, vec![])] {
+                let mut app = setup(attached, action);
+                app.apply_workspace_events(before);
+                app.handle_transport(loss(detail));
+                let (ws, view) = (&app.workspace_model, &app.terminal);
+                let focus = keyboard_focus_report(true, WorkspaceFocus::Terminal, false, ws, view);
+                assert!(focus.terminal.is_none() && view.model.image_attachment().is_none());
+                assert!(matches!(view.model.connection(), Lost { detail: d } if d == detail));
+                if !after.is_empty() {
+                    assert!(app.status().is_empty() && view.orbit_retry.deadline.is_none());
+                }
+                app.apply_workspace_events(after);
+                assert_eq!(app.status(), notice, "{action:?}");
+                if notice.is_empty() {
+                    assert_eq!(app.presentation.popup_close.is_some(), attached);
+                    assert!(app.terminal.orbit_retry.deadline.is_none());
+                    let _orbit = JumpRig::attach_to(&mut app, base.clone());
+                    assert!(app.status().is_empty());
+                    assert!(app.terminal.active_endpoint.as_deref() == Some(b"/p1"));
+                    app.handle_transport(loss(detail));
+                    assert_eq!(app.status(), lost);
+                }
+                assert!(app.terminal.orbit_retry.deadline.is_some());
             }
-            app.apply_workspace_events(after);
-            assert_eq!(app.status(), notice, "{action:?}");
-            if notice.is_empty() {
-                assert!(app.presentation.popup_close.is_some());
-                assert!(app.terminal.orbit_retry.deadline.is_none());
-                let _orbit = JumpRig::attach_to(&mut app, base.clone());
-                assert!(app.status().is_empty());
-                assert!(app.terminal.active_endpoint.as_deref() == Some(b"/p1"));
-                app.handle_transport(eof());
-                assert_eq!(app.status(), lost);
-            }
-            assert!(app.terminal.orbit_retry.deadline.is_some());
         }
     }
 
-    for (action, detail) in [(&focus_action, EOF), (&dismiss, MANAGED_BUSY_RETRY_DETAIL)] {
-        let mut app = setup(action);
-        app.handle_transport(TransportEvent::RetryableLoss(detail.into()));
+    let busy = MANAGED_BUSY_RETRY_DETAIL;
+    for (attached, action, detail) in [(true, &focus_action, EOF), (false, &dismiss, busy)] {
+        let mut app = setup(attached, action);
+        app.handle_transport(loss(detail));
         assert_eq!(app.status(), format!("Orbit connection lost: {detail}"));
         assert!(app.terminal.orbit_retry.deadline.is_some());
     }
-    for failure in [ServerMessage::Attached, fail(FailureCode::Protocol, "bad")] {
-        let mut app = setup(&dismiss);
+    let protocol = || fail(FailureCode::Protocol, "bad");
+    for (attached, failure) in [
+        (true, ServerMessage::Attached),
+        (true, protocol()),
+        (false, protocol()),
+    ] {
+        let mut app = setup(attached, &dismiss);
         app.handle_transport(Server(failure));
-        app.handle_transport(eof());
-        assert!(!app.status().is_empty() && app.status() != lost);
+        let shown = app.status();
+        app.handle_transport(loss(EOF));
+        assert!(!shown.is_empty() && app.status() == shown);
         assert!(app.terminal.orbit_retry.deadline.is_none());
+    }
+}
+
+#[test]
+fn refresh_after_stale_dismissal_restores_loss_reporting_for_kept_popup() {
+    let mut shown = busy_window_snapshot(b"/p1".to_vec());
+    show_test_popup(&mut shown);
+    shown.tabs[0].columns.clear();
+    shown.tabs[0].selected_pane = None;
+    shown.busy = None;
+    let dismiss = heading_request(&shown, HeadingAction::HidePopup).unwrap();
+    let refresh = || WorkspaceEvent::Response(WorkspaceResponse::Snapshot(shown.clone()));
+    let unreachable = || WorkspaceEvent::Unavailable {
+        notice: "Eon is away".into(),
+        detail: None,
+    };
+    let eof = || TransportEvent::RetryableLoss(EOF.into());
+    let lost = format!("Orbit connection lost: {EOF}");
+
+    // With two closes, the answer to the older one leaves the newer one pending.
+    for (closes, loss_pending, next, status) in [
+        (1, true, refresh(), &*lost),
+        (1, false, refresh(), &lost),
+        (1, true, unreachable(), "Eon is away"),
+        (1, true, WorkspaceEvent::AnswersLostThrough(0), &lost),
+        (2, true, refresh(), ""),
+        (2, true, unreachable(), "Eon is away"),
+    ] {
+        let mut app = test_app(&["--workspace", "eon.sock"], Some("stdin-focus-v2"));
+        let (ws, _rx) = WorkspaceTransport::capture();
+        app.workspace_transport = Some(ws);
+        install_noop_window(&mut app);
+        let _orbit = chrome::JumpRig::attach_to(&mut app, shown.clone());
+        for ticket in 0..closes {
+            assert_eq!(app.queue_workspace_ticket(dismiss.clone()), Some(ticket));
+        }
+        app.handle_workspace(refresh());
+        if loss_pending {
+            app.handle_transport(eof());
+        }
+        // Hide overflow suppresses the stale snapshot, leaving only the acknowledgement.
+        app.handle_workspace(WorkspaceEvent::Answered {
+            ticket: 0,
+            accepted: true,
+            popup: None,
+        });
+        assert!(app.status().is_empty() && app.terminal.orbit_retry.deadline.is_none());
+        app.handle_workspace(next);
+        if !loss_pending {
+            app.handle_transport(eof());
+        }
+        assert_eq!(app.status(), status);
+        assert_eq!(app.terminal.orbit_retry.deadline.is_some(), closes == 1);
     }
 }
