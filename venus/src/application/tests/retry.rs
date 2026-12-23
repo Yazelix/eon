@@ -173,8 +173,12 @@ fn protocol_and_terminal_failures_do_not_become_socket_retries() {
     }
 }
 
+const EOF: &str = "Orbit closed the local session";
+
 #[test]
 fn retryable_loss_records_state_independently_of_retry_policy() {
+    use ConnectionState::Lost;
+    use FailureCode::{InvalidInput, Protocol, Terminal};
     let attached = || {
         let mut model = SessionModel::new();
         model.apply(ServerMessage::Attached).unwrap();
@@ -184,67 +188,31 @@ fn retryable_loss_records_state_independently_of_retry_policy() {
         model.apply(fail(code, detail)).unwrap();
     };
     let mut suppressed = attached();
-    send_fail(&mut suppressed, FailureCode::Terminal, "request rejected");
-    assert_eq!(
-        suppressed.notice(),
-        Some("Orbit terminal failure: request rejected")
-    );
+    send_fail(&mut suppressed, Terminal, "request rejected");
+    let terminal = Some("Orbit terminal failure: request rejected");
+    assert_eq!(suppressed.notice(), terminal);
     suppressed.apply(ServerMessage::Accepted).unwrap();
     assert_eq!(suppressed.notice(), None);
-    send_fail(
-        &mut suppressed,
-        FailureCode::InvalidInput,
-        "later rejected input",
-    );
-    assert_eq!(
-        suppressed.notice(),
-        Some("Orbit rejected input: later rejected input")
-    );
+    send_fail(&mut suppressed, InvalidInput, "later rejected input");
+    let invalid = Some("Orbit rejected input: later rejected input");
+    assert_eq!(suppressed.notice(), invalid);
 
-    assert!(!apply_retryable_loss(
-        &mut suppressed,
-        "Orbit closed the local session".into(),
-        true,
-    ));
-    assert!(matches!(
-        suppressed.connection(),
-        ConnectionState::Lost { detail } if detail == "Orbit closed the local session"
-    ));
-    assert!(!suppressed.is_attached());
-    assert_eq!(suppressed.notice(), None);
-
-    let mut protocol_failure = attached();
-    send_fail(
-        &mut protocol_failure,
-        FailureCode::Protocol,
-        "invalid mouse coordinates",
-    );
-    protocol_failure.set_venus_notice(LocalNoticeSource::Input, "late local notice");
-    assert!(!apply_retryable_loss(
-        &mut protocol_failure,
-        "Orbit closed the local session".into(),
-        true,
-    ));
-    assert_eq!(
-        protocol_failure.notice(),
-        Some("Orbit protocol failure: invalid mouse coordinates")
-    );
-    assert!(matches!(
-        protocol_failure.connection(),
-        ConnectionState::Lost { .. }
-    ));
-
-    let mut eligible = attached();
-    assert!(apply_retryable_loss(
-        &mut eligible,
-        "Cannot read from Orbit: connection reset".into(),
-        false,
-    ));
-    assert!(matches!(
-        eligible.connection(),
-        ConnectionState::Lost { detail }
-            if detail == "Cannot read from Orbit: connection reset"
-    ));
+    let mut protocol = attached();
+    send_fail(&mut protocol, Protocol, "invalid mouse coordinates");
+    protocol.set_venus_notice(LocalNoticeSource::Input, "late local notice");
+    let protocol_notice = Some("Orbit protocol failure: invalid mouse coordinates");
+    let reset = "Cannot read from Orbit: connection reset";
+    for (mut model, detail, retry_suppressed, notice) in [
+        (suppressed, EOF, true, None),
+        (protocol, EOF, true, protocol_notice),
+        (attached(), reset, false, None),
+    ] {
+        let retry = apply_retryable_loss(&mut model, detail.into(), retry_suppressed);
+        assert_eq!(retry, !retry_suppressed);
+        assert!(matches!(model.connection(), Lost { detail: actual } if actual == detail));
+        assert!(!model.is_attached());
+        assert_eq!(model.notice(), notice);
+    }
 }
 
 #[test]
@@ -460,4 +428,101 @@ fn visible_pane_role_swaps_preserve_endpoint_pin_and_retry_state() {
     assert_eq!(column.model.notice(), Some("Orbit protocol failure: bad"));
     app.set_orbit_attachment(Some(p2), false);
     assert_eq!(app.terminal.endpoint_identity, None);
+}
+
+#[test]
+fn deliberate_popup_close_defers_orbit_loss_without_hiding_failures() {
+    use {
+        ConnectionState::Lost, TransportEvent::Server, WorkspaceEvent::*, chrome::JumpRig,
+        eon_workspace_protocol::v52::Failure,
+    };
+    let base = busy_window_snapshot(b"/p1".to_vec());
+    let mut shown = base.clone();
+    show_test_popup(&mut shown);
+    let toggle = invoke_popup(&shown, "files", true).unwrap();
+    let focus_action = invoke_popup(&shown, "files", false).unwrap();
+    let dismiss = heading_request(&shown, HeadingAction::HidePopup).unwrap();
+    let WorkspaceAction::DismissPopup(target) = &dismiss else {
+        unreachable!()
+    };
+    let setup = |action: &WorkspaceAction| {
+        let mut app = test_app(&["--workspace", "eon.sock"], Some("stdin-focus-v2"));
+        let (ws, _rx) = WorkspaceTransport::capture();
+        app.workspace_transport = Some(ws);
+        install_noop_window(&mut app);
+        let _orbit = JumpRig::attach_to(&mut app, shown.clone());
+        app.presentation
+            .publish(app.presentation.candidate(Some(1)));
+        assert_eq!(app.queue_workspace_ticket(action.clone()), Some(0));
+        app
+    };
+
+    let eof = || TransportEvent::RetryableLoss(EOF.into());
+    let lost = format!("Orbit connection lost: {EOF}");
+    let answer = |ticket, accepted, popup| Answered {
+        ticket,
+        accepted,
+        popup,
+    };
+    let kept = answer(0, true, Some((shown.workspace.clone(), target.clone())));
+    let refused = Response(WorkspaceResponse::Failure(Failure {
+        code: "refused".into(),
+        detail: "busy".into(),
+    }));
+    let unavailable = Unavailable {
+        notice: "queue full".into(),
+        detail: None,
+    };
+    let rejection = vec![refused, answer(0, false, None)];
+    let overflow = || AnswersLostThrough(0);
+    let dropped = vec![unavailable, overflow()];
+    for (action, events, notice) in [
+        (&toggle, vec![PopupClosed(1), answer(0, true, None)], ""),
+        (&dismiss, vec![answer(0, true, None), PopupClosed(1)], ""),
+        (&dismiss, vec![PopupClosed(1), answer(9, false, None)], ""),
+        (&dismiss, vec![kept], &lost),
+        (&dismiss, rejection, "Eon refused: busy"),
+        (&dismiss, dropped, "queue full"),
+        (&dismiss, vec![answer(0, false, None)], &lost),
+        (&dismiss, vec![PopupClosed(1), overflow()], &lost),
+    ] {
+        for (before, after) in [(vec![], events.clone()), (events, vec![])] {
+            let mut app = setup(action);
+            app.apply_workspace_events(before);
+            app.handle_transport(eof());
+            let (ws, view) = (&app.workspace_model, &app.terminal);
+            let focus = keyboard_focus_report(true, WorkspaceFocus::Terminal, false, ws, view);
+            assert!(focus.terminal.is_none() && view.model.image_attachment().is_none());
+            assert!(matches!(view.model.connection(), Lost { detail } if detail == EOF));
+            if !after.is_empty() {
+                assert!(app.status().is_empty() && view.orbit_retry.deadline.is_none());
+            }
+            app.apply_workspace_events(after);
+            assert_eq!(app.status(), notice, "{action:?}");
+            if notice.is_empty() {
+                assert!(app.presentation.popup_close.is_some());
+                assert!(app.terminal.orbit_retry.deadline.is_none());
+                let _orbit = JumpRig::attach_to(&mut app, base.clone());
+                assert!(app.status().is_empty());
+                assert!(app.terminal.active_endpoint.as_deref() == Some(b"/p1"));
+                app.handle_transport(eof());
+                assert_eq!(app.status(), lost);
+            }
+            assert!(app.terminal.orbit_retry.deadline.is_some());
+        }
+    }
+
+    for (action, detail) in [(&focus_action, EOF), (&dismiss, MANAGED_BUSY_RETRY_DETAIL)] {
+        let mut app = setup(action);
+        app.handle_transport(TransportEvent::RetryableLoss(detail.into()));
+        assert_eq!(app.status(), format!("Orbit connection lost: {detail}"));
+        assert!(app.terminal.orbit_retry.deadline.is_some());
+    }
+    for failure in [ServerMessage::Attached, fail(FailureCode::Protocol, "bad")] {
+        let mut app = setup(&dismiss);
+        app.handle_transport(Server(failure));
+        app.handle_transport(eof());
+        assert!(!app.status().is_empty() && app.status() != lost);
+        assert!(app.terminal.orbit_retry.deadline.is_none());
+    }
 }

@@ -112,6 +112,9 @@ names the old key and its replacement.
   GPU chip. Before, a clock set back could leave the old percentage on the chip
   until the clock caught up, and a clock set forward could start the next
   reading too early (`eon-0nn1p.18`).
+- Closing a non-keep-alive popup on purpose no longer flashes an Orbit
+  connection lost toast while returning to the underlying terminal, while
+  unexpected disconnects and protocol errors still report (`eon-qm9f8`).
 
 ## v0.2.0 (2026-12-21)
 

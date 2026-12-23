@@ -1844,6 +1844,8 @@ struct Application {
     /// The selected terminal's presented identity, which pairs its input; column output
     /// repaints without changing it.
     presentation: PresentationState,
+    /// Close ticket and deferred loss. An accepted dismissal can leave the popup shown.
+    closing_popup: Option<(u64, bool)>,
     frame_timings: FrameTimings,
     links: LinkInteraction,
     workspace_transport: Option<WorkspaceTransport>,
@@ -1979,6 +1981,7 @@ impl Application {
             terminal: TerminalView::new(orbit_socket),
             column_views: Vec::new(),
             presentation: PresentationState::default(),
+            closing_popup: None,
             frame_timings: FrameTimings::from_environment(),
             links: LinkInteraction::default(),
             workspace_socket,
@@ -3905,6 +3908,7 @@ impl Application {
             self.reset_cursor_animation();
         }
         if !same_endpoint {
+            self.closing_popup = None;
             let incoming = endpoint.as_deref().filter(|_| live).and_then(|endpoint| {
                 let index = self.column_views.iter().position(|view| {
                     view.active_endpoint_live && view.active_endpoint.as_deref() == Some(endpoint)
@@ -4523,6 +4527,7 @@ impl Application {
             .quit
             .on_workspace(self.workspace_model.snapshot(), &event);
         if let WorkspaceEvent::AnswersLostThrough(through) = event {
+            self.fail_popup_close(|t| t <= through);
             self.pending_picker
                 .take_if(|p| p.ticket.is_some_and(|t| t <= through));
             self.pending_pane.take_if(|p| p.ticket <= through);
@@ -4546,6 +4551,7 @@ impl Application {
             popup,
         } = event
         {
+            self.fail_popup_close(|t| t == ticket && (!accepted || popup.is_some()));
             self.answer_picker(ticket, popup);
             self.settle_pane_action(Some((ticket, accepted)));
             // A refused action's notice is new even when it repeats a poll's or an earlier one.
@@ -4877,10 +4883,24 @@ impl Application {
     /// Queues `action`, returning the ticket its answer carries.
     fn queue_workspace_ticket(&mut self, action: impl Into<Outgoing>) -> Option<u64> {
         self.forget_pending();
+        let action = action.into();
+        let active = self.workspace_model.snapshot().and_then(active_popup);
+        let closing = active.is_some_and(|p| match &action {
+            Outgoing::Action(WorkspaceAction::DismissPopup(target)) => target.instance == p.id,
+            Outgoing::Action(WorkspaceAction::InvokePopup {
+                expected_instance: Some(id),
+                intent: InvokeIntent::Toggle,
+                ..
+            }) => *id == p.id,
+            _ => false,
+        });
         let transport = self.workspace_transport.as_ref()?;
         bench_trace("workspace_queue", "attempt");
         match transport.send(action) {
             Ok(ticket) => {
+                if closing {
+                    self.closing_popup.get_or_insert((ticket, false)).0 = ticket;
+                }
                 bench_trace("workspace_queued", ticket);
                 Some(ticket)
             }
@@ -4895,6 +4915,15 @@ impl Application {
                 }
                 None
             }
+        }
+    }
+
+    fn fail_popup_close(&mut self, failed: impl FnOnce(u64) -> bool) {
+        if let Some((_, true)) = self.closing_popup.take_if(|(ticket, _)| failed(*ticket)) {
+            if self.retry_allowed() {
+                self.terminal.orbit_retry.schedule(Instant::now());
+            }
+            self.refresh_client_view();
         }
     }
 
@@ -5727,8 +5756,12 @@ impl Application {
             }
             (_, TransportEvent::RetryableLoss(detail)) => {
                 let view = self.view_mut(column);
-                schedule_retry =
-                    apply_retryable_loss(&mut view.model, detail, view.retry_suppressed);
+                let peer_close = was_attached && detail != MANAGED_BUSY_RETRY_DETAIL;
+                let retry = apply_retryable_loss(&mut view.model, detail, view.retry_suppressed);
+                match (column, &mut self.closing_popup) {
+                    (None, Some((_, deferred))) if retry && peer_close => *deferred = true,
+                    _ => schedule_retry = retry,
+                }
             }
             (_, TransportEvent::Lost(detail)) => self.view_mut(column).model.mark_lost(detail),
         }
@@ -6688,6 +6721,7 @@ impl Application {
         {
             return format!("Connecting to Eon window at {}", socket.display());
         }
+        let defer_loss = self.closing_popup.is_some_and(|(_, deferred)| deferred);
         match self.terminal.model.connection() {
             ConnectionState::Connecting | ConnectionState::Attached
                 if self.workspace_model.snapshot().is_some() =>
@@ -6713,6 +6747,7 @@ impl Application {
                 "Orbit uses local-session revision {version}; Venus requires revision {}.",
                 session::VERSION
             ),
+            ConnectionState::Lost { .. } if defer_loss => self.quiet_status(),
             ConnectionState::Lost { detail } => format!("Orbit connection lost: {detail}"),
             ConnectionState::Exited { code } => {
                 format!("The authoritative Orbit process exited with status {code}.")
