@@ -1,5 +1,4 @@
 use super::*;
-use std::os::unix::fs::symlink;
 
 fn archive(entries: &[(&str, tar::EntryType, &str)]) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
@@ -106,7 +105,7 @@ fn fixture_version(prefix: &Path, hash: &str) -> PathBuf {
     symlink("nix/eon", root.join("eon")).unwrap();
     fs::write(
         root.join(".eon-source"),
-        format!("{MARKER}{hash}\nhttps://proof.invalid/exact\n"),
+        format!("{MARKER}{hash}\nhttps://proof.invalid/rc/eon-0.1.21-x86_64-linux.tar.zst\n"),
     )
     .unwrap();
     root
@@ -123,10 +122,10 @@ fn selection_and_removal_preserve_payloads_and_unrelated_files() {
     fixture_version(&prefix, &b);
     let inode = fs::metadata(&old).unwrap().ino();
     fs::write(temp.path().join("user-config"), "keep").unwrap();
-    select(&prefix, &a, None).unwrap();
-    select(&prefix, &b, None).unwrap();
+    select(&prefix, &a, None, None).unwrap();
+    select(&prefix, &b, None, None).unwrap();
     assert_eq!(selected(&prefix).unwrap().as_deref(), Some(b.as_str()));
-    select(&prefix, &a, None).unwrap();
+    select(&prefix, &a, None, None).unwrap();
     assert_eq!(fs::metadata(&old).unwrap().ino(), inode);
     fs::remove_file(prefix.join("bin/eon")).unwrap();
     symlink("/unrelated/eon", prefix.join("bin/eon")).unwrap();
@@ -155,17 +154,19 @@ fn failed_selection_and_locking_leave_current_usable() {
     let b = "b".repeat(64);
     fixture_version(&prefix, &a);
     let bad = fixture_version(&prefix, &b);
-    select(&prefix, &a, None).unwrap();
+    let receipt = fs::read(bad.join(".eon-source")).unwrap();
+    select(&prefix, &a, None, None).unwrap();
     fs::write(bad.join("eon"), "invalid executable").unwrap();
-    assert!(select(&prefix, &b, None).is_err());
+    assert!(select(&prefix, &b, None, Some("https://proof.invalid/stable")).is_err());
     // A working executable is not an entrypoint unless it is the link into the tree.
     fs::remove_file(bad.join("eon")).unwrap();
     fs::copy(env::current_exe().unwrap(), bad.join("eon")).unwrap();
-    assert!(select(&prefix, &b, None).is_err());
+    assert!(select(&prefix, &b, None, Some("https://proof.invalid/stable")).is_err());
+    assert_eq!(fs::read(bad.join(".eon-source")).unwrap(), receipt);
     assert_eq!(selected(&prefix).unwrap().as_deref(), Some(a.as_str()));
     fs::remove_file(prefix.join("bin/eon")).unwrap();
     fs::write(prefix.join("bin/eon"), "user command").unwrap();
-    assert!(select(&prefix, &a, None).is_err());
+    assert!(select(&prefix, &a, None, None).is_err());
     assert_eq!(selected(&prefix).unwrap().as_deref(), Some(a.as_str()));
     assert_eq!(
         fs::read_to_string(prefix.join("bin/eon")).unwrap(),
@@ -392,12 +393,12 @@ fn preflight_refusals_preserve_current() {
     let _lock = prefix_lock(&prefix, true).unwrap();
     let a = "a".repeat(64);
     let b = "b".repeat(64);
-    fixture_script(
-        &fixture_version(&prefix, &a).join("nix/eon"),
-        "printf 'eon 0.1.21 g1-test\\n'\n",
-    );
-    select(&prefix, &a, Some("0.1.21")).unwrap();
-    let candidate = fixture_version(&prefix, &b).join("nix/eon");
+    let current = fixture_version(&prefix, &a).join("nix/eon");
+    fixture_script(&current, "printf 'eon 0.1.21 g1-test\\n'\n");
+    select(&prefix, &a, Some("0.1.21"), None).unwrap();
+    let target = fixture_version(&prefix, &b);
+    let candidate = target.join("nix/eon");
+    let receipt = fs::read(target.join(".eon-source")).unwrap();
     let cases = [
         ("printf 'eon 0.1.21 g1-test'\n", Some("0.1.21"), 11, true),
         ("printf 'eon'\n", Some("0.1.21"), 11, true),
@@ -417,8 +418,9 @@ fn preflight_refusals_preserve_current() {
     ];
     for (body, expected, expected_status, prompt) in cases {
         fixture_script(&candidate, body);
+        let url = expected.map(|_| "https://proof.invalid/stable");
         let started = Instant::now();
-        let result = select(&prefix, &b, expected);
+        let result = select(&prefix, &b, expected, url);
         let elapsed = started.elapsed();
         if prompt {
             assert!(
@@ -439,5 +441,28 @@ fn preflight_refusals_preserve_current() {
             .unwrap()
             .status;
         assert_eq!(status, expected_status, "{body:?}: {error}");
+        assert_eq!(fs::read(target.join(".eon-source")).unwrap(), receipt);
     }
+}
+
+#[test]
+fn reinstall_refreshes_receipt() {
+    let temp = tempfile::tempdir().unwrap();
+    let prefix = temp.path().join("prefix");
+    let _lock = prefix_lock(&prefix, true).unwrap();
+    let hash = "a".repeat(64);
+    let root = fixture_version(&prefix, &hash);
+    let eon = root.join("nix/eon");
+    fixture_script(&eon, "printf 'eon 0.1.21 g1-test\\n'\n");
+    let before = fs::read(&eon).unwrap();
+    let receipt = root.join(".eon-source");
+    let prerelease = fs::read_to_string(&receipt).unwrap();
+    let old = File::open(&receipt).unwrap();
+    let url = "https://proof.invalid/v0.1.21/eon-0.1.21-x86_64-linux.tar.zst";
+    select(&prefix, &hash, Some("0.1.21"), Some(url)).unwrap();
+    let stable = format!("{MARKER}{hash}\n{url}\n");
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), stable);
+    assert_eq!(io::read_to_string(old).unwrap(), prerelease);
+    assert_eq!(fs::metadata(receipt).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(fs::read(eon).unwrap(), before);
 }

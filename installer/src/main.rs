@@ -298,10 +298,20 @@ fn smoke(root: &Path, expected: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
-fn select(prefix: &Path, hash: &str, expected: Option<&str>) -> io::Result<()> {
+fn select(prefix: &Path, hash: &str, expected: Option<&str>, url: Option<&str>) -> io::Result<()> {
     selected(prefix)?;
     let has_bin = bin_owned(prefix)?;
-    smoke(&version(prefix, hash)?, expected)?;
+    let target = version(prefix, hash)?;
+    smoke(&target, expected)?;
+    if let Some(url) = url {
+        let mut receipt = tempfile::Builder::new()
+            .prefix(".eon-source-")
+            .tempfile_in(&target)?;
+        writeln!(receipt, "{MARKER}{hash}\n{url}")?;
+        receipt
+            .persist(target.join(".eon-source"))
+            .map_err(|e| e.error)?;
+    }
     let temporary = tempfile::Builder::new()
         .prefix(".eon-select-")
         .tempdir_in(prefix)?;
@@ -518,7 +528,7 @@ fn install(prefix: &Path, url: &str, signers: &Path, dry_run: bool) -> io::Resul
         writeln!(receipt, "{MARKER}{hash}\n{url}")?;
         fs::rename(payload, &target)?;
     }
-    select(prefix, &hash, Some(expected))?;
+    select(prefix, &hash, Some(expected), present.then_some(url))?;
     println!(
         "Selected {hash}\nRun {}/bin/eon; previous payloads are retained.",
         prefix.display()
@@ -639,8 +649,9 @@ fn run() -> io::Result<()> {
     }
     let _lock = prefix_lock(&options.prefix, false)?;
     if options.command == "rollback" {
-        select(&options.prefix, options.value.as_deref().unwrap(), None)?;
-        println!("Selected {}", options.value.unwrap());
+        let hash = options.value.as_deref().unwrap();
+        select(&options.prefix, hash, None, None)?;
+        println!("Selected {hash}");
     } else {
         remove(&options.prefix)?;
         println!(
