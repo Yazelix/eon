@@ -229,7 +229,7 @@ dependency gate, and Beads retain the full candidate evidence.
   (`LAWS.bend`, `PROOF.bend`). The worker uses only Base's `File` effects, so Orbit owns no
   C and a Bend update cannot break a native adapter. [`build.rs`](../build.rs) is the one
   recipe for cargo and Nix builds; `nix develop` and the package supply `BEND_SOURCE_DIR`,
-  bun and `BEND_CLANG`, with `BEND_NO_TELEMETRY=1`: without it the compiler contacts
+  `BEND_BUN` and `BEND_CLANG`, with `BEND_NO_TELEMETRY=1`: without it the compiler contacts
   bend-lang.com once a day and writes `~/.bend`, and no Orbit build or check needs the
   network. Bend's runtime C is spliced into the worker, so Bend's Apache-2.0 license
   ships in `share/licenses/orbit/bend`. Upgrade the Bend pin only on purpose, with
