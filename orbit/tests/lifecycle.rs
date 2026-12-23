@@ -990,6 +990,88 @@ fn fd_dir_listener_check_annotates_errors_and_handles_transient_fds() -> TestRes
 }
 
 #[cfg(target_os = "linux")]
+fn listener_socket_targets(owner: u32, dir: &Path, expected: usize) -> TestResult<Vec<String>> {
+    use std::{collections::BTreeSet, ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let proc_unix = Path::new("/proc/net/unix");
+    let table = fs::read(proc_unix).map_err(|e| io_context("read unix sockets", proc_unix, e))?;
+    let mut listeners = BTreeSet::new();
+    for line in table.split(|&b| b == b'\n') {
+        let (mut rest, mut cols) = (line, [""; 7]);
+        for col in &mut cols {
+            rest = rest.trim_ascii_start();
+            let end = rest
+                .iter()
+                .position(u8::is_ascii_whitespace)
+                .unwrap_or(rest.len());
+            let (head, tail) = rest.split_at(end);
+            (*col, rest) = (std::str::from_utf8(head).unwrap_or(""), tail);
+        }
+        // __SO_ACCEPTCON (0x00010000) marks listening sockets in /proc/net/unix.
+        if let Some(path) = rest.strip_prefix(b" ").filter(|p| !p.is_empty())
+            && u32::from_str_radix(cols[3], 16).is_ok_and(|f| f & 0x0001_0000 != 0)
+            && let Ok(n) = cols[6].parse::<u64>()
+            && n != 0
+            && Path::new(OsStr::from_bytes(path)).parent() == Some(dir)
+        {
+            listeners.insert(format!("socket:[{n}]"));
+        }
+    }
+    if listeners.len() != expected {
+        return Err(format!(
+            "expected {expected} Unix listeners in {}: {listeners:?}",
+            dir.display()
+        )
+        .into());
+    }
+    let targets: Vec<String> = listeners.into_iter().collect();
+    for target in &targets {
+        match check_child_fds(owner, std::slice::from_ref(target)) {
+            Err(e) if e.to_string().contains(target) => {}
+            Err(e) => return Err(e),
+            Ok(()) => return Err(format!("owner pid {owner} missing listener {target}").into()),
+        }
+    }
+    Ok(targets)
+}
+
+#[cfg(target_os = "linux")]
+fn check_child_fds(pid: u32, sockets: &[String]) -> TestResult {
+    let dir = PathBuf::from(format!("/proc/{pid}/fd"));
+    let alive = || positive_pid(pid).is_some_and(|p| rustix::process::test_kill_process(p).is_ok());
+    check_fd_entries(&dir, sockets, |p| fs::read_link(p), alive)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn listener_inheritance_check_catches_real_inherited_unix_listener() -> TestResult {
+    use std::os::fd::OwnedFd;
+
+    let dir = TestDir::new("listener-leak")?;
+    let listener = UnixListener::bind(dir.0.join("listener.sock"))?;
+    let inherited = listener_socket_targets(std::process::id(), &dir.0, 1)?;
+    let spawn = |stdin| {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60")
+            .stdin(stdin)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.spawn().map(Server)
+    };
+    let leaked = spawn(Stdio::from(OwnedFd::from(listener.try_clone()?)))?;
+    let err = check_child_fds(leaked.0.id(), &inherited)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("inherited an Orbit listener") && err.contains(&inherited[0]),
+        "{err}"
+    );
+    let clean = spawn(Stdio::null())?;
+    check_child_fds(clean.0.id(), &inherited)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn process_start_identity(pid: u32) -> TestResult<u64> {
     let stat_path = format!("/proc/{pid}/stat");
     eon_process::process_info(pid)
@@ -2544,21 +2626,7 @@ fn managed_run_survives_launcher_loss_and_has_one_replacement_owner() -> TestRes
     ))));
     let pty_pid = wait_file_text(&pty_pid_path)?.parse::<u32>()?;
     #[cfg(target_os = "linux")]
-    {
-        let inherited_sockets = [
-            format!("socket:[{}]", identity.presentation.object.inode),
-            format!("socket:[{}]", identity.management.object.inode),
-        ];
-        check_fd_entries(
-            &PathBuf::from(format!("/proc/{pty_pid}/fd")),
-            &inherited_sockets,
-            |path| fs::read_link(path),
-            || {
-                positive_pid(pty_pid)
-                    .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
-            },
-        )?;
-    }
+    check_child_fds(pty_pid, &listener_socket_targets(orbit_pid, &dir.0, 2)?)?;
 
     let mut wrong_identity = identity.clone();
     wrong_identity.process_start += 1;
