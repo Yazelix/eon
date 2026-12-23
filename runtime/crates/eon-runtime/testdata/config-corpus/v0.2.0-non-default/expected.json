@@ -44,7 +44,10 @@
     },
     "keys": {
       "input_lock": "Alt+Shift+U",
-      "release": []
+      "release": [
+        "Alt+M",
+        "Alt+W"
+      ]
     },
     "panels": {
       "heading": "notch"

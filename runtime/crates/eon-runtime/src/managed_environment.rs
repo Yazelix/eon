@@ -461,7 +461,7 @@ struct SessionSettings {
 #[serde(default)]
 struct KeysSettings {
     input_lock: Option<String>,
-    release: Vec<String>,
+    release: Option<Vec<String>>,
     #[serde(flatten)]
     unknown: BTreeMap<String, toml::Value>,
 }
@@ -1247,7 +1247,14 @@ fn all_defaults_config(defaults: &Defaults) -> Result<serde_json::Value, String>
                 defaults.popups.input_lock.modifiers,
                 &defaults.popups.input_lock.key,
             )),
-            ..KeysSettings::default()
+            release: Some(
+                RELEASE_CHOICES
+                    .iter()
+                    .filter(|(_, action)| defaults.popups.released_shortcuts.includes(*action))
+                    .map(|(name, _)| (*name).to_owned())
+                    .collect(),
+            ),
+            unknown: BTreeMap::new(),
         },
         sidebar: SidebarSettings {
             enabled: Some(defaults.sidebar_enabled),
@@ -1826,9 +1833,12 @@ fn resolve_popups(
         let chord = config_chord(input_lock.modifiers, &input_lock.key);
         format!("keys.input_lock: {chord} conflicts with a fixed keyboard shortcut")
     })?;
-    let mut released_shortcuts = ReleasedShortcuts::default();
-    let mut seen = Vec::with_capacity(keys.release.len());
-    for name in &keys.release {
+    let mut released_shortcuts = match keys.release {
+        Some(_) => ReleasedShortcuts::default(),
+        None => defaults.popups.released_shortcuts,
+    };
+    let mut seen = Vec::new();
+    for name in keys.release.iter().flatten() {
         let key = parse_shortcut("", name).map_err(|_| name.as_str());
         if seen.contains(&key) {
             return Err(format!("keys.release: {name:?}: duplicate chord"));
@@ -2970,7 +2980,7 @@ fn warning_records(config: &EonConfig, path: &Path) -> Vec<ConfigurationWarning>
             );
         }
     }
-    for name in &config.keys.release {
+    for name in config.keys.release.iter().flatten() {
         if parse_shortcut("", name)
             .ok()
             .as_ref()
@@ -4050,6 +4060,8 @@ mod tests {
                 // A build without Helix has no default editor.
                 defaults.editor = None;
                 defaults.editor_kind = super::EditorKind::Neovim;
+                let released = &mut defaults.popups.released_shortcuts;
+                released.insert("Alt+G").unwrap();
                 defaults.popups.entries[1].command = PopupCommand::Argv(vec![
                     "fixture-git".into(),
                     "quote\"and\\slash".into(),
@@ -4182,6 +4194,28 @@ mod tests {
             resolved["anima"] = serde_json::json!({ "enabled": false });
         }
         Ok((resolved, warnings))
+    }
+
+    #[test]
+    fn defaults_and_resolved_config_project_release_shortcuts() {
+        let mut f = ConfigFixture::new();
+        let released = &mut f.defaults.popups.released_shortcuts;
+        released.insert("Alt+G").unwrap();
+        released.insert("Alt+M").unwrap();
+        let defaults: serde_json::Value =
+            serde_json::from_str(&print_defaults(&f.defaults, true).unwrap()).unwrap();
+        assert_eq!(
+            defaults["keys"]["release"],
+            serde_json::json!(["Alt+M", "Alt+G"])
+        );
+        let (resolved, _) = resolved_config(&f.root, &f.defaults).unwrap();
+        assert_eq!(resolved["keys"]["release"], defaults["keys"]["release"]);
+        f.write("[keys]\nrelease = ['Alt+G']\n");
+        let (resolved, _) = resolved_config(&f.root, &f.defaults).unwrap();
+        assert_eq!(resolved["keys"]["release"], serde_json::json!(["Alt+G"]));
+        f.write("[keys]\nrelease = []\n");
+        let (resolved, _) = resolved_config(&f.root, &f.defaults).unwrap();
+        assert_eq!(resolved["keys"]["release"], serde_json::json!([]));
     }
 
     /// The migration floor: the oldest release whose configuration and durable

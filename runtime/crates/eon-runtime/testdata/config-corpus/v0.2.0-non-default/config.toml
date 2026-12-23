@@ -1,7 +1,6 @@
 # Every key v0.2.0 accepts, set to a value other than its default, except
-# [updates] and [editor] (see v0.2.0-neovim-pane). [keys] release is validated
-# but is not among the resolved values. Unset keys resolve to the eon-runtime
-# test fixture defaults.
+# [updates] and [editor] (see v0.2.0-neovim-pane). Unset keys resolve to the
+# eon-runtime test fixture defaults.
 
 [bar]
 widgets = ["clock", "cpu", "gpu", "disk", "google_quota:Gemini Models:7d"]
