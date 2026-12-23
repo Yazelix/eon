@@ -360,8 +360,8 @@ impl Owner {
                     && expected == self.identity
                     && self
                         .record
-                        .identity()
-                        .is_ok_and(|current| current == record)
+                        .checked_record(false)
+                        .is_ok_and(|(current, _)| current == record)
                     && endpoint_matches(&self.identity.presentation)
                     && endpoint_matches(&self.identity.management);
                 if valid {
@@ -801,10 +801,7 @@ impl RecordGuard {
     fn publish_with(path: &Path, bytes: &[u8], hook: impl FnOnce()) -> io::Result<Self> {
         let claim = existing_record(path)?;
         if let Some((file, expected, empty)) = claim.as_ref() {
-            file.try_lock().map_err(|error| match error {
-                fs::TryLockError::WouldBlock => errno(libc::EBUSY),
-                fs::TryLockError::Error(error) => error,
-            })?;
+            lock_record(file)?;
             if (*empty && file.metadata()?.len() != 0) || record_identity(path)? != *expected {
                 return Err(errno(libc::EBUSY));
             }
@@ -820,33 +817,49 @@ impl RecordGuard {
         })
     }
 
-    fn identity(&self) -> io::Result<ObjectIdentity> {
+    // Mutations must retain the locked inode from validation through rename or unlink.
+    fn checked_record(&self, lock: bool) -> io::Result<(ObjectIdentity, File)> {
         let expected = self.identity.ok_or_else(|| errno(libc::ESTALE))?;
         if record_identity(&self.path)? != expected {
             return Err(errno(libc::ESTALE));
         }
+        #[cfg(test)]
+        if let Some(replacement) = tests::BEFORE_OPEN.take() {
+            fs::rename(replacement, &self.path)?;
+        }
         let mut file = OpenOptions::new()
             .read(true)
+            .write(lock)
             .custom_flags(platform::O_CLOEXEC | platform::O_NOFOLLOW | platform::O_NONBLOCK)
             .open(&self.path)?;
         let metadata = file.metadata()?;
         validate(&metadata, Kind::Regular)?;
+        if object_identity(&metadata) != expected {
+            return Err(errno(libc::ESTALE));
+        }
+        if lock {
+            #[cfg(test)]
+            if let Some(replacement) = tests::BEFORE_LOCK.take() {
+                fs::rename(replacement, &self.path)?;
+            }
+            lock_record(&file)?;
+        }
         let mut contents = Vec::with_capacity(self.contents.len() + 1);
         Read::by_ref(&mut file)
             .take(self.contents.len() as u64 + 1)
             .read_to_end(&mut contents)?;
-        if object_identity(&metadata) != expected
-            || contents != self.contents
-            || record_identity(&self.path)? != expected
-        {
+        if contents != self.contents || record_identity(&self.path)? != expected {
             return Err(errno(libc::ESTALE));
         }
-        Ok(expected)
+        Ok((expected, file))
     }
 
     fn replace_and_preserve(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.identity()?;
-        atomic_replace(&self.path, bytes, true, || {})?;
+        let _locked = self.checked_record(true)?;
+        atomic_replace(&self.path, bytes, true, || {
+            #[cfg(test)]
+            tests::race_publication(&self.path);
+        })?;
         self.identity = None;
         Ok(())
     }
@@ -854,10 +867,19 @@ impl RecordGuard {
 
 impl Drop for RecordGuard {
     fn drop(&mut self) {
-        if self.identity().is_ok() {
+        if let Ok(_locked) = self.checked_record(true) {
+            #[cfg(test)]
+            tests::race_publication(&self.path);
             let _ = fs::remove_file(&self.path);
         }
     }
+}
+
+fn lock_record(file: &File) -> io::Result<()> {
+    file.try_lock().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => errno(libc::EBUSY),
+        fs::TryLockError::Error(error) => error,
+    })
 }
 
 /// An existing owned 0600 regular record at `path`, its identity, and whether
@@ -929,6 +951,79 @@ mod tests {
     use super::*;
     use crate::test_support::{TestDir, code};
 
+    thread_local! {
+        pub(super) static BEFORE_OPEN: std::cell::Cell<Option<PathBuf>> = const { std::cell::Cell::new(None) };
+        pub(super) static BEFORE_LOCK: std::cell::Cell<Option<PathBuf>> = const { std::cell::Cell::new(None) };
+        static RACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static PUBLISHED: std::cell::Cell<Option<io::Result<RecordGuard>>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn race_publication(path: &Path) {
+        if RACE.take() {
+            PUBLISHED.set(Some(RecordGuard::publish(path, b"replacement")));
+        }
+    }
+
+    #[test]
+    fn record_guard_excludes_publication_after_identity_check() {
+        let dir = TestDir::new();
+        for action in ["unlink", "tombstone"] {
+            let path = dir.join(action);
+            let mut old = RecordGuard::publish(&path, b"old").unwrap();
+            RACE.set(true);
+            if action == "tombstone" {
+                old.replace_and_preserve(b"ended").unwrap();
+            }
+            drop(old);
+            if action == "tombstone" {
+                assert_eq!(fs::read(path).unwrap(), b"ended");
+            } else {
+                assert!(!path.try_exists().unwrap());
+            }
+            assert_eq!(code(PUBLISHED.take().unwrap()), Some(libc::EBUSY));
+        }
+    }
+
+    #[test]
+    fn record_guard_rejects_replacement_before_locking() {
+        for (name, hook) in [("open", &BEFORE_OPEN), ("lock", &BEFORE_LOCK)] {
+            let dir = TestDir::new();
+            let path = dir.join("live");
+            let next = dir.join("next");
+            let mut old = RecordGuard::publish(&path, b"old").unwrap();
+            let _new = RecordGuard::publish(&next, b"new").unwrap();
+            let holder = File::open(&next).unwrap();
+            holder.try_lock().unwrap();
+            hook.set(Some(next));
+            let result = code(old.replace_and_preserve(b"ended"));
+            assert_eq!(result, Some(libc::ESTALE), "{name}");
+            assert_eq!(fs::read(&path).unwrap(), b"new", "{name}");
+            drop(old);
+            assert_eq!(fs::read(&path).unwrap(), b"new", "{name}");
+        }
+    }
+
+    #[test]
+    fn record_guard_leaves_busy_and_replaced_records_alone() {
+        let dir = TestDir::new();
+        for busy in [true, false] {
+            let path = dir.join(if busy { "busy" } else { "replaced" });
+            let mut old = RecordGuard::publish(&path, b"old").unwrap();
+            let holder = File::open(&path).unwrap();
+            let replacement = if busy {
+                holder.try_lock().unwrap();
+                None
+            } else {
+                Some(RecordGuard::publish(&path, b"new").unwrap())
+            };
+            let expected = if busy { libc::EBUSY } else { libc::ESTALE };
+            assert_eq!(code(old.replace_and_preserve(b"ended")), Some(expected));
+            drop(old);
+            assert_eq!(fs::read(&path).unwrap(), if busy { b"old" } else { b"new" });
+            drop(replacement);
+        }
+    }
+
     #[test]
     fn publish_refuses_locked_record_and_replaces_when_free() {
         let dir = TestDir::new();
@@ -944,8 +1039,8 @@ mod tests {
             assert!(code(RecordGuard::publish(&path, b"live")) == Some(libc::EBUSY));
             assert!(id(&path) == before && fs::read(&path).unwrap() == initial);
             drop(file);
-            let lock = || File::open(&path).unwrap().try_lock().unwrap_err();
-            let held = || assert!(matches!(lock(), fs::TryLockError::WouldBlock), "{name}");
+            let lock = || code(lock_record(&File::open(&path).unwrap()));
+            let held = || assert_eq!(lock(), Some(libc::EBUSY), "{name}");
             let guard = RecordGuard::publish_with(&path, b"live", held).unwrap();
             assert_eq!(fs::read(&path).unwrap(), b"live", "{name}");
             drop(guard);

@@ -217,16 +217,33 @@ checks these cases, and
 `direct_orbit_cannot_replace_record_during_cleanup_window` checks the EBUSY
 refusal while Eon Runtime removes an ended record. On a filesystem without a
 no-replace rename, publishing onto an absent path is refused.
-When the child exits,
-and when a termination signal stops the run, a tombstone replaces the live
-record, carrying the natural or explicit reason and the child's exact exit
-code or signal; then both sockets are removed and the record stays. A
-signal's stop whose tombstone cannot be written exits 1 after one stderr line
-naming the error and the run, and attempts to remove its own live record,
-which stays if removal fails, as in a read-only directory. A record
-that is no longer this run's is left alone, and so is a socket pathname that
-another endpoint has replaced: the run still exits
-with the child's code.
+
+For failed-run cleanup and tombstone publication, Orbit checks the opened
+file's identity before trying to lock it. If another run publishes a valid
+record between the pathname check and open, Orbit returns `ESTALE`.
+`record_guard_rejects_replacement_before_locking` swaps in a locked record
+and gets `EBUSY` instead when the lock attempt comes first.
+A record published between that identity check and the lock attempt also ends
+in `ESTALE`, and the same test sees it overwritten without the pathname
+recheck under the lock.
+If another holder locks the run's own record, tombstone publication fails
+with `EBUSY` and cleanup leaves the record untouched while the lock is
+held, as `record_guard_leaves_busy_and_replaced_records_alone` checks.
+
+Under the lock, Orbit rechecks the bounded contents and pathname identity
+and keeps the lock through unlink or rename. Without that lock,
+`record_guard_excludes_publication_after_identity_check` shows cleanup
+deleting a replacement and tombstone publication overwriting it.
+
+On child exit or a termination signal, a successful tombstone publication
+replaces the live record with the natural or explicit reason and the child's
+exact exit code or signal. Orbit then removes both owned sockets and keeps
+the tombstone. If a signal stops the run and the tombstone write fails,
+Orbit exits 1 after one stderr line naming the error and the run. It
+attempts to remove its own live record, which stays if removal fails, as
+in a read-only directory. Orbit leaves a replaced record alone. If only a
+socket pathname has been replaced, Orbit leaves the new endpoint alone
+and still exits with the child's code.
 
 The real-PTY management-record check decodes the live record with the
 canonical management codec, checks every identity and mode and that the
