@@ -56,6 +56,7 @@ reports = "Weekly Eon fleet reports and blog report listings"
 "runtime/crates/eon-runtime/src/running*" = ["runtime", "lifecycle"]
 "runtime/crates/eon-runtime/src/session_registry*" = ["runtime", "lifecycle"]
 "orbit/*" = ["orbit"]
+"examples/orbit-ratatui/*" = ["orbit"]
 "orbit/crates/protocol/*" = ["orbit", "protocols"]
 "orbit/docs/PROTOCOL.md" = ["orbit", "protocols"]
 "orbit/src/boundary.schema" = ["orbit", "protocols"]

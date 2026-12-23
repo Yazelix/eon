@@ -12,8 +12,9 @@ cargo run --locked -- serve
 
 The first command installs Orbit's `eon` terminal identity in the current
 user's terminfo database. Eon distribution remains responsible for installing
-the same entry in its runtime closure. Orbit has no client of its own;
-[Venus](../../venus/README.md) attaches to its socket.
+the same entry in its runtime closure. [Venus](../../venus/README.md) attaches
+to its socket. Other Rust apps can attach with
+[`eon-orbit-client`](../crates/client/README.md).
 
 The server is two processes ([HOST.md](HOST.md)). The Rust host owns the PTY,
 child process, terminal state, presentation extraction, input encoding,
