@@ -264,6 +264,15 @@ ones. Clippy's `allow_attributes_without_reason` checks the reasons.
   the tier rules runs `review-tier eval check` and re-runs every case whose
   tier changes. The bead records caught cases beside the previous run's,
   and a drop goes to the lead before the change lands.
+- **Trials run on the bench.** Every trial or probe of a model, effort,
+  harness, prompt, wrapper, tool or config choice for any fleet role runs on
+  `lab/agent-bench` frozen tasks or `lab/review-tier/evals` cases, never on
+  hand-picked live beads. Pool routing, outage fallback and tallies of
+  already-adopted rules are not trials. Each records runs and grades in the
+  [bench store](BENCH.md) and a Bench delta in its bead (new frozen task, eval
+  case, grader fix, retired non-reproducing case, or `none` with reason).
+  Until the store takes a trial's rows, its bead records the results. Reviewer
+  cases: `eval score` output, with judge rulings in `evals/rulings.toml`.
 - **Guardrail.** The lead checks each tier on its own after every 50 slices
   at that tier, against the per-tier baseline recorded on `eon-uxgal`, and
   records the counts there. Any revert, regression or failed landing from a
