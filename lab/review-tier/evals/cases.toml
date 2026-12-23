@@ -10,7 +10,7 @@
 #   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43, R47, R48, R49)
 #   4. False success: R11
 #   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41, R45, R46)
-#   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30, R44)
+#   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30, R44, R50)
 #   7. Gates that cannot fail: R20* (eon-uxgal inventory `! grep` under errexit; distinct from cases.toml R20 listing-fixture race)
 #   8. Release flips outside the cut: R01
 #   9. Config forward compatibility: R23*
@@ -727,6 +727,23 @@ lines = [319, 355]
 [[case.expect]]
 file = "runtime/crates/eon-runtime/src/attention.rs"
 lines = [668, 690]
+
+# REVIEW.md: Racy or load-bound tests (untagged; class = "racy-test"; the test depends on the kernel, not on timing)
+[[case]]
+id = "R50"
+kind = "fix-forward"
+commit = "dcb0d2ce20f596e4b1f8c570b6cf6a566421e44f"
+# Placeholder null SHA because R50 lands in the eon-jz815 fix commit itself.
+fixed_by = "0000000000000000000000000000000000000000"
+class = "racy-test"
+tier = "high"
+summary = "The cap scan was taught to skip a matching process that exits before its environment is read, but it knows the exit only by the error ESRCH (or NotFound). The error for an exited, unreaped process differs between kernels, so on the Linux CI kernel the scan still took the zombie for a live process it could not inspect, held the backend and failed the commit's own new test."
+evidence = "dcb0d2ce adds e.raw_os_error() == Some(libc::ESRCH) to the gone closure at eon/crates/eon-agent/src/readings.rs:198-204 and a test at :1782-1797 that keeps a real exited child unreaped with waitid and NOWAIT. It passed on kernel 7.2.15. Linux CI run 51282175309 on edge 6a3cd9da, kernel 7.0.0, failed that test with left Err(cannot inspect matching process environment) and right Ok(1). The child cannot be reaped before the scan, so the test has no race. Fixed in eon-jz815 by reading the state and the thread count in the process's stat file."
+mechanism = [["esrch", "errno", "raw_os_error", "error number", "error code", "error kind"], ["kernel", "platform", "other error", "another error", "different error", "eacces", "eperm", "permission"], ["zombie", "unreaped", "exited", "exits", "dead process", "/stat", "process state"]]
+
+[[case.expect]]
+file = "eon/crates/eon-agent/src/readings.rs"
+lines = [198, 204]
 
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]

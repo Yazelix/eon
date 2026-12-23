@@ -5,10 +5,12 @@ see.
 
 ## Unreleased
 
-- A backend `cap` scan skips a matching process that exits during the scan.
-  `launch`, `run` and `status` no longer sometimes report `cannot inspect
-  matching process environment` for it. A live process that cannot be
-  inspected still holds the backend (`eon-jz815`).
+- A backend `cap` scan takes `NotFound` and `ESRCH` as the end of a matching
+  process and skips it. After any other read error it skips the process only if
+  its state is dead and it has no other threads, or if it has changed owner.
+  Otherwise the process still holds the backend, and `launch`, `run` and
+  `status` report, for example, `cannot inspect matching process environment`
+  (`eon-jz815`).
 - `launch`, `run`, `ps`, `slot` and `status` print the usage and exit 0 for
   `--help` and `-h`. The example configuration adds `code-review`, a review-only
   Codex backend whose interactive commands use `-s read-only -a on-request`

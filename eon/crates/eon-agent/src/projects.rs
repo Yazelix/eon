@@ -338,7 +338,7 @@ impl Scanner {
     pub fn identity(&self, pid: u32) -> Result<Process, String> {
         let stat = fs::read_to_string(self.proc.join(pid.to_string()).join("stat"))
             .map_err(|e| format!("cannot read process {pid}: {e}"))?;
-        let (_, start_ticks) =
+        let (_, _, start_ticks) =
             parse_stat(stat.as_bytes()).ok_or_else(|| format!("bad stat for {pid}"))?;
         Ok(Process { pid, start_ticks })
     }
@@ -357,7 +357,7 @@ impl Scanner {
         let Some(stat) = read("stat")? else {
             return Ok(State::Gone);
         };
-        let (state, start_ticks) = parse_stat(stat.as_bytes())
+        let (state, _, start_ticks) = parse_stat(stat.as_bytes())
             .ok_or_else(|| format!("cannot parse {}/stat", dir.display()))?;
         if start_ticks != process.start_ticks || matches!(state, 'Z' | 'X' | 'x') {
             return Ok(State::Gone);
@@ -381,13 +381,15 @@ fn own_pid_ns() -> Result<u64, String> {
         .map_err(|e| format!("cannot read the PID namespace: {e}"))
 }
 
-/// The state letter and start time (field 22) of a `/proc/PID/stat` line, read after the last
-/// `)` so a command name with spaces or parentheses cannot shift fields.
-pub(crate) fn parse_stat(stat: &[u8]) -> Option<(char, u64)> {
+/// The state letter, thread count (field 20) and start time (field 22) of a `/proc/PID/stat`
+/// line, read after the last `)` so a command name with spaces or parentheses cannot shift
+/// fields.
+pub(crate) fn parse_stat(stat: &[u8]) -> Option<(char, u64, u64)> {
     let tail = &stat[stat.iter().rposition(|b| *b == b')')? + 1..];
     let mut fields = std::str::from_utf8(tail).ok()?.split_whitespace();
     let state = fields.next()?.chars().next()?;
-    Some((state, fields.nth(18)?.parse().ok()?))
+    let threads = fields.nth(16)?.parse().ok()?;
+    Some((state, threads, fields.nth(1)?.parse().ok()?))
 }
 
 /// The effective UID on a `/proc/PID/status` `Uid:` line.

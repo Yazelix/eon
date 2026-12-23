@@ -83,9 +83,11 @@ names the old key and its replacement.
 - `eon events --after` now replays missed events even if every subscriber
   disconnected. A cursor outside the 1024-event or 8 MiB replay limits still
   gets a full snapshot (`eon-ox2r3`, EON-C39).
-- `eon agent` no longer sometimes reports `cannot inspect matching process
-  environment` when an agent counted by a backend `cap` exits during the check
-  (`eon-jz815`).
+- When an agent counted by a backend `cap` exits during the check, `eon agent`
+  skips it if the system reports it as missing. After any other read error,
+  `eon agent` skips it only if it is dead with no other threads or has changed
+  owner. Otherwise the check still fails, for example with `cannot inspect
+  matching process environment` (`eon-jz815`).
 - `eon update` and `eon doctor` explain that prerelease installations require
   a manual update or a reinstall from a stable release (`eon-fwozj`, `eon-zp14c`).
 - Reinstalling a stable release with the same payload now rewrites its

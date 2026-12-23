@@ -166,10 +166,11 @@ fn owned_by(dir: &Path, uid: u32) -> bool {
     fs::metadata(dir).is_ok_and(|meta| meta.uid() == uid)
 }
 
-/// The cap is per user: only `uid`'s processes count. A process that exits or
-/// changes owner mid-scan is skipped. A live process of `uid` that matches by
-/// command line but cannot be inspected fails the scan, as does an unlistable
-/// `proc`.
+/// The cap is per user: only `uid`'s processes count. When a matching process
+/// cannot be inspected, `NotFound` and `ESRCH` are taken as its end, without a
+/// look at its state. After any other error it is skipped only if its state is
+/// dead and it has no other threads, or if `uid` no longer owns it. Otherwise
+/// the scan fails, as it does for an unlistable `proc`.
 fn running_in(proc: &Path, uid: u32, cap: &Cap) -> Result<usize, String> {
     let mut count = 0;
     let resolved = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -196,10 +197,18 @@ fn running_in(proc: &Path, uid: u32, cap: &Cap) -> Result<usize, String> {
             continue;
         }
         // An exited process keeps its owned directory until it is reaped, but its environment
-        // no longer opens (ESRCH).
+        // no longer opens, and the error differs between kernels. A dead state confirms the end
+        // only without other threads: a main thread that ended before them also shows `Z`. The
+        // owner is checked last: a process reaped before its state was read has no directory.
         let gone = |e: &std::io::Error| {
             e.kind() == std::io::ErrorKind::NotFound
                 || e.raw_os_error() == Some(libc::ESRCH)
+                || fs::read(entry.path().join("stat")).is_ok_and(|stat| {
+                    matches!(
+                        crate::projects::parse_stat(&stat),
+                        Some(('Z' | 'X' | 'x', 0..=1, _))
+                    )
+                })
                 || !owned_by(&entry.path(), uid)
         };
         let env = if cap.env.is_empty() {
@@ -1785,15 +1794,57 @@ mod tests {
         let proc = root.path();
         let uid = fs::metadata(proc).unwrap().uid();
         fake_process(proc, "100", "/bin/fake-agent");
-        let exiting = fake_process(proc, "101", "/bin/fake-agent").join("environ");
-        fs::remove_file(&exiting).unwrap();
+        let exiting = fake_process(proc, "101", "/bin/fake-agent");
+        fs::remove_file(exiting.join("environ")).unwrap();
         let mut child = Command::new("true").spawn().unwrap();
         let exited = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
         waitid(WaitId::Pid(Pid::from_child(&child)), exited).unwrap();
-        std::os::unix::fs::symlink(format!("/proc/{}/environ", child.id()), exiting).unwrap();
+        for name in ["environ", "stat"] {
+            let real = format!("/proc/{}/{name}", child.id());
+            std::os::unix::fs::symlink(real, exiting.join(name)).unwrap();
+        }
+        let stat = crate::projects::parse_stat(&fs::read(exiting.join("stat")).unwrap());
         let count = running_in(proc, uid, &scan_cap());
         child.wait().unwrap();
+        assert!(matches!(stat, Some(('Z', 1, _))), "{stat:?}");
         assert_eq!(count, Ok(1));
+    }
+    #[test]
+    fn cap_scan_skips_an_unreadable_process_only_when_its_stat_confirms_the_end() {
+        let root = tempfile::tempdir().unwrap();
+        let proc = root.path();
+        let uid = fs::metadata(proc).unwrap().uid();
+        fake_process(proc, "100", "/bin/fake-agent");
+        let agent = fake_process(proc, "101", "/bin/fake-agent");
+        fs::rename(agent.join("environ"), agent.join("saved")).unwrap();
+        fs::create_dir(agent.join("environ")).unwrap();
+        for what in ["environment", "working directory"] {
+            if what == "working directory" {
+                fs::remove_dir(agent.join("environ")).unwrap();
+                fs::rename(agent.join("saved"), agent.join("environ")).unwrap();
+                fs::remove_file(agent.join("cwd")).unwrap();
+                fs::write(agent.join("cwd"), "").unwrap();
+            }
+            // State, then the thread count and the two fields after it. A `Z` with more threads
+            // is a main thread that ended first. The last row has no start time.
+            for (state, threads, ended) in [
+                ("Z", "1 0 7", true),
+                ("X", "0 0 7", true),
+                ("x", "0 0 7", true),
+                ("Z", "3 0 7", false),
+                ("R", "1 0 7", false),
+                ("S", "1 0 7", false),
+                ("D", "1 0 7", false),
+                ("Z", "1", false),
+            ] {
+                let stat = format!("101 (a) Z) {state}{} {threads}", " 0".repeat(16));
+                fs::write(agent.join("stat"), stat).unwrap();
+                let live = Err(format!("cannot inspect matching process {what}"));
+                let expected = if ended { Ok(1) } else { live };
+                let count = running_in(proc, uid, &scan_cap());
+                assert_eq!(count, expected, "{what} {state} {threads}");
+            }
+        }
     }
     #[test]
     fn cap_scan_fails_on_a_live_unreadable_matching_process() {

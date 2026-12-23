@@ -128,9 +128,9 @@ fn proc_start(pid: u32) -> io::Result<Option<u64>> {
         Err(e) => return Err(e),
     };
     match crate::projects::parse_stat(&stat) {
-        Some(('Z' | 'X' | 'x', _)) => Ok(None),
+        Some(('Z' | 'X' | 'x', ..)) => Ok(None),
         start => start
-            .map(|(_, start)| Some(start))
+            .map(|(_, _, start)| Some(start))
             .ok_or_else(|| io::Error::other("invalid process start time")),
     }
 }
