@@ -132,7 +132,7 @@ names the old key and its replacement.
 - Experimental Boat routing in `eon agent` now waits for Boat to confirm that a
   run's VM is deleted. If Boat does not confirm it in time, the run exits 125 and
   the next runs stay local until it does. `eon agent slot ls --json` shows the
-  open deletion under `deletion` in the run's record (`eon-f676x`, EON-C40).
+  open deletion under `deletion` in the run's record (`eon-f676x`, EON-C43).
 - Paths in `eon session registry` and `set-aside` human output now show
   literal backslashes as `\\` and non-UTF-8 bytes as `\xNN`. Registry errors
   and the `reason:` line of `set-aside` are no longer cut at 1,024 bytes there.

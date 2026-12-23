@@ -1544,6 +1544,9 @@ fn listing_observes_pre_record_lease_without_changing_its_inode() {
     assert!(listing["boat_lease_held"].is_null());
     assert!(listing["boat_error"].as_str().unwrap().contains("unsafe"));
     assert_eq!(path.metadata().unwrap().ino(), inode);
+    // An unsafe cleanup lock keeps every start local too, so the listing shows it.
+    fs::rename(path, f.root().join("boat/cleanup.lock")).unwrap();
+    assert!(f.list()["boat_error"].as_str().unwrap().contains("unsafe"));
 }
 
 #[test]
@@ -2405,6 +2408,89 @@ fn boat_start_stays_local_when_a_sibling_cleanup_turns_unknown_before_new() {
     assert!(starter.stderr().contains("remote-cleanup-unknown"));
     assert!(f.dir.path().join("local-ran").exists());
     assert_eq!(calls(&f).iter().filter(|c| *c == "new").count(), 1);
+}
+
+#[test]
+fn boat_start_and_sibling_cleanup_take_turns_at_the_journals() {
+    use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+    let f = Fixture::parallel_boat();
+    let count = |verb: &str| calls(&f).iter().filter(|c| *c == verb).count();
+    let mut sibling = f.pool_start("hold");
+    let vm = f.pool_attached(&sibling);
+
+    // The starter's last look at the sibling and its own save are one turn at the lock.
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    let flags = WatchFlags::OPEN | WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO;
+    inotify::add_watch(&watch, f.root().join("boat"), flags).unwrap();
+    f.pool_start("").success();
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 4096];
+    let mut events = inotify::Reader::new(&watch, &mut buffer);
+    let mut turn = Vec::new();
+    while let Ok(event) = events.next() {
+        let name = event.file_name().map_or("", |name| name.to_str().unwrap());
+        let event = (event.events(), name.to_owned());
+        if event == (ReadFlags::CLOSE_WRITE, "cleanup.lock".into()) {
+            break;
+        }
+        if name == "cleanup.lock" || !turn.is_empty() {
+            turn.push(event);
+        }
+    }
+    let look = (ReadFlags::OPEN, "current.json".into());
+    let save = (ReadFlags::MOVED_TO, "current-2.json".into());
+    assert!(turn.contains(&look) && turn.contains(&save), "{turn:?}");
+
+    // While another process keeps the lock, a starter ends its wait and stays local, although no
+    // sibling is in cleanup.
+    let order = File::open(f.root().join("boat/cleanup.lock")).unwrap();
+    order.lock().unwrap();
+    let waiting = Instant::now();
+    let mut starter = f.pool_start("");
+    assert_eq!((starter.wait().code(), count("new")), (Some(0), 2));
+    assert!(waiting.elapsed() >= Duration::from_secs(10));
+    assert!(starter.stderr().contains("boat-cleanup-busy"));
+    // Cleanup ends its waits too, writes no mark, also not at its end, and deletes nothing.
+    fs::remove_file(vm.join("hold")).unwrap();
+    assert_eq!(sibling.wait().code(), Some(125));
+    assert_eq!(f.list()["holders"][0]["phase"], "stopping");
+    assert_eq!((count("new"), count("delete")), (2, 1));
+    order.unlock().unwrap();
+    assert!(f.pool_command().output().unwrap().status.success());
+    assert_eq!((count("new"), count("delete")), (3, 3));
+}
+
+#[test]
+fn boat_submits_no_deletion_without_its_mark_in_the_journal() {
+    // (mode, unwritable folder, deletions): the journal has no VM ID, has the phase from before
+    // cleanup, or is written and only the receipt fails.
+    for (mode, folder, deletions) in [
+        ("publish-fails", "boat", 0),
+        ("hold", "boat", 0),
+        ("hold", "runs", 1),
+    ] {
+        let f = Fixture::parallel_boat();
+        let count = |verb: &str| calls(&f).iter().filter(|c| *c == verb).count();
+        let mut run = f.pool_start(mode);
+        let mut path = f.root().join(folder);
+        if mode == "hold" {
+            let vm = f.pool_attached(&run);
+            if folder == "runs" {
+                path.push(f.list()["boat"]["run_id"].as_str().unwrap());
+            }
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+            fs::remove_file(vm.join("hold")).unwrap();
+        } else {
+            fs::write(f.dir.path().join("provider/continue-retirement"), "").unwrap();
+        }
+        assert_eq!(run.wait().code(), Some(125), "{mode} {folder}");
+        assert_eq!(count("stop"), 1, "{mode} {folder}");
+        assert_eq!(count("delete"), deletions, "{mode} {folder}");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        // The next start deletes what is left, then its own VM.
+        assert!(f.pool_command().output().unwrap().status.success());
+        assert!(!f.dir.path().join("local-ran").exists(), "{mode} {folder}");
+        assert_eq!((count("new"), count("delete")), (2, 2), "{mode} {folder}");
+    }
 }
 
 #[test]

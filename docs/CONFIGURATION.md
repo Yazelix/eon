@@ -674,6 +674,12 @@ deletion. If Boat never does, ask Boat's support to finish the operation with
 that `id`; the next start then clears the record. If the record has no
 `deletion` and the VM is gone, Eon cannot confirm the deletion and has no
 command yet that clears the record.
+If a run cannot write the first `cleanup-unknown` for its VM to its journal, it
+submits no deletion and exits 125. It tries once more before it exits. Each try
+waits up to 10 seconds for its turn, so the run can wait about 20 seconds. If
+both tries fail, the record keeps its earlier phase, such as `stopping`. A later
+start that hits the same error runs locally. The end of the VM's lifetime stops
+it and its compute cost, but the VM can remain until a later start deletes it.
 An unreadable or incompatible Boat journal appears as `boat_error` in JSON
 listing and a reason in text; local holders and waiters remain visible.
 Usage dollars report Boat's metered list cost for the run.

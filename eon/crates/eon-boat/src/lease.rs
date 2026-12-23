@@ -6,8 +6,11 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub(super) const SLOTS: std::ops::RangeInclusive<u8> = 1..=MAX_PARALLEL_LEASES;
+/// The holders before us only read and write a few small journals.
+const ORDER_WAIT: Duration = Duration::from_secs(10);
 
 fn lock_path(root: &Path, slot: u8) -> PathBuf {
     if slot == 1 {
@@ -67,7 +70,23 @@ impl Lease {
         Ok(create_lock(&lock_path(root, slot))?.map(|file| Self::new(file, root, slot)))
     }
 
+    /// Orders a starter's last look at its siblings against their `cleanup-unknown` marks.
+    /// Held for journal access only, never for a provider call, so cleanup never waits for one.
+    pub fn order(&self) -> Result<File, String> {
+        let path = self.root.join("boat/cleanup.lock");
+        let file = open_lock(&path, Access::Create)?.ok_or("boat-lease-open")?;
+        match private::lock(&file, Some(ORDER_WAIT)) {
+            Ok(true) => Ok(file),
+            Ok(false) => Err("boat-cleanup-busy".into()),
+            Err(_) => Err("boat-lease-lock".into()),
+        }
+    }
+
     pub fn save(&self, record: &Record) -> Result<(), String> {
+        // A mark takes its turn. A deletion is submitted only behind a mark on disk, so saving
+        // its operation needs no lock and cannot fail on a busy one.
+        let mark = record.phase == "cleanup-unknown" && record.deletion.is_none();
+        let _order = mark.then(|| self.order()).transpose()?;
         let bytes = serde_json::to_vec(record).map_err(|_| "boat-record-format")?;
         atomic_write(&journal_path(&self.root, self.slot), &bytes)
             .map_err(|_| "boat-record-write")?;
@@ -185,7 +204,9 @@ pub(super) fn listing(
         });
     if inspect_journals {
         if inspect_locks {
-            lock_error = metadata(&directory.join("admission.lock")).err();
+            lock_error = ["admission.lock", "cleanup.lock"]
+                .into_iter()
+                .find_map(|name| metadata(&directory.join(name)).err());
         }
         for slot in SLOTS {
             let (known, owner) = if inspect_locks {

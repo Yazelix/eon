@@ -558,6 +558,13 @@ fn retire(
     // Close admission before submission, including wrapper loss before the response arrives.
     record.phase = "cleanup-unknown".into();
     let saved = lease.save(record);
+    // Behind an older phase on disk a pooled start could pass, so submit no deletion then.
+    let marked = |disk: Record| disk.phase == record.phase && disk.vm_id == record.vm_id;
+    if saved.is_err()
+        && !lease::record(&lease.root, lease.slot).is_ok_and(|disk| disk.is_some_and(marked))
+    {
+        return saved;
+    }
     let deleted = teardown_step(
         log,
         (machine, 2 * CONTROL, cancelable),
@@ -671,7 +678,7 @@ fn recover_record(
     } else {
         Ok(())
     };
-    // Current-run recovery still retires a proved orphan under admission if publication fails.
+    // Current-run recovery still stops a proved orphan under admission if publication fails.
     if evidence.is_none() {
         published.clone()?;
     }
@@ -879,7 +886,11 @@ fn run(
     if qualification_blocked(&lease.root, machine) {
         return fallback("boat-capacity qualification-stale".into());
     }
-    // A sibling's cleanup can become unknown during the provider calls above.
+    // A sibling's cleanup can become unknown until this look, which is one step with the own save.
+    let order = match lease.order() {
+        Ok(order) => order,
+        Err(reason) => return fallback(reason),
+    };
     for slot in lease::SLOTS.filter(|slot| *slot != lease.slot) {
         match lease::record(&lease.root, slot) {
             Ok(Some(sibling)) if sibling.phase == "cleanup-unknown" => {
@@ -893,6 +904,7 @@ fn run(
     record.expires_at =
         Some(rota::slots::now_ns() / rota::slots::SECOND + config.timeout_seconds + CONTROL);
     lease.save(&record)?;
+    drop(order);
     // Every run starts fresh from the pinned image; captures stay off because the VM is
     // deleted after its run.
     let created = client.json(&[

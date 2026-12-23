@@ -99,7 +99,7 @@ pub fn lockfile(path: &Path, access: Access, loose: bool) -> io::Result<Option<F
 
 /// Flocks `file` exclusively, waiting up to `wait`, or as long as it takes when `None`; `false`
 /// when another holder outlasts `wait`.
-pub(crate) fn lock(file: &File, wait: Option<Duration>) -> io::Result<bool> {
+pub fn lock(file: &File, wait: Option<Duration>) -> io::Result<bool> {
     let Some(wait) = wait else {
         return file.lock().map(|()| true);
     };
