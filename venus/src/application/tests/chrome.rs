@@ -2385,13 +2385,13 @@ fn a_worker_failure_notice_names_how_to_reopen_this_window() {
 fn a_degraded_report_reaches_the_diagnostics_and_nothing_else() {
     let mut written = Vec::new();
     let degraded = WorkspaceEvent::Degraded {
-        detail: "Cannot start the Eon slow-answer watch".into(),
+        detail: "Cannot start the Eon event subscription".into(),
     };
     assert_eq!(
         diagnose(degraded, |detail| written.push(detail.to_owned())),
         None
     );
-    assert_eq!(written, ["Cannot start the Eon slow-answer watch"]);
+    assert_eq!(written, ["Cannot start the Eon event subscription"]);
     for event in [
         WorkspaceEvent::Slow,
         WorkspaceEvent::Answered {

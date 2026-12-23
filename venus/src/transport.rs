@@ -178,7 +178,6 @@ impl Waits {
 /// The workspace transport's threads.
 const WORKER_THREAD: &str = "venus-eon-workspace";
 const EVENTS_THREAD: &str = "venus-eon-events";
-const SLOW_THREAD: &str = "venus-eon-slow";
 
 /// Starts the workspace transport's threads. The product starts every one; a test's check
 /// refuses a thread by name, or fails the test when a thread it forbids is attempted.
@@ -191,10 +190,10 @@ struct Spawner {
 impl Spawner {
     /// Starts the thread `name` with `spawn`, or reports why it did not start through `notify`
     /// as `failed` makes the event. Returns whether it started.
-    fn start<T>(
+    fn start(
         self,
         name: &'static str,
-        spawn: impl FnOnce(thread::Builder) -> io::Result<T>,
+        spawn: impl FnOnce(thread::Builder) -> io::Result<thread::JoinHandle<()>>,
         failed: impl FnOnce(io::Error) -> WorkspaceEvent,
         notify: &Notify,
     ) -> bool {
@@ -276,7 +275,7 @@ impl WorkspaceTransport {
                     Arc::clone(&notify),
                 );
                 builder.spawn(move || {
-                    run_workspace(socket, receiver, waits, spawner, subscription, notify);
+                    run_workspace(socket, receiver, waits, subscription, notify);
                 })
             },
             |error| WorkspaceEvent::NoWorker {
@@ -335,7 +334,8 @@ struct WorkspaceEventQueue(Mutex<VecDeque<WorkspaceEvent>>);
 impl WorkspaceEventQueue {
     fn push(&self, event: WorkspaceEvent) -> bool {
         // Each of 33 actions can leave three reply events and two coalesced refresh/hide
-        // events, plus a Closed notification and its Inspect barrier. Helpers add two reports.
+        // events, plus a Closed notification and its Inspect barrier. The subscription can
+        // report degradation.
         const CAPACITY: usize = 234;
         let mut events = self.0.lock().expect("workspace event queue lock poisoned");
         let wake = events.is_empty();
@@ -417,44 +417,8 @@ fn run_workspace(
     socket: PathBuf,
     receiver: mpsc::Receiver<WorkerItem>,
     waits: Waits,
-    spawner: Spawner,
     subscription: Arc<Subscription>,
     notify: Arc<Notify>,
-) {
-    let watch = SlowWatch::default();
-    thread::scope(|scope| {
-        spawner.start(
-            SLOW_THREAD,
-            |builder| builder.spawn_scoped(scope, || watch.run(&*notify)),
-            |error| WorkspaceEvent::Degraded {
-                detail: format!(
-                    "Cannot start the Eon slow-answer watch; the window cannot say when Eon is \
-                     slow: {error}"
-                ),
-            },
-            &*notify,
-        );
-        // Stops the watch even if the worker panics, so the scope can end.
-        let _stop = StopWatch(&watch);
-        exchange_until_dropped(&socket, &receiver, waits, &subscription, &*notify, &watch);
-    });
-}
-
-struct StopWatch<'a>(&'a SlowWatch);
-
-impl Drop for StopWatch<'_> {
-    fn drop(&mut self) {
-        self.0.stop();
-    }
-}
-
-fn exchange_until_dropped(
-    socket: &Path,
-    receiver: &mpsc::Receiver<WorkerItem>,
-    waits: Waits,
-    subscription: &Subscription,
-    notify: &Notify,
-    watch: &SlowWatch,
 ) {
     let nonce = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -468,7 +432,11 @@ fn exchange_until_dropped(
     let mut ticket = None;
     loop {
         let begun = subscription.presented().changes;
-        watch.begin(waits.slow);
+        let now = Instant::now();
+        let mut deadline = Deadline {
+            answer: now + waits.timeout(&action),
+            slow: Some((now + waits.slow, &*notify)),
+        };
         if bench_tracing() {
             bench_trace(
                 "workspace_begin",
@@ -478,12 +446,11 @@ fn exchange_until_dropped(
                 ),
             );
         }
-        let result = workspace_exchange(socket, nonce, counter, action, &waits);
+        let result = workspace_exchange(&socket, nonce, counter, action, &mut deadline);
         bench_trace("workspace_answer", counter);
-        // Ended before the answer is delivered, so a slow report always precedes it.
-        watch.end(Instant::now(), notify);
+        deadline.report_slow(Instant::now());
         let event = result.map_or_else(ExchangeError::into_event, WorkspaceEvent::Response);
-        subscription.deliver(event, ticket, begun, notify);
+        subscription.deliver(event, ticket, begun, &*notify);
         counter = counter.wrapping_add(1);
         (action, ticket) = match receiver.recv_timeout(waits.refresh) {
             Ok((action, ticket)) => {
@@ -500,72 +467,6 @@ fn exchange_until_dropped(
             ),
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
-    }
-}
-
-/// Reports `WorkspaceEvent::Slow` once for the worker's request still unanswered at its
-/// deadline.
-#[derive(Default)]
-struct SlowWatch {
-    state: Mutex<Watched>,
-    changed: Condvar,
-}
-
-#[derive(Default)]
-struct Watched {
-    /// When the request in flight becomes slow; None once it is answered or reported.
-    deadline: Option<Instant>,
-    stopped: bool,
-}
-
-impl SlowWatch {
-    fn state(&self) -> std::sync::MutexGuard<'_, Watched> {
-        self.state
-            .lock()
-            .expect("workspace slow watch lock poisoned")
-    }
-
-    fn begin(&self, slow: Duration) {
-        self.state().deadline = Some(Instant::now() + slow);
-        self.changed.notify_all();
-    }
-
-    /// The request has its answer or failure; report slow now if its deadline passed.
-    fn end(&self, now: Instant, notify: &Notify) {
-        if self.state().deadline.take().is_some_and(|d| now >= d) {
-            notify(WorkspaceEvent::Slow);
-        }
-    }
-
-    /// Runs while the worker unwinds too, so it never panics on a poisoned lock.
-    fn stop(&self) {
-        crate::lock(&self.state).stopped = true;
-        self.changed.notify_all();
-    }
-
-    fn run(&self, notify: &Notify) {
-        let mut state = self.state();
-        while !state.stopped {
-            let now = Instant::now();
-            state = match state.deadline {
-                None => self
-                    .changed
-                    .wait(state)
-                    .expect("workspace slow watch lock poisoned"),
-                Some(deadline) if now < deadline => {
-                    self.changed
-                        .wait_timeout(state, deadline - now)
-                        .expect("workspace slow watch lock poisoned")
-                        .0
-                }
-                Some(_) => {
-                    state.deadline = None;
-                    // Under the lock, so the worker's `end` and then its answer follow this.
-                    notify(WorkspaceEvent::Slow);
-                    state
-                }
-            };
-        }
     }
 }
 
@@ -1034,9 +935,8 @@ fn workspace_exchange(
     nonce: u128,
     counter: usize,
     outgoing: Outgoing,
-    waits: &Waits,
+    deadline: &mut Deadline<'_>,
 ) -> Result<WorkspaceResponse, ExchangeError> {
-    let deadline = Instant::now() + waits.timeout(&outgoing);
     let encoded = match &outgoing {
         Outgoing::Action(action) => workspace::encode_request(&WorkspaceRequest {
             id: format!("venus-{}-{nonce}-{counter}", std::process::id()),
@@ -1051,7 +951,7 @@ fn workspace_exchange(
     .map_err(|error| {
         ExchangeError::Invalid(format!("Cannot encode Eon workspace action: {error}"))
     })?;
-    let mut stream = eon_process::socket::connect_unix_stream(socket).map_err(|error| {
+    let mut stream = connect_workspace(socket, deadline).map_err(|error| {
         ExchangeError::Unreachable(format!(
             "Cannot connect to Eon window at {}: {error}",
             socket.display()
@@ -1062,11 +962,35 @@ fn workspace_exchange(
     exchange_on_stream(&mut stream, &encoded, is_stop, deadline)
 }
 
+fn connect_workspace(socket: &Path, deadline: &mut Deadline<'_>) -> io::Result<UnixStream> {
+    use rustix::{io::Errno, net};
+    let address = net::SocketAddrUnix::new(socket)?;
+    let fd = eon_process::socket::stream_socket(true)?;
+    deadline.remaining()?;
+    match net::connect(&fd, &address) {
+        Ok(()) => {}
+        Err(Errno::INPROGRESS) => {
+            deadline.poll(&fd, rustix::event::PollFlags::OUT)?;
+            deadline.remaining()?;
+            net::sockopt::socket_error(&fd)??;
+        }
+        // A full accept queue rejects the connection immediately on Linux and macOS.
+        Err(error) if error == Errno::AGAIN || error == Errno::WOULDBLOCK => {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "socket accept queue full",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(UnixStream::from(fd))
+}
+
 fn exchange_on_stream(
     stream: &mut UnixStream,
     encoded: &[u8],
     stop_reply: bool,
-    deadline: Instant,
+    deadline: &mut Deadline<'_>,
 ) -> Result<WorkspaceResponse, ExchangeError> {
     let mut bounded = DeadlineStream::new(stream, deadline).map_err(|error| {
         ExchangeError::NotAnswering(format!("Cannot bound Eon workspace I/O: {error}"))
@@ -1101,24 +1025,60 @@ fn timed_out() -> io::Error {
     io::Error::from_raw_os_error(rustix::io::Errno::TIMEDOUT.raw_os_error())
 }
 
-struct DeadlineStream<'a> {
-    stream: &'a mut UnixStream,
-    deadline: Instant,
+struct Deadline<'a> {
+    answer: Instant,
+    slow: Option<(Instant, &'a Notify)>,
 }
 
-impl<'a> DeadlineStream<'a> {
-    fn new(stream: &'a mut UnixStream, deadline: Instant) -> io::Result<Self> {
-        stream.set_nonblocking(true)?;
-        Ok(Self { stream, deadline })
+impl Deadline<'_> {
+    fn report_slow(&mut self, now: Instant) {
+        if let Some((when, notify)) = self.slow
+            && now >= when
+        {
+            self.slow = None;
+            notify(WorkspaceEvent::Slow);
+        }
     }
 
-    fn remaining(&self) -> io::Result<rustix::event::Timespec> {
-        let left = self
-            .deadline
-            .checked_duration_since(Instant::now())
+    fn remaining(&mut self) -> io::Result<rustix::event::Timespec> {
+        let now = Instant::now();
+        self.report_slow(now);
+        let next = self
+            .slow
+            .map_or(self.answer, |(when, _)| when.min(self.answer));
+        let left = next
+            .checked_duration_since(now)
             .filter(|left| !left.is_zero())
             .ok_or_else(timed_out)?;
         rustix::event::Timespec::try_from(left).map_err(|_| timed_out())
+    }
+
+    fn poll(
+        &mut self,
+        fd: &impl std::os::fd::AsFd,
+        flags: rustix::event::PollFlags,
+    ) -> io::Result<()> {
+        let mut ready = [rustix::event::PollFd::new(fd, flags)];
+        loop {
+            let timeout = self.remaining()?;
+            match rustix::event::poll(&mut ready, Some(&timeout)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => {}
+                Ok(_) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+struct DeadlineStream<'a, 'b> {
+    stream: &'a mut UnixStream,
+    deadline: &'a mut Deadline<'b>,
+}
+
+impl<'a, 'b> DeadlineStream<'a, 'b> {
+    fn new(stream: &'a mut UnixStream, deadline: &'a mut Deadline<'b>) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self { stream, deadline })
     }
 
     fn io(
@@ -1127,16 +1087,10 @@ impl<'a> DeadlineStream<'a> {
         mut step: impl FnMut(&mut UnixStream) -> io::Result<usize>,
     ) -> io::Result<usize> {
         loop {
-            let _ = self.remaining()?;
+            self.deadline.remaining()?;
             match step(self.stream) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    let timeout = self.remaining()?;
-                    let mut ready = [rustix::event::PollFd::new(self.stream, flags)];
-                    match rustix::event::poll(&mut ready, Some(&timeout)) {
-                        Ok(0) => return Err(timed_out()),
-                        Ok(_) | Err(rustix::io::Errno::INTR) => {}
-                        Err(error) => return Err(error.into()),
-                    }
+                    self.deadline.poll(self.stream, flags)?;
                 }
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 result => return result,
@@ -1145,19 +1099,19 @@ impl<'a> DeadlineStream<'a> {
     }
 }
 
-impl Drop for DeadlineStream<'_> {
+impl Drop for DeadlineStream<'_, '_> {
     fn drop(&mut self) {
         let _ = self.stream.set_nonblocking(false);
     }
 }
 
-impl Read for DeadlineStream<'_> {
+impl Read for DeadlineStream<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.io(rustix::event::PollFlags::IN, |stream| stream.read(buf))
     }
 }
 
-impl Write for DeadlineStream<'_> {
+impl Write for DeadlineStream<'_, '_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.io(rustix::event::PollFlags::OUT, |stream| stream.write(buf))
     }
@@ -2553,6 +2507,10 @@ pub(crate) mod tests {
         ));
     }
 
+    fn quiet_deadline(answer: Instant) -> Deadline<'static> {
+        Deadline { answer, slow: None }
+    }
+
     #[test]
     fn incompatible_workspace_response_is_rejected_before_model_state() {
         let (socket, listener) = TestSocket::bound();
@@ -2575,7 +2533,7 @@ pub(crate) mod tests {
             1,
             0,
             WorkspaceAction::Workspace(workspace::WorkspaceAction::Inspect).into(),
-            &WAITS,
+            &mut quiet_deadline(Instant::now() + WAITS.answer),
         )
         .unwrap_err();
 
@@ -2608,7 +2566,7 @@ pub(crate) mod tests {
                 focus: true,
             }
             .into(),
-            &WAITS,
+            &mut quiet_deadline(Instant::now() + WAITS.answer),
         );
 
         assert_eq!(result, Ok(snapshot));
@@ -2799,7 +2757,13 @@ pub(crate) mod tests {
             }
         });
         let started = Instant::now();
-        let res = workspace_exchange(&socket.path, 1, 1, Outgoing::Action(focus_pane()), &waits);
+        let res = workspace_exchange(
+            &socket.path,
+            1,
+            1,
+            Outgoing::Action(focus_pane()),
+            &mut quiet_deadline(started + waits.answer),
+        );
         let elapsed = started.elapsed();
         drop(stop);
         server.join().unwrap();
@@ -2857,7 +2821,7 @@ pub(crate) mod tests {
             {}
         });
         let started = Instant::now();
-        let err = DeadlineStream::new(&mut client, started + ms(120))
+        let err = DeadlineStream::new(&mut client, &mut quiet_deadline(started + ms(120)))
             .unwrap()
             .write_all(&payload)
             .unwrap_err();
@@ -2869,7 +2833,8 @@ pub(crate) mod tests {
         assert_eq!(err.raw_os_error(), timeout.raw_os_error());
 
         let (mut client, _server, _) = filled_unix_pair();
-        let res = exchange_on_stream(&mut client, b"x", false, Instant::now() + ms(40));
+        let mut deadline = quiet_deadline(Instant::now() + ms(40));
+        let res = exchange_on_stream(&mut client, b"x", false, &mut deadline);
         assert_eq!(res, Err(send_err));
 
         let (mut client, mut server, filled) = filled_unix_pair();
@@ -2892,7 +2857,8 @@ pub(crate) mod tests {
         ready_rx.recv().unwrap();
         let started = Instant::now();
         start_tx.send(started).unwrap();
-        let res = exchange_on_stream(&mut client, b"x", false, started + ms(400));
+        let mut deadline = quiet_deadline(started + ms(400));
+        let res = exchange_on_stream(&mut client, b"x", false, &mut deadline);
         drop((start_tx, client));
         peer.join().unwrap();
         assert_eq!(res, Err(read_err));
@@ -3019,24 +2985,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_slow_watch_that_cannot_start_is_reported_and_answers_still_arrive() {
-        let (socket, listener) = TestSocket::bound();
+    fn a_late_answer_reports_slow_with_only_the_workspace_worker() {
+        let (socket, mut eon) = FakeEon::bound();
         let snapshot = workspace_snapshot();
-        let answer = WorkspaceResponse::Snapshot(snapshot.clone());
-        let server = thread::spawn(move || {
-            let (mut stream, _) = accept_workspace_action(&listener);
-            stream
-                .write_all(&workspace::encode_response(&answer).unwrap())
-                .unwrap();
-        });
         let (wakes, receiver) = mpsc::channel();
         let spawner = Spawner {
             check: Some(|name| {
-                if name == SLOW_THREAD {
-                    Err(refused(name))
-                } else {
-                    Ok(())
-                }
+                assert_eq!(name, WORKER_THREAD);
+                Ok(())
             }),
         };
         let (transport, started) = WorkspaceTransport::start_worker(
@@ -3048,21 +3004,44 @@ pub(crate) mod tests {
             },
         );
         assert!(started);
-
-        // The watch starts before the first request, so its report comes first.
+        let (mut stream, _) = eon.exchange();
+        assert_eq!(
+            take_through(&transport, &receiver, |event| *event
+                == WorkspaceEvent::Slow),
+            [WorkspaceEvent::Slow]
+        );
+        write_response(&mut stream, &snapshot);
         assert_eq!(
             take_through(&transport, &receiver, is_response),
-            [
-                WorkspaceEvent::Degraded {
-                    detail: "Cannot start the Eon slow-answer watch; the window cannot say when \
-                             Eon is slow: venus-eon-slow refused by the test"
-                        .into()
-                },
-                WorkspaceEvent::Response(WorkspaceResponse::Snapshot(snapshot)),
-            ]
+            [snapshot_event(&snapshot)]
         );
-        drop(transport);
-        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_stalled_write_reports_slow_before_the_peer_drains_it() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        rustix::net::sockopt::set_socket_send_buffer_size(&client, 16 * 1024).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let notify = move |event| tx.send(event).unwrap();
+            let now = Instant::now();
+            let mut deadline = Deadline {
+                answer: now + Duration::from_secs(10),
+                slow: Some((now + Duration::from_millis(100), &notify)),
+            };
+            exchange_on_stream(&mut client, &vec![0; 512 * 1024], false, &mut deadline)
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            WorkspaceEvent::Slow
+        );
+        server.read_exact(&mut vec![0; 512 * 1024]).unwrap();
+        server.write_all(&snapshot_reply()).unwrap();
+        assert_eq!(
+            worker.join().unwrap(),
+            Ok(WorkspaceResponse::Snapshot(workspace_snapshot()))
+        );
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -3128,13 +3107,25 @@ pub(crate) mod tests {
         });
 
         assert_eq!(
-            workspace_exchange(&socket.path, 1, 0, stop(), &WAITS),
+            workspace_exchange(
+                &socket.path,
+                1,
+                0,
+                stop(),
+                &mut quiet_deadline(Instant::now() + WAITS.stop)
+            ),
             Ok(WorkspaceResponse::Ended(workspace::Ended {
                 generation: GENERATION.into()
             }))
         );
         assert_eq!(
-            workspace_exchange(&socket.path, 1, 1, stop(), &WAITS),
+            workspace_exchange(
+                &socket.path,
+                1,
+                1,
+                stop(),
+                &mut quiet_deadline(Instant::now() + WAITS.stop)
+            ),
             Ok(WorkspaceResponse::Failure(failure))
         );
         server.join().unwrap();
@@ -3593,18 +3584,23 @@ pub(crate) mod tests {
         assert_eq!(q.drain(), [snapshot_event(&h)]);
         let _ = [ex, Slow, hi.clone()].map(|e| q.push(e));
         assert_eq!(q.drain(), [Slow, hi]);
-        let (w, mut cur) = (SlowWatch::default(), t0 + ms(6_000));
+        let mut cur = t0 + ms(6_000);
+        let mut deadline = Deadline {
+            answer: cur + ms(60_000),
+            slow: None,
+        };
         m.apply_at(snap(&h), cur);
         for _ in 0..3 {
             cur += WORKSPACE_REFRESH_INTERVAL + ms(2_050);
-            w.state().deadline = Some(cur - ms(50));
-            w.end(cur, &push);
+            deadline.slow = Some((cur - ms(50), &push));
+            deadline.report_slow(cur);
+            deadline.report_slow(cur);
             assert!(q.drain() == [Slow] && !m.mark_slow());
             m.apply_at(snap(&h), cur);
             assert!(m.notice() == Some(SLOW_NOTICE) && m.notice_serial() == s0);
         }
-        w.state().deadline = Some(cur + ms(1));
-        w.end(cur, &push);
+        deadline.slow = Some((cur + ms(1), &push));
+        deadline.report_slow(cur);
         assert!(q.drain().is_empty());
     }
 
@@ -4002,7 +3998,9 @@ pub(crate) mod tests {
     ) -> io::Result<(UnixStream, WorkspaceAction)> {
         stream.set_nonblocking(false)?;
         let mut read = |buf: &mut [u8]| match deadline {
-            Some(deadline) => DeadlineStream::new(&mut stream, deadline)?.read_exact(buf),
+            Some(deadline) => {
+                DeadlineStream::new(&mut stream, &mut quiet_deadline(deadline))?.read_exact(buf)
+            }
             None => stream.read_exact(buf),
         };
         let mut header = [0; workspace::HEADER_BYTES];
@@ -4216,7 +4214,16 @@ pub(crate) mod tests {
         let req = Outgoing::Stop {
             generation: "g1-00000000000000000000000000000001".into(),
         };
-        let w = thread::spawn(move || tx.send(workspace_exchange(&path, 1, 0, req, &WAITS)).ok());
+        let w = thread::spawn(move || {
+            tx.send(workspace_exchange(
+                &path,
+                1,
+                0,
+                req,
+                &mut quiet_deadline(Instant::now() + WAITS.stop),
+            ))
+            .ok()
+        });
         let res = rx.recv_timeout(Duration::from_secs(10));
         drop(busy);
         w.join().unwrap();

@@ -41,7 +41,7 @@ unicode-script = "=0.5.8"
 winit = { version = "=0.30.13", default-features = false }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "=1.1.4", default-features = false, features = ["event", "fs", "param", "std", "time"] }
+rustix = { version = "=1.1.4", default-features = false, features = ["event", "fs", "net", "param", "std", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = { version = "=0.9.3", default-features = false }
@@ -61,7 +61,7 @@ eon-process = { path = "../eon/crates/eon-process", features = ["test-support"] 
 rune = { git = "https://github.com/Yazelix/eon-rune", rev = "156ec07c4945fe575635c0c9fe0e28a6e0dd722c", default-features = false, features = ["test-gpu-noop", "text-compare"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
-rustix = { version = "=1.1.4", default-features = false, features = ["net", "process", "termios"] }
+rustix = { version = "=1.1.4", default-features = false, features = ["process", "termios"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
