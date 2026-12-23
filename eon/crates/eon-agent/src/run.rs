@@ -509,11 +509,23 @@ fn scoped(unit: Option<&str>, argv: Vec<String>) -> Vec<String> {
 
 /// 128 random bits from the kernel, as hex.
 pub fn random() -> Result<String, Failure> {
+    random_with(|bytes| rustix::rand::getrandom(bytes, rustix::rand::GetRandomFlags::empty()))
+        .map_err(io_failure)
+}
+
+fn random_with(
+    fill: impl FnOnce(&mut [u8; 16]) -> rustix::io::Result<usize>,
+) -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
-    let filled = rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty())
-        .map_err(io_failure)?;
+    let filled = fill(&mut bytes)?;
     if filled != bytes.len() {
-        return Err(io_failure(std::io::Error::last_os_error()));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            format!(
+                "kernel random read returned {filled} of {} bytes",
+                bytes.len()
+            ),
+        ));
     }
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -1201,6 +1213,40 @@ mod tests {
         assert_eq!(a.len(), 32);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+    #[test]
+    fn random_with_handles_short_reads_errors_and_full_reads() {
+        for short in [0, 8, 15] {
+            let err = random_with(|bytes| {
+                bytes[..short].fill(0xab);
+                Ok(short)
+            })
+            .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+            assert_eq!(err.raw_os_error(), None);
+            assert_eq!(
+                err.to_string(),
+                format!("kernel random read returned {short} of 16 bytes")
+            );
+        }
+
+        let err = random_with(|_| Err(rustix::io::Errno::INTR)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(
+            err.raw_os_error(),
+            Some(rustix::io::Errno::INTR.raw_os_error())
+        );
+        assert_eq!(err.to_string(), rustix::io::Errno::INTR.to_string());
+
+        let hex = random_with(|bytes| {
+            *bytes = [
+                0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
+                0x10, 0x32,
+            ];
+            Ok(bytes.len())
+        })
+        .unwrap();
+        assert_eq!(hex, "0123456789abcdeffedcba9876541032");
     }
     #[test]
     fn bounded_kills_a_stalled_helper() {
