@@ -6,8 +6,9 @@
 //! pipes hold when it exits is drained, so a descendant holding a pipe never delays the return.
 //! One loop checks the exit with `waitid(WNOWAIT)`, reads each pipe without blocking and then
 //! polls them for a tick that backs off from 1 ms to 20 ms. The child stays unreaped until the
-//! end, so its group ID stays its own: every return signals the group and the child, then
-//! reaps it, and once an identity check fails nothing more is signalled.
+//! end, so its group ID stays its own: every return signals the group and the child (unless
+//! `keep_group` spares a clean exit), then reaps it, and once an identity check fails nothing
+//! more is signalled.
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
@@ -49,6 +50,9 @@ pub struct Limits<'a> {
     /// After the exit, also wait for both pipes' end: what a descendant still writes is kept,
     /// and one that holds a pipe past the deadline is [`Error::Timeout`].
     pub eof: bool,
+    /// After an exit with status 0 and no error, leave the group running for helpers such as
+    /// `wl-copy` or `xclip`, whose forked selection owner stays in its group without `setsid`.
+    pub keep_group: bool,
 }
 
 impl Limits<'static> {
@@ -60,6 +64,7 @@ impl Limits<'static> {
             grace: None,
             cancel: &|| false,
             eof: false,
+            keep_group: false,
         }
     }
 }
@@ -97,10 +102,14 @@ pub fn collect(mut child: Child, limits: &Limits) -> Result<Output, Error> {
         leader.signal(Signal::TERM);
         let _ = leader.settle(grace);
     }
-    // A clean exit stops what the child left behind too; outliving SIGKILL is always an error.
-    leader.signal(Signal::KILL);
+    // A clean exit stops what the child left behind too, unless `keep_group` spares it: its
+    // status is read before the reap, while its PID still names the group. Outliving SIGKILL
+    // is always an error.
+    if !(limits.keep_group && matches!(&gathered, Ok((exit, _)) if exit.exit_status() == Some(0))) {
+        leader.signal(Signal::KILL);
+    }
     let status = leader.settle(REAP).and_then(|()| child.wait());
-    let (status, [stdout, stderr]) = (status.map_err(Error::Io)?, gathered?);
+    let (status, (_, [stdout, stderr])) = (status.map_err(Error::Io)?, gathered?);
     Ok(Output {
         status,
         stdout,
@@ -112,13 +121,13 @@ pub fn collect(mut child: Child, limits: &Limits) -> Result<Output, Error> {
 struct Leader(Option<Pid>);
 
 impl Leader {
-    /// Whether the child has exited, leaving it unreaped.
-    fn exited(&mut self) -> io::Result<bool> {
+    /// The child's exit status once available, leaving it unreaped.
+    fn exited(&mut self) -> io::Result<Option<rustix::process::WaitIdStatus>> {
         let pid = self.0.ok_or(rustix::io::Errno::CHILD)?;
         let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
         // WNOHANG never sleeps, so this never fails with EINTR.
         let exited = waitid(WaitId::Pid(pid), flags).inspect_err(|_| self.0 = None);
-        Ok(exited?.is_some())
+        Ok(exited?)
     }
 
     /// Signals the child's group, and the child in case it left it, while it checks as unreaped.
@@ -133,7 +142,7 @@ impl Leader {
     fn settle(&mut self, within: Duration) -> io::Result<()> {
         let end = Instant::now().checked_add(within);
         let mut tick = FIRST_TICK;
-        while !self.exited()? {
+        while self.exited()?.is_none() {
             let left = end.map_or(tick, |end| end.saturating_duration_since(Instant::now()));
             if left.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -144,10 +153,14 @@ impl Leader {
         Ok(())
     }
 
-    /// Reads the child's pipes until it exits (with `eof`, also until both end), then returns what
-    /// they held. A pipe at its end is closed and never polled again; all are dropped on return, so
-    /// a writer stopping on a closed pipe gets no further.
-    fn gather(&mut self, child: &mut Child, limits: &Limits) -> Result<[Vec<u8>; 2], Error> {
+    /// Reads the child's pipes until it exits (with `eof`, also until both end), then returns its
+    /// exit status and what they held. A pipe at its end is closed and never polled again. All
+    /// pipes are dropped on return, so a writer stopping on a closed pipe gets no further.
+    fn gather(
+        &mut self,
+        child: &mut Child,
+        limits: &Limits,
+    ) -> Result<(rustix::process::WaitIdStatus, [Vec<u8>; 2]), Error> {
         let pipes = [
             child.stdout.take().map(OwnedFd::from),
             child.stderr.take().map(OwnedFd::from),
@@ -170,12 +183,12 @@ impl Leader {
                 return Err(Error::Timeout);
             }
             // Checked before the reads, so everything written before the exit is in the pipes.
-            let done = self.exited().map_err(Error::Io)?;
+            let exit = self.exited().map_err(Error::Io)?;
             for (pipe, bytes) in pipes.iter_mut().zip(&mut output) {
                 let Some(file) = pipe else { continue };
                 // After the exit, only what the pipe holds now, so a writer left behind cannot
                 // extend the call; before it, one chunk, so the loop asks again between reads.
-                let budget = match done && !limits.eof {
+                let budget = match exit.is_some() && !limits.eof {
                     true => rustix::io::ioctl_fionread(&*file).map_err(|e| Error::Io(e.into()))?,
                     false => CHUNK,
                 };
@@ -193,8 +206,10 @@ impl Leader {
                     Err(e) => return Err(Error::Io(e)),
                 }
             }
-            if done && (!limits.eof || pipes.iter().all(Option::is_none)) {
-                return Ok(output);
+            if let Some(exit) = exit
+                && (!limits.eof || pipes.iter().all(Option::is_none))
+            {
+                return Ok((exit, output));
             }
             wait(&pipes, tick.min(left)).map_err(Error::Io)?;
             tick = (tick * 2).min(LAST_TICK);

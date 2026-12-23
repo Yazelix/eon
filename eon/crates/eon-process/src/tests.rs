@@ -1,5 +1,6 @@
 use super::*;
 use std::cell::Cell;
+use std::io::Write;
 use std::process::{ChildStdout, Stdio};
 use std::sync::atomic::Ordering;
 
@@ -141,10 +142,61 @@ fn a_child_is_bounded_by_its_exit_deadline_cap_and_cancel_and_leaves_no_group() 
     gone(group);
 }
 
+/// The OS boundary: a descendant left by a clean exit outlives the call only with
+/// `keep_group`, and a failure or non-zero exit still stops it. It copies a line of stdin to the
+/// stderr pipe the test holds, so whether it lived shows in what comes back, with no clock.
+#[test]
+fn soak_a_clean_exit_spares_the_group_only_when_asked() {
+    let rows: [(bool, i32, bool, usize, &[u8]); 5] = [
+        (false, 0, false, 1, b""), // the control: the default stops this fixture
+        (true, 0, false, 1, b"x"),
+        (true, 3, false, 1, b""),
+        (true, 0, true, 1, b""),
+        (true, 0, false, 0, b""), // the leader's one byte is over the cap
+    ];
+    for (keep_group, code, cancelled, max_output, echoed) in rows {
+        // Two builtins, so two system calls: once killed, the relay cannot still echo.
+        let relay = "exec 3<&0; (read -r x <&3; printf %s \"$x\" >&2) & echo";
+        let mut command = sh(&format!("{relay}; exit {code}"));
+        command.stdin(Stdio::piped());
+        let mut child = command.process_group(0).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut echo = child.stderr.take().unwrap();
+        // Once the leader has exited, unreaped, the fork and its output are there too.
+        let leader = Pid::from_child(&child);
+        let flags = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        let exit = rustix::io::retry_on_intr(|| waitid(WaitId::Pid(leader), flags));
+        assert_eq!(exit.unwrap().unwrap().exit_status(), Some(code));
+        let bounds = Limits {
+            deadline: None,
+            max_output,
+            grace: None,
+            cancel: &|| cancelled,
+            eof: false,
+            keep_group,
+        };
+        match collect(child, &bounds) {
+            Ok(output) => assert_eq!(
+                (output.status.code(), cancelled, max_output),
+                (Some(code), false, 1)
+            ),
+            Err(Error::Cancelled) => assert!(cancelled),
+            Err(error) => assert!(matches!(error, Error::TooLarge) && max_output == 0),
+        }
+        // A live relay copies this and exits.
+        let _ = input.write_all(b"x\n");
+        drop(input);
+        let mut out = Vec::new();
+        echo.read_to_end(&mut out).unwrap();
+        assert_eq!(
+            out, echoed,
+            "keep_group {keep_group}, exit {code}, cancel {cancelled}, cap {max_output}"
+        );
+    }
+}
+
 #[test]
 fn soak_exact_output_read_bound() {
-    use std::io::Write;
-
     let (live, exited, max) = (true, false, usize::MAX);
     let closed = [false, false];
     for (running, eof, open, cap, len, late, unread) in [

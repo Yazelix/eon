@@ -103,6 +103,7 @@ pub(crate) fn run_tool(program: &Path, args: &[&str], deadline: Instant) -> Resu
         grace: None,
         cancel: &|| interrupt::check().is_err(),
         eof: false,
+        keep_group: false,
     };
     let out = eon_process::run(&mut cmd, &limits).map_err(|e| format!("{name} failed: {e:?}"))?;
     if out.status.success() {
