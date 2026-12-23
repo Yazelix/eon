@@ -19,7 +19,10 @@ nix shell github:eonterm/eon/edge#orbit
 ```
 
 `Launch` finds `eon-orbit` on `PATH`, or takes a path through
-`Launch::program`.
+`Launch::program`. The
+[embed guide](https://github.com/eonterm/eon/blob/edge/orbit/docs/EMBEDDING.md)
+starts from an empty directory, pins the server and this crate to one revision,
+and walks through the `attach` example below.
 
 | Crates | ORBS | ORBF | ORBM (internal) | Launch command | Eon server |
 | --- | --- | --- | --- | --- | --- |

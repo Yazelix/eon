@@ -8,7 +8,8 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 - New library crate `eon-orbit-client` 0.2.0 launches and attaches to
   `eon-orbit` sessions from an outside Rust app, using only `std` and the
-  protocol crate. It comes with a plain example and a Ratatui one. The protocol
+  protocol crate. It comes with a plain example, a Ratatui one and an
+  [embed guide](docs/EMBEDDING.md) (`eon-9ef7p.5`). The protocol
   crate `orbit-protocol` 0.1.0 is now `eon-orbit-protocol` 0.2.0; its Rust name
   stays `orbit_protocol`. Both are `Apache-2.0` and not yet published
   (`eon-9ef7p.4`, ORB-C19). The protocol crate's changes, by compatibility:

@@ -2176,15 +2176,22 @@ superseded preview (ORB-C8).
       `ORBIT_BIN` set to the standalone wrapper.
     - The shell builds `eon-orbit` from this workspace, and the binary's RUNPATH
       names no path in the checkout.
+    - Outside trial (`eon-9ef7p.5`, x86_64 Linux, 2026-12-23) at the public
+      revision `96331612769963667f98b11cc3ef870b3ef5b73a`: an empty Nix store
+      fetched `packages.x86_64-linux.orbit` from the public cache without a
+      build. Against that server, `attach`, built with Rust 1.100 alone from the
+      unpacked `.crate` files of the `eon-9ef7p.5` commit and again as a project
+      that depends on the public Git revision, and the Ratatui example, built
+      from a checkout of the revision, each launched a shell, detached and came
+      back to it. The embed guide's Ratatui widget drew a live frame.
   - Approved on 2026-12-21 by eon-desk under Lucca's delegation, with the
     `Apache-2.0` license decided by Lucca (`eon-9ef7p.2`).
 - **Open proof:**
   - Native `aarch64-darwin` runs of `orbit-standalone-package`,
     `nix build .#orbit`, `nix develop .#orbit`, the client's unit tests,
-    `orbit-client-embed` and both examples. Clause 6's hangup survival is
-    therefore unproved on macOS.
-  - `eon-9ef7p.5`: both example smokes and the exact-revision outside-project
-    trial on both targets.
+    `orbit-client-embed` and both examples (`eon-miu50`). Clause 6's hangup
+    survival is therefore unproved on macOS.
+  - The outside trial on native `aarch64-darwin` (`eon-miu50`).
   - Clean registry builds of the published versions, after Lucca approves
     crates.io publication.
 

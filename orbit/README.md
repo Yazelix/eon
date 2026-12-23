@@ -16,6 +16,12 @@ every answer as a pure step whose laws [PROOF.bend](PROOF.bend) proves
 
 [Watch the MP4](../assets/demo/eon-demo.mp4) of Eon on Linux.
 
+## Embed Orbit
+
+A Rust app can start Orbit terminals, attach to them, draw them and leave them
+running when it exits. [Embed Orbit in a Rust app](docs/EMBEDDING.md) goes from
+an empty directory to an attached terminal, and says what needs Nix.
+
 ## Run locally
 
 Orbit's server is proved on x86_64 Linux and, under
@@ -29,9 +35,8 @@ tic -x terminfo/eon.terminfo
 cargo run --locked -- serve
 ```
 
-[Venus](../venus/README.md) attaches to the Session. Other Rust apps can
-attach with [`eon-orbit-client`](crates/client/README.md). The server keeps
-the Session alive while clients detach and reconnect. The default private
+[Venus](../venus/README.md) attaches to the Session. The server keeps the
+Session alive while clients detach and reconnect. The default private
 socket is `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock`, with a per-user `/tmp`
 fallback. [Session lifecycle](docs/LIFECYCLE.md) explains management, Stop,
 and shutdown limits.
