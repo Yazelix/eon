@@ -221,21 +221,28 @@ pub(super) fn read(
 
 /// Publishes through this publisher's fixed temp, which the caller's lock serializes.
 pub(super) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    publish_outcome(path, bytes)?
+}
+
+/// [`publish`], telling a failure before the rename (outer) from one after it (inner).
+pub(super) fn publish_outcome(path: &Path, bytes: &[u8]) -> Result<Result<(), String>, String> {
     publish_sync(path, bytes, false, File::sync_all)
 }
 
 /// Publishes through a temp of its own, for writers no lock serializes: the
 /// last rename wins and replaces whatever entry `path` held.
 pub(super) fn publish_unique(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    publish_sync(path, bytes, true, File::sync_all)
+    publish_sync(path, bytes, true, File::sync_all)?
 }
 
-fn publish_sync(
+/// The outer error means that the rename did not happen. The inner result is the directory sync
+/// after it: `path` holds `bytes`, but may lose them in a crash if the sync failed.
+pub(super) fn publish_sync(
     path: &Path,
     bytes: &[u8],
     unique: bool,
     sync_directory: impl FnOnce(&File) -> std::io::Result<()>,
-) -> Result<(), String> {
+) -> Result<Result<(), String>, String> {
     let directory = path.parent().ok_or("private file has no parent")?;
     validate_private_directory(directory)?;
     let parent = object(directory)?;
@@ -271,7 +278,6 @@ fn publish_sync(
         .open(&temporary)
         .map_err(|error| format!("cannot create {}: {error}", temporary.display()))?;
     validate(&file, &temporary, effective_uid())?;
-    let mut published = false;
     let result = (|| {
         file.write_all(bytes)
             .and_then(|()| file.sync_all())
@@ -283,15 +289,14 @@ fn publish_sync(
         validate(&file, &temporary, effective_uid())?;
         fs::rename(&temporary, path)
             .map_err(|error| format!("cannot publish {}: {error}", path.display()))?;
-        published = true;
-        sync_directory(&directory_file).map_err(|error| {
+        Ok(sync_directory(&directory_file).map_err(|error| {
             format!(
                 "{} publication is uncertain after rename: {error}",
                 path.display()
             )
-        })
+        }))
     })();
-    if !published && validate(&file, &temporary, effective_uid()).is_ok() {
+    if result.is_err() && validate(&file, &temporary, effective_uid()).is_ok() {
         let _ = fs::remove_file(&temporary);
     }
     result
@@ -340,6 +345,7 @@ mod tests {
         let error = publish_sync(&path, b"committed but uncertain", false, |_| {
             Err(std::io::Error::other("injected sync failure"))
         })
+        .unwrap()
         .unwrap_err();
         assert!(error.contains("uncertain after rename"), "{error}");
         assert_eq!(

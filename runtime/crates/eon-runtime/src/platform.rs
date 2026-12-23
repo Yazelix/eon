@@ -787,6 +787,42 @@ pub(crate) fn account_home_bytes() -> io::Result<Vec<u8>> {
     ))
 }
 
+/// Canonical 8-4-4-4-12 UUID (`boot_id` / `kern.bootsessionuuid`).
+pub(crate) fn valid_boot_id(id: &str) -> bool {
+    id.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+        && id.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
+}
+
+/// Stable kernel identifier for the current OS boot.
+pub(crate) fn boot_id() -> io::Result<String> {
+    #[cfg(target_os = "linux")]
+    let bytes = {
+        use std::io::Read;
+        let mut b = Vec::new();
+        File::open("/proc/sys/kernel/random/boot_id")?
+            .take(129)
+            .read_to_end(&mut b)?;
+        b
+    };
+    #[cfg(target_os = "macos")]
+    let bytes = {
+        let (mut buf, mut len, nil) = ([0_u8; 128], 128, std::ptr::null_mut());
+        let (key, out) = (c"kern.bootsessionuuid".as_ptr(), buf.as_mut_ptr().cast());
+        // SAFETY: std/rustix lack a Darwin boot-UUID API; key is NUL-terminated and buf is writable.
+        if unsafe { libc::sysctlbyname(key, out, &raw mut len, nil, 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        buf.get(..len).unwrap_or(&[0; 129]).to_vec()
+    };
+    let raw = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
+    std::str::from_utf8(raw)
+        .ok()
+        .map(str::trim)
+        .filter(|id| bytes.len() <= 128 && valid_boot_id(id))
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid boot id"))
+}
+
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) fn test_children(pid: i32) -> Vec<i32> {
     let mut children = [0; 64];
