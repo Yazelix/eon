@@ -437,8 +437,8 @@ fn tail(text: &str, lines: usize) -> String {
 }
 
 /// The newest diagnostic log of `generation`, else with `fallback` the newest of any, its last
-/// `lines` lines and the GPU adapter its generation's logs last record. It creates and prunes
-/// nothing, and reads nothing without a `generation` or `fallback`.
+/// `lines` lines and the GPU adapter from its generation (the newest supervisor's for a launch
+/// failure). It creates and prunes nothing, and reads nothing without a `generation` or `fallback`.
 pub(super) fn newest_log(
     generation: Option<&str>,
     fallback: bool,
@@ -455,18 +455,25 @@ pub(super) fn newest_log(
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let mut logs = generation_logs(&names, generation, fallback)
-        .into_iter()
-        .map(|name| directory.join(name));
-    let path = logs
+    let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut logs = generation_logs(&names, generation, fallback).into_iter();
+    let name = logs
         .next()
         .ok_or_else(|| format!("no supervisor log in {}", directory.display()))?;
+    let path = directory.join(name);
     let text = read_log(&path)?;
+    let gpu = if fallback && name.starts_with(UNASSIGNED_LAUNCH) {
+        names.retain(|name| !name.starts_with(UNASSIGNED_LAUNCH));
+        logs = generation_logs(&names, None, true).into_iter();
+        None
+    } else {
+        GpuAdapter::last_in(&text)
+    };
     // After an in-place update the generation's new log has no record: the new supervisor
     // keeps the running Venus, which records its adapter only when it builds a renderer.
-    let gpu = GpuAdapter::last_in(&text)
-        .or_else(|| logs.find_map(|path| GpuAdapter::last_in(&read_log(&path).ok()?)));
+    let gpu = gpu.or_else(|| {
+        logs.find_map(|name| GpuAdapter::last_in(&read_log(&directory.join(name)).ok()?))
+    });
     Ok((path, tail(&text, lines), gpu))
 }
 
@@ -571,7 +578,7 @@ pub(super) fn bench_tracing() -> bool {
 mod tests {
     use super::{
         DiagnosticLog, GpuAdapter, LOG_BYTES, RETAINED_LAUNCH_LOGS, RETAINED_LOGS,
-        UNASSIGNED_LAUNCH, create, create_at, generation_logs, prune, tail,
+        UNASSIGNED_LAUNCH, create, create_at, generation_logs, newest_log, prune, tail,
     };
     use std::{
         fs::{self, File},
@@ -582,6 +589,8 @@ mod tests {
     };
 
     const GENERATION: &str = "g1-0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "g1-fedcba9876543210fedcba9876543210";
+    const GPU: &str = r#"venus: gpu adapter {"name":"Intel","device_type":"IntegratedGpu","backend":"Vulkan","driver":"","driver_info":"","software":false}"#;
 
     fn newest_log_name<'a>(names: &[&'a str], generation: Option<&str>) -> Option<&'a str> {
         generation_logs(names, generation, true).first().copied()
@@ -671,41 +680,62 @@ mod tests {
 
     #[test]
     fn report_reads_the_newest_log_of_the_generation_else_of_any() {
-        const OTHER: &str = "g1-fedcba9876543210fedcba9876543210";
-        let names = [
-            format!("{GENERATION}-100-7.log"),
-            format!("{GENERATION}-100-9.log"),
-            format!("{GENERATION}-99-50.log"),
-            format!("{OTHER}-200-1.log"),
-            "notes.log".to_string(),
-            format!("{GENERATION}-300-x.log"),
-            "launch-300-1.log".to_string(),
-            "launch-250-1.log".to_string(),
+        let names: [&str; 8] = [
+            &format!("{GENERATION}-100-7.log"),
+            &format!("{GENERATION}-100-9.log"),
+            &format!("{GENERATION}-99-50.log"),
+            &format!("{OTHER}-200-1.log"),
+            "notes.log",
+            &format!("{GENERATION}-300-x.log"),
+            "launch-300-1.log",
+            "launch-250-1.log",
         ];
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let pick = |generation| newest_log_name(&names, generation);
-        assert_eq!(
-            pick(Some(GENERATION)),
-            Some(format!("{GENERATION}-100-9.log").as_str())
-        );
-        // A generation without logs, and no generation, take the newest of any.
+        let own = ["100-9", "100-7", "99-50"].map(|name| format!("{GENERATION}-{name}.log"));
+        let missing = Some("g1-00000000000000000000000000000000");
+        assert_eq!(pick(Some(GENERATION)), Some(own[0].as_str()));
         let newest = "launch-300-1.log";
-        assert_eq!(
-            pick(Some("g1-00000000000000000000000000000000")),
-            Some(newest)
-        );
+        assert_eq!(pick(missing), Some(newest));
         assert_eq!(pick(None), Some(newest));
         assert_eq!(newest_log_name(&["notes.log"], None), None);
         // Without fallback, as for doctor, only the generation's own logs count, newest first.
         let strict = |generation| generation_logs(&names, generation, false);
-        let own = ["100-9", "100-7", "99-50"].map(|name| format!("{GENERATION}-{name}.log"));
         assert_eq!(strict(Some(GENERATION)), own);
-        assert!(strict(Some("g1-00000000000000000000000000000000")).is_empty());
+        assert!(strict(missing).is_empty());
         assert!(strict(None).is_empty() && strict(Some("launch")).is_empty());
 
         assert_eq!(tail("a\nb\nc\n", 2), "b\nc\n");
         assert_eq!(tail("a\nb", 5), "a\nb\n");
         assert_eq!(tail("", 5), "");
+    }
+
+    #[test]
+    fn report_keeps_launch_tail_and_newest_supervisor_gpu() {
+        if std::env::var_os("EON_TEST_REPORT_LOGS").is_none() {
+            let root = crate::test_support::TempDir::new();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("XDG_STATE_HOME", &root)
+                .env("EON_TEST_REPORT_LOGS", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(root.join("eon/logs").is_dir(), "the child ran no test");
+            return;
+        }
+        let logs = DiagnosticLog::directory().unwrap();
+        assert!(!logs.exists());
+        fs::create_dir_all(&logs).unwrap();
+        let launch = logs.join("launch-4-1.log");
+        fs::write(&launch, "startup failed\n").unwrap();
+        assert!(newest_log(None, true, 1).unwrap().2.is_none());
+        fs::write(logs.join(format!("{GENERATION}-3-1.log")), "updated").unwrap();
+        fs::write(logs.join(format!("{OTHER}-2-1.log")), GPU).unwrap();
+        assert!(newest_log(None, true, 1).unwrap().2.is_none());
+        fs::write(logs.join(format!("{GENERATION}-1-1.log")), GPU).unwrap();
+        let (path, tail, gpu) = newest_log(None, true, 1).unwrap();
+        assert_eq!((path, tail), (launch, "startup failed\n".into()));
+        assert!(gpu.unwrap().summary().starts_with("Intel"));
     }
 
     #[test]
@@ -761,14 +791,13 @@ mod tests {
         }
         let root = crate::test_support::TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), GENERATION, "eon");
-        let gpu = r#"venus: gpu adapter {"name":"Intel","device_type":"IntegratedGpu","backend":"Vulkan","driver":"","driver_info":"","software":false}"#;
-        let (head, rest) = gpu.as_bytes().split_at(30);
+        let (head, rest) = GPU.as_bytes().split_at(30);
         let fragments = vec![&[b'x'; 8192][..], head, rest, &b"\nvenus: unended"[..]];
         let reader = Fragments(Arc::clone(&log), fragments.into_iter());
         log.relay(reader).unwrap().join().unwrap();
         let path = fs::read_dir(root.join("logs")).unwrap().next().unwrap();
         let text = fs::read_to_string(path.unwrap().path()).unwrap();
-        assert!(text.contains(&format!("{gpu}\n")), "{text}");
+        assert!(text.contains(&format!("{GPU}\n")), "{text}");
         let after = text.split(&"x".repeat(8192)).nth(1).unwrap_or_default();
         assert!(after.find(" supervisor note") < after.find("venus"));
         assert!(text.ends_with("supervisor note\nvenus: unended"), "{text}");
@@ -777,7 +806,6 @@ mod tests {
 
     #[test]
     fn same_pid_reopen_in_same_second_preserves_order_and_retention() {
-        const OTHER: &str = "g1-fedcba9876543210fedcba9876543210";
         let root = crate::test_support::TempDir::new();
         let logs = root.join("logs");
         for _ in 0..2 {

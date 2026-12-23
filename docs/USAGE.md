@@ -2303,7 +2303,8 @@ compositor, the GPU and driver from the log's adapter record, configuration
 warnings, Doctor results and the last 40 lines of the newest
 diagnostic log, which it names. If startup fails before opening a window, run
 `eon report` from an outside shell to see the retained startup-failure reason
-when no Eon window is running and it is the newest log. A part it cannot
+when no Eon window is running and it is the newest log. The GPU and driver
+then come from the newest supervisor logs, if they have them. A part it cannot
 determine reads `unknown`. It shows paths under your home as `~` and removes
 long environment values (8 bytes or more), except `XDG_CURRENT_DESKTOP`,
 `XDG_SESSION_TYPE`, the XDG base directories under your home (shown as `~`

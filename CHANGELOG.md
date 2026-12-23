@@ -70,7 +70,8 @@ names the old key and its replacement.
   Zoxide's. The first letter can still be lost if you type while the screens
   change (`eon-theld`).
 - `eon report` can show the reason a desktop launch failed before the
-  supervisor opened its log (`eon-w65o2.1`).
+  supervisor opened its log (`eon-w65o2.1`). It still shows the GPU adapter
+  recorded by the latest supervisor generation, when available (`eon-rljx0`).
 - Escape now also closes the popup above a keycap in the hints bar when your
   keyboard layout gives the key no name (`eon-iu360`).
 - For non-UTF-8 paths, `eon config path` and `eon config dir` now print the

@@ -27,7 +27,8 @@ pub struct ReportFacts {
     /// The newest supervisor log of the caller's window generation, else for the report the
     /// newest of any, with its last lines. Doctor reads only the caller's generation.
     pub log: Result<(PathBuf, String), String>,
-    /// The adapter Venus last recorded in that generation's logs.
+    /// The adapter Venus last recorded in that generation's logs, or in the newest supervisor
+    /// generation's when `log` is a launch failure.
     pub gpu: Option<GpuAdapter>,
 }
 
