@@ -451,6 +451,13 @@ fn safe_operation_id(id: &str) -> bool {
     })
 }
 
+fn complete_inventory(list: &Value) -> Option<&[Value]> {
+    if list.get("pageInfo").is_some() && list["pageInfo"]["hasMore"] != false {
+        return None;
+    }
+    list["sandboxes"].as_array().map(Vec::as_slice)
+}
+
 fn delete_vm(client: &Client, lease: &Lease, record: &mut Record, id: &str) -> Result<(), String> {
     let unknown = "remote-cleanup-unknown";
     let mut value = match &record.deletion {
@@ -510,16 +517,15 @@ fn delete_vm(client: &Client, lease: &Lease, record: &mut Record, id: &str) -> R
     }
     // Inventory can contradict completion, but absence alone never proves it.
     let list = client.json(&["list", "--all"])?;
-    if list["sandboxes"].as_array().is_some_and(|vms| {
-        vms.iter().all(|vm| {
-            vm["id"]
-                .as_str()
-                .is_some_and(|other| safe_id(other) && other != id)
-        })
+    let vms = complete_inventory(&list).ok_or(unknown)?;
+    if vms.iter().all(|vm| {
+        vm["id"]
+            .as_str()
+            .is_some_and(|other| safe_id(other) && other != id)
     }) {
         Ok(())
     } else {
-        Err("remote-cleanup-unknown".into())
+        Err(unknown.into())
     }
 }
 
@@ -598,12 +604,7 @@ fn check_owned_id(root: &Path, slot: u8, id: &str) -> Result<(), String> {
 }
 
 fn created_vm(list: &Value, run_id: &str) -> Result<Option<String>, String> {
-    if list.get("pageInfo").is_some() && list["pageInfo"]["hasMore"] != false {
-        return Err("unsupported-provider-output".into());
-    }
-    let rows = list["sandboxes"]
-        .as_array()
-        .ok_or("unsupported-provider-output")?;
+    let rows = complete_inventory(list).ok_or("unsupported-provider-output")?;
     let expected = format!("eon-build-{run_id}");
     let mut matches = rows.iter().filter(|row| row["name"] == expected);
     let Some(row) = matches.next() else {
@@ -3018,6 +3019,36 @@ mod tests {
             assert_eq!(sim::at(&calls, "delete"), [0.]);
             assert_eq!(sim::at(&calls, "deletion").len(), polls);
             assert_eq!(sim::at(&calls, "list").len(), usize::from(complete));
+        }
+    }
+
+    #[test]
+    fn completed_deletion_needs_complete_inventory_on_recovery() {
+        let id = "bdop_00000000000000000000000000000001";
+        for (page, phase) in [
+            (json!({"hasMore": true}), "cleanup-unknown"),
+            (json!({}), "cleanup-unknown"),
+            (json!({"hasMore": false}), "stopped"),
+        ] {
+            let completed = json!({"operation": {
+                "id": id, "kind": "sandbox", "targetId": "bx_test", "status": "completed"
+            }});
+            let list = json!({"sandboxes": [], "pageInfo": page});
+            let (_sim, _, _) = sim::scripted(move |_, verb, _| match verb {
+                "deletion" => sim::reply(0, completed.to_string()),
+                "list" => sim::reply(0, list.to_string()),
+                _ => panic!("unexpected {verb}"),
+            });
+            let (root, lease, mut record) = retirement_record("cleanup-unknown");
+            record.deletion = Some(Deletion {
+                id: id.into(),
+                status: "pending".into(),
+            });
+            let client = Client::cleanup(Machine::Large, 2 * CONTROL, false);
+            let result = recover_record(&client, &lease, &mut record, None);
+            assert_eq!(lease::record(root.path(), 1).unwrap().unwrap().phase, phase);
+            let error = (phase == "cleanup-unknown").then_some("remote-cleanup-unknown");
+            assert_eq!(result.err().as_deref(), error);
         }
     }
 
