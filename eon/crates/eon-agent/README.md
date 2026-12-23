@@ -210,10 +210,12 @@ and inode. This works on ext4. Filesystems that report different device numbers
 through the two interfaces can omit holders from the listing. Run it from the
 host PID namespace to see holders across sandboxed agents. For waiters in
 rota's own queue, it tests the lock on each ticket directly with a shared,
-non-blocking lock, so neither limit applies to them. Listing works with
-read-only state and exits 1 if the lock table cannot be read. Slot locks stay
-with the rota wrapper and close on exec. A descendant that outlives the command
-cannot retain a slot lock.
+non-blocking lock, so neither limit applies to them. Waiters in a configured
+`slots.legacy_dir` queue are checked by PID through `/proc`, so they do not
+depend on the device match but still need the host PID namespace. Listing works
+with read-only state and exits 1 if the lock table cannot be read. Slot locks
+stay with the rota wrapper and close on exec. A descendant that outlives the
+command cannot retain a slot lock.
 
 Fleet/experimental quiet-slot scheduling lives under `slot quiet` (Linux-only,
 hidden from user `--help`; chosen inside `eon-agent` over external Python/shell
