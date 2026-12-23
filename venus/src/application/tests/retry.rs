@@ -554,7 +554,7 @@ fn visible_pane_role_swaps_preserve_endpoint_pin_and_retry_state() {
 fn deliberate_popup_close_defers_orbit_loss_without_hiding_failures() {
     use {
         ConnectionState::Lost, TransportEvent::Server, WorkspaceEvent::*, chrome::JumpRig,
-        eon_workspace_protocol::v52::Failure,
+        eon_workspace_protocol::v53::Failure,
     };
     let base = busy_window_snapshot(b"/p1".to_vec());
     let mut shown = base.clone();
@@ -593,6 +593,7 @@ fn deliberate_popup_close_defers_orbit_loss_without_hiding_failures() {
         };
         let kept = answer(0, true, Some((shown.workspace.clone(), target.clone())));
         let refused = Response(WorkspaceResponse::Failure(Failure {
+            checkpoint: None,
             code: "refused".into(),
             detail: "busy".into(),
         }));
