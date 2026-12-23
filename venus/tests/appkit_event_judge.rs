@@ -174,7 +174,14 @@ fn trace_integrity_and_receipt_schema_fail_closed() {
     let ready = startup_metrics((true, false, 7), Some((true, true)), (Some(7), None), None);
     assert!(ready.get("driver_error").is_none());
     let c = receipt_json(p, fix, "rune", "pass", &[], ready);
-    assert_eq!(c["counts"]["startup"]["key_window"], true);
+    assert_eq!(
+        c["counts"]["startup"],
+        json!({
+            "active": true, "visible": true, "key_window": true,
+            "reopen_requested": false, "worker_pid": 7,
+            "frontmost_pid": 7, "frontmost_bundle": null,
+        })
+    );
     let res = result_json(p, "rune", &wf, vec![c]);
     assert_eq!(res["schema"], 1);
     assert_eq!(res["tool"], "appkit-event-driver");
@@ -192,10 +199,15 @@ fn trace_integrity_and_receipt_schema_fail_closed() {
         let metrics = startup_metrics((false, true, 7), window, front, Some(detail));
         let (counts, failures) = evaluate(fix, &metrics, &parse_trace(&[], &["echo"]), "");
         let failed = receipt_json(p, fix, "rune", "fail", &failures, counts);
-        let startup = &metrics["startup"];
-        assert_eq!(&failed["counts"]["startup"], startup);
-        assert_eq!(startup.get("visible"), Some(&json!(window.map(|w| w.0))));
-        assert_eq!(startup.get("frontmost_bundle"), Some(&json!(bundle)));
+        assert_eq!(
+            failed["counts"]["startup"],
+            json!({
+                "active": false, "visible": window.map(|w| w.0),
+                "key_window": window.map(|w| w.1),
+                "reopen_requested": true, "worker_pid": 7,
+                "frontmost_pid": pid, "frontmost_bundle": bundle,
+            })
+        );
         let failures = failed["failures"].as_array().unwrap();
         assert!(failures.contains(&json!(timeout)), "{failures:?}");
     }
