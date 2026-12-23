@@ -298,7 +298,8 @@ The trusted publisher still controls executable contents; this is not a sandbox 
 running hostile code or protection against another hostile process under your UID.
 
 One exclusive prefix lock serializes mutations. An interrupted install may
-leave `.eon-stage-*` or `.eon-select-*` residue, or a complete unselected version.
+leave `.eon-stage-*` or `.eon-select-*` residue, a `.eon-source-*` file in
+`versions/SHA256`, or a complete unselected version.
 Rerun the verified install: it does not reuse abandoned staging and only selects
 a complete checked version. Inspect abandoned staging for cleanup after the
 installer has exited. No power-loss durability claim follows from atomic selection.
@@ -339,7 +340,8 @@ The limits are:
   parser files in `$(eon config dir)/helix/runtime/grammars`. The archive's
   `THIRD-PARTY-NOTICES/` lists included components and license terms.
 - **Interrupted install:** it can leave a `.eon-stage-*` directory in the
-  prefix ([Failure and recovery](#failure-and-recovery)).
+  prefix or a `.eon-source-*` file in `versions/SHA256`
+  ([Failure and recovery](#failure-and-recovery)).
 - **Restart:** restarting the machine ends live terminals, as in the Nix
   channel.
 
