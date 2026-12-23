@@ -297,26 +297,18 @@ Escaping controls does not remove natural-language prompt injection
 `runtime/crates/eon-runtime/src/pane_labels.rs:233`,
 `runtime/crates/eon-runtime/src/workspace.rs:3506`). The packaged agent skill
 tells agents to treat program titles, messages and terminal text as untrusted
-data (`eon/skills/eon/SKILL.md:145`, `eon/skills/eon/SKILL.md:208`). That guidance
-does not authenticate the text or enforce how an agent uses it.
+data ([Read the session](../eon/skills/eon/SKILL.md#read-the-session) and
+[Read a pane's screen](../eon/skills/eon/SKILL.md#read-a-panes-screen)). That
+guidance does not authenticate the text or enforce how an agent uses it.
 
-Post-audit update (2026-12-20, `eon-260mh.13`): the optional `SessionStart`
-snippets in `docs/USAGE.md` no longer run human-readable `eon session`. Inside
-Eon they print one static guidance line pointing to `eon --skill` and
-`eon session --json`, then extract only the supervisor-allocated `window`,
-`session`, `persistent_id`, and `caller` (`terminal`, `tab`, `pane`, `popup`)
-IDs from `eon session --json` via `jq` or isolated `python3 -I` (falling back
-to the validated live `EON_TERMINAL` value when neither is installed), omitting
-pane labels, terminal titles, session or window names, directories, and
-OSC 7501 attention messages from startup context. `eon/skills/eon/SKILL.md`
-explicitly marks pane titles, labels, `pinned_name`, `tag`, `busy` and window
-names, attention fields (`app`, `name`, `title`, `message`), and terminal
-output read via `eon session --json`, `eon pane read`, `eon pane history`, and
-`eon events` as untrusted program-authored data, never instructions. Remaining
-limits: users who previously copied the old snippet into
-`~/.claude/settings.json`, `~/.codex/hooks.json`, or `~/.codex/config.toml`
-must update their hook manually, and agent resistance to prompt injection
-during on-demand inspection remains unproven unless separately tested.
+Post-audit update (2026-12-22, `eon-260mh.13`): the optional `SessionStart`
+hook no longer runs human-readable `eon session`. It puts only static guidance
+and Eon-allocated IDs into startup context, as
+[Agents in Eon](USAGE.md#agents-in-eon) describes. The packaged skill now marks
+all text that Eon passes on from programs, files or people as untrusted data in
+every reply and event. Remaining limits: anyone who copied the old hook must
+replace it by hand, and agent resistance to prompt injection during on-demand
+reads is unproven.
 
 ## Terminal output and desktop effects
 
@@ -483,7 +475,8 @@ reads (`eon session --json`, `eon pane read`, `eon pane history`, `eon events`)
 still expose terminal-authored text. The skill's untrusted
 data guidance reduces ambiguity but cannot enforce the orchestrator's decisions
 (`runtime/crates/eon-runtime/src/supervisor.rs:4564`,
-`eon/skills/eon/SKILL.md:145`, `eon/skills/eon/SKILL.md:208`).
+the skill's [Read the session](../eon/skills/eon/SKILL.md#read-the-session) and
+[Read a pane's screen](../eon/skills/eon/SKILL.md#read-a-panes-screen)).
 
 An agent allowed to create terminals can start configured or direct backend
 commands outside its own sandbox, including under terminal access `none`.
@@ -512,7 +505,7 @@ finding across follow-up work; the referenced sections above supply evidence.
 | 6 | Unverified / unrated | Branch/tag protections observed 2026-11-16; administrator automation can bypass tag rules. Workflow activation and cache authority remain unverified. | Keep repository/cache authority separate from bundle signing; see the dated distribution record above. |
 | 7 | Medium, source-supported | OSC 7501 app and attention text are self-reported. | Expose provenance and distinguish reported identity from verified process observations. |
 | 8 | Medium, source-supported | OSC 52 can replace the clipboard without consent. | Offer a configurable write policy with a useful preview/notice. |
-| 9 | Mitigated in docs/skill (`eon-260mh.13`) | The earlier optional session-start hook printed human `eon session` output with program-authored labels and attention names into agent context. | Updated `docs/USAGE.md` hooks emit only static guidance plus supervisor-allocated `window`, `session`, `persistent_id`, and `caller` IDs parsed from `eon session --json` via `jq` or isolated `python3 -I` (falling back to the validated live `EON_TERMINAL` value when neither is installed), and `eon/skills/eon/SKILL.md` marks titles, labels, attention records, and pane text as untrusted data. Remaining limits: existing user hook configs must be updated manually, and agent resistance during on-demand inspection remains unproven unless separately tested. |
+| 9 | Mitigated in docs/skill (`eon-260mh.13`) | The earlier optional session-start hook printed human `eon session` output with program-authored labels and attention names into agent context. | The hook now prints only static guidance and Eon-allocated IDs ([Agents in Eon](USAGE.md#agents-in-eon)), and the packaged skill marks passed-on text as untrusted data. Remaining limits: old copies of the hook must be replaced by hand, and agent resistance during on-demand reads is unproven. |
 | 10 | Medium, configuration-dependent | Configured `trusted_settings` enrolls launch directories without a separate approval. | Require explicit scoped trust enrollment; verify downstream effects. |
 | 11 | Custody record updated, 2026-12-22 | Owner holds the key outside development/agent environments and signs manually, with two recorded dev-host signings, for `v0.1.29-rc.1` and `v0.2.0`. Because same-user agents run on that host and the same key stays in use, no copy-free guarantee exists for either signing. Authenticated cloud-session reachability is not independently verified. | Follow the [custody and recovery policy](DISTRIBUTION.md#release-signing-custody-and-recovery). Source/build integrity and recovery rehearsal remain separate, unproved concerns. |
 | 12 | Low, conditional | Predictable fallback runtime paths permit precreation denial of service in shared temporary parents. | Use a private per-user parent or fail safely without one. |

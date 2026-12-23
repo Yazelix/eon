@@ -92,15 +92,15 @@ names the old key and its replacement.
   `.eon-source` record (`eon-q0ejl`).
 - If the supervisor stalls and disconnects partway through a reply before
   the deadline, Eon reports a read error instead of `reply timed out` (`eon-wdqsj`).
-- The embedded `eon --skill` guidance explicitly marks pane titles, labels,
-  attention records, and terminal output from `eon session --json`,
-  `eon pane read`, `eon pane history`, and `eon events` as untrusted
-  program-authored data, and the optional `SessionStart` hook snippets in
-  `docs/USAGE.md` emit only static guidance plus stable `window`, `session`,
-  `persistent_id`, and `caller` IDs instead of human-readable `eon session`
-  output. Users who previously copied the old hook snippet into
-  `~/.claude/settings.json`, `~/.codex/hooks.json`, or `~/.codex/config.toml`
-  should replace it with the updated snippet (`eon-260mh.13`).
+- Action needed: if you copied the optional `SessionStart` hook into
+  `~/.claude/settings.json`, `~/.codex/hooks.json` or `~/.codex/config.toml`,
+  replace it with the one in [Agents in Eon](docs/USAGE.md#agents-in-eon). The
+  old hook put pane labels and attention names, which programs can set, into
+  the agent's startup context. The new one prints fixed guidance and only the
+  `window`, `session`, `persistent_id` and `caller` IDs, or the `EON_TERMINAL`
+  value when `jq` does not produce them. `eon --skill` now tells agents to treat
+  all text that Eon passes on, such as titles, names, directories, diagnostics
+  and terminal output, as untrusted data (`eon-260mh.13`).
 
 ## v0.2.0 (2026-12-21)
 

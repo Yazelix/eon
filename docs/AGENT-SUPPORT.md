@@ -124,14 +124,9 @@ run Codex inside Eon with `codex --no-daemon` because its shared daemon can carr
 
 Eon ships no hook installer and does not edit agent configuration or install hooks for attention.
 Shipped hook support is the optional manual `SessionStart` snippets for Claude Code and Codex in
-[Agents in Eon](USAGE.md#agents-in-eon), which stay silent outside Eon and inside Eon print one
-short guidance line pointing to `eon --skill` and `eon session --json`, plus one compact JSON
-object with only the stable `window`, `session`, `persistent_id`, and `caller` IDs parsed by `jq`
-or isolated `python3 -I` (falling back to the validated live `EON_TERMINAL` value when neither is
-installed) so terminal titles, pane labels, and OSC 7501 attention messages stay out of startup
-context. Codex runs a manual user hook
-only after you trust it in `/hooks`. A hook installer is planned, not shipped in this build. OSC 7501
-status reporting needs no hook.
+[Agents in Eon](USAGE.md#agents-in-eon), which describes what they print. Codex runs a manual user
+hook only after you trust it in `/hooks`. A hook installer is planned, not shipped in this build.
+OSC 7501 status reporting needs no hook.
 
 ## Test support inside Eon
 
