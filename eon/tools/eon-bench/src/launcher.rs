@@ -260,10 +260,14 @@ impl Processes {
         for child in &mut self.children {
             let _ = child.try_wait();
         }
-        !self
-            .known
+        self.survivors() == 0
+    }
+
+    pub(crate) fn survivors(&self) -> usize {
+        self.known
             .iter()
-            .any(|(&pid, identity)| live_identity(pid, identity))
+            .filter(|&(&pid, identity)| live_identity(pid, identity))
+            .count()
     }
 }
 
@@ -1082,6 +1086,25 @@ mod tests {
             .contains("D-Bus exited")
         );
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cleanup_counts_and_ends_an_owned_child() {
+        let child = Command::new("sleep")
+            .arg("60")
+            .env("EON_RUNTIME_DIR", "private-bench-busy-test")
+            .spawn()
+            .unwrap();
+        let mut processes = Processes {
+            children: vec![child],
+            known: BTreeMap::new(),
+            marker: "EON_RUNTIME_DIR=private-bench-busy-test".into(),
+        };
+        assert!(processes.remember(processes.children[0].id()).is_some());
+        assert_eq!(processes.survivors(), 1);
+        assert!(processes.cleanup());
+        assert_eq!(processes.survivors(), 0);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn cleanup_refuses_reused_roots_and_unowned_descendants() {

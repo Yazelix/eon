@@ -1630,6 +1630,71 @@ mitigations need separate scheduled proof.
 Venus's separate `EON_VENUS_FRAME_TIMINGS` file diagnostic is described in
 [`venus/docs/DEVELOPMENT.md`](../venus/docs/DEVELOPMENT.md#frame-timing-diagnostic).
 
+#### Busy terminal topology screen
+
+For the short natural-idle screen, use the same isolated Nix candidates and
+a fresh output directory:
+
+```sh
+"$response_root/bench/bin/eon-bench" response --eon "$response_root/candidate/bin/eon" \
+  --out "$response_root/topologies" --samples 1 --topology-screen yes
+```
+
+The screen follows the ordinary warm cases. It requires normal sensitivity
+and no resource pressure. Each busy fixture requests 240 batches of 64 KiB of
+deterministic terminal output (15728640 bytes per writer), without a pause.
+Each batch must receive its own DSR status reply before the next one starts.
+The final batch also draws a distinct barcode for the reveal check. Requested
+bytes exclude the barcode and DSR query. Unexpected input in a writer's DSR
+stream fails the run.
+
+Every writer must be at work while the selected fixture responds, or the
+attempt fails. Its terminal host must read output from it between the native
+input and the first frame that shows the response, and its last batch must
+end after the input plus `--bound-ms`. The response itself uses the existing
+visible response and receipt checks.
+
+A topology run turns the agent sidebar off, because three columns beside it
+are too narrow for the barcode. Trace senders wait in a topology run when the
+trace socket is full, so tracing can slow a writer, a terminal host or the
+response. Both apply to its ordinary warm cases too, so do not compare its
+times with those of an ordinary run. The `rationale` in its result says
+`no sidebar`.
+
+The screen tries `one_unfocused_column`, `two_unfocused_columns`,
+`hidden_tab_collapsed_control` (one hidden tab and one collapsed writer),
+`zoom_hidden_columns` and `popup_covered` in order. It reveals each writer,
+checks its final barcode, and returns to the original selected pane before
+the next topology. A response that is late, or whose time is inconclusive
+against the bound, is kept as that attempt's status, the screen goes on with
+the next topology, and the run fails at the end. Any other failure, such as a
+response that does not correlate with its input, stops the screen, and its
+attempt is retained with the status `fail`.
+
+The representative workload is `two_unfocused_columns`. It was fixed in
+advance and not measured as the best of the five: it has two busy writers
+visible beside the selected pane, and the hidden and covered topologies are
+its controls with the same number of writers. The screen selects it only when
+all five are `on-time`. Otherwise `selected_topology` is null and `rationale`
+says that the screen is inconclusive. Each topology gets one input sample, so
+compare their times with care.
+
+Schema 2 results also have `topology_screen` (null when disabled) with
+`attempts`, `selected_topology` and `rationale`. Each attempt has its exact
+topology ID, session layout, response samples, reveal marker, writer pane and
+PID, requested bytes and sequences (0 for a writer that never started),
+completed DSR trace records, completion flag, status, error and the exact
+existing capture names in `artifacts`. Capture names are
+`<topology>-setup.ppm`, `<topology>-0-before.ppm`, `<topology>-0-after.ppm` and
+`<topology>-<pane>-reveal.ppm` (including p1 on return).
+Each `completed_dsr` record's `detail` is the 1-based writer sequence.
+The record's `sequence` is the trace packet index. A `busy_start` event in
+`trace.tsv` with the writer PID and reveal marker identifies its start.
+An early failure may leave some captures absent. The root result must pass
+and `private_survivors` must be zero before using the selected topology in
+the pressure matrix. A null survivor count means startup did not reach the
+explicit cleanup scan.
+
 #### Pressure and telemetry
 
 Every response run writes `DIR/telemetry.tsv`: once a second, and at each warm

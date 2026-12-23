@@ -54,7 +54,7 @@ pub fn run(file: &Path, report: &Path) -> Result<(), String> {
         .and_then(|()| output.write_all(STATUS_QUERY))
         .map_err(|error| failure("stdout", error))?;
     // Read through a shared borrow: the mode guard holds one too.
-    wait_for_reply(&mut &input, REPLY_TIMEOUT)?;
+    wait_for_reply(&mut &input, REPLY_TIMEOUT, false)?;
     let seconds = start.elapsed().as_secs_f64();
     let replied_ns = monotonic_ns();
     drop(mode);
@@ -71,11 +71,14 @@ pub fn run(file: &Path, report: &Path) -> Result<(), String> {
 /// How long the writer waits for the reply once the query is written.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Reads the terminal's input until the status reply. Anything before it,
-/// such as a key pressed during the run, is skipped; a reply other than OK,
-/// or none within `timeout`, even while other input keeps arriving, fails the
-/// run.
-fn wait_for_reply(input: &mut (impl Read + AsFd), timeout: Duration) -> Result<(), String> {
+/// Reads the terminal's input until the status reply. Strict mode rejects any
+/// unrelated input; ordinary completion writers skip it. A malfunction reply
+/// or no reply within `timeout` fails even while other input keeps arriving.
+pub(crate) fn wait_for_reply(
+    input: &mut (impl Read + AsFd),
+    timeout: Duration,
+    strict: bool,
+) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     let mut seen = Vec::new();
     let mut buffer = [0; 256];
@@ -109,6 +112,9 @@ fn wait_for_reply(input: &mut (impl Read + AsFd), timeout: Duration) -> Result<(
             return Err("stdin closed before the terminal answered the status query".into());
         }
         seen.extend_from_slice(&buffer[..count]);
+        if strict && !STATUS_OK.starts_with(&seen) {
+            return Err("unexpected input in busy writer DSR".into());
+        }
         if seen
             .windows(STATUS_OK.len())
             .any(|window| window == STATUS_OK)
@@ -168,6 +174,13 @@ mod tests {
     /// split across reads.
     #[test]
     fn reply_wait_ends_at_the_deadline_despite_other_input() {
+        for bytes in [b"x\x1b[0n", b"\x1b[0nx"] {
+            let (mut reader, mut writer) = std::io::pipe().unwrap();
+            writer.write_all(bytes).unwrap();
+            let error = wait_for_reply(&mut reader, Duration::from_secs(1), true).unwrap_err();
+            assert_eq!(error, "unexpected input in busy writer DSR");
+        }
+
         let (mut reader, mut writer) = std::io::pipe().unwrap();
         let stop = AtomicBool::new(false);
         std::thread::scope(|scope| {
@@ -178,21 +191,20 @@ mod tests {
                 }
             });
             let start = Instant::now();
-            let result = wait_for_reply(&mut reader, Duration::from_millis(300));
+            let result = wait_for_reply(&mut reader, Duration::from_millis(300), false);
             stop.store(true, Ordering::Relaxed);
             let error = result.unwrap_err();
             assert!(error.contains("no reply"), "{error}");
             assert!(start.elapsed() < Duration::from_secs(5));
         });
 
-        let (mut reader, mut writer) = std::io::pipe().unwrap();
-        writer.write_all(b"key\x1b[").unwrap();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(50));
-                writer.write_all(b"0n").unwrap();
-            });
-            wait_for_reply(&mut reader, Duration::from_secs(30)).unwrap();
-        });
+        for (prefix, strict) in [(b"key\x1b[".as_slice(), false), (b"\x1b[", true)] {
+            // Datagram boundaries force split reads without relying on scheduling.
+            let (reader, writer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+            let mut reader = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+            writer.send(prefix).unwrap();
+            writer.send(b"0n").unwrap();
+            wait_for_reply(&mut reader, Duration::from_secs(30), strict).unwrap();
+        }
     }
 }

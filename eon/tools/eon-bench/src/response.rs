@@ -19,7 +19,7 @@ use std::{
 use crate::{
     environment::{self, monotonic_ns},
     json::{Value, object},
-    launcher::{BusPolicy, Headless, WindowMode, live_identity},
+    launcher::{BusPolicy, Headless, WindowMode, live_identity, process_state},
     picture::{Picture, Rect},
     pressure::{self, Pressure, Settings},
     result::utc_timestamp,
@@ -39,6 +39,7 @@ PATH. Never connects to the ambient display or Eon runtime. Linux only.
   --samples N       repetitions per case (default 100; 1..1000)
   --bound-ms N      warm input-to-visible budget (default 250; 1..10000)
   --sensitivity S   normal (default), drop, missing, delay or invalid: typing controls
+  --topology-screen yes  screen idle busy-writer topologies after warm cases
   --pressure P            none (default), cpu-half, cpu-all, disk or memory
   --pressure-seconds N    window per warm case, 5 s warm-up included (default 60; 10..120)
   --pressure-workers N    disk: sequential writers and fsync workers, each (default 1; 1..2)
@@ -68,6 +69,7 @@ pub struct Options {
     bound: Duration,
     sensitivity: String,
     pressure: Settings,
+    topology_screen: bool,
 }
 
 pub fn options(arguments: &[String]) -> Result<Options> {
@@ -80,7 +82,7 @@ pub fn options(arguments: &[String]) -> Result<Options> {
         }
         if !matches!(
             flag.as_str(),
-            "--eon" | "--out" | "--samples" | "--bound-ms" | "--sensitivity"
+            "--eon" | "--out" | "--samples" | "--bound-ms" | "--sensitivity" | "--topology-screen"
         ) && !pressure::FLAGS.contains(&flag.as_str())
         {
             return Err(format!("unknown argument {flag}\n{HELP}"));
@@ -107,13 +109,23 @@ pub fn options(arguments: &[String]) -> Result<Options> {
     ) {
         return Err("--sensitivity must be normal, drop, missing, delay or invalid".into());
     }
+    let pressure = Settings::parse(&values)?;
+    let topology_screen = values.get("--topology-screen") == Some(&"yes");
+    if values.contains_key("--topology-screen")
+        && (!topology_screen
+            || pressure.profile != pressure::Profile::None
+            || sensitivity != "normal")
+    {
+        return Err("--topology-screen requires yes, normal sensitivity and no pressure".into());
+    }
     Ok(Options {
         eon: PathBuf::from(values.get("--eon").ok_or("--eon is required")?),
         out: PathBuf::from(values.get("--out").ok_or("--out is required")?),
         samples: number("--samples", "100", 1000)?,
         bound: Duration::from_millis(number("--bound-ms", "250", 10000)? as u64),
         sensitivity: sensitivity.into(),
-        pressure: Settings::parse(&values)?,
+        pressure,
+        topology_screen,
     })
 }
 
@@ -343,7 +355,7 @@ impl Collector {
         socket
             .set_read_timeout(Some(Duration::from_millis(20)))
             .map_err(failure)?;
-        let (sender, receiver) = mpsc::sync_channel(65536);
+        let (sender, receiver) = mpsc::sync_channel(262_144);
         let alive = Arc::new(AtomicBool::new(true));
         let failed = Arc::new(AtomicBool::new(false));
         let (running, had_error) = (Arc::clone(&alive), Arc::clone(&failed));
@@ -524,7 +536,7 @@ impl Session {
     }
     fn pump(&mut self) -> Result {
         for event in self.collector.receiver.try_iter() {
-            if self.events.len() >= 250000 {
+            if self.events.len() >= 1_000_000 {
                 return Err("trace record bound exceeded".into());
             }
             if event.owner == "venus"
@@ -625,54 +637,56 @@ impl Session {
             if *ack_pid != u64::from(pid) || *lost != 0 {
                 return Err(format!("fixture {pid} final trace loss"));
             }
-            let deadline = Instant::now() + Duration::from_secs(3);
-            loop {
-                self.pump()?;
-                if fixture_accounted(&self.events, pid, *next, *lost) {
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    return Err(format!("fixture {pid} final trace missing"));
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
+            self.until(
+                3,
+                &format!("fixture {pid} final trace missing"),
+                |session| Ok(fixture_accounted(&session.events, pid, *next, *lost).then_some(())),
+            )?;
         }
         Ok(())
     }
-    fn wait(&mut self, after: u64, expected: &str) -> Result {
-        let deadline = Instant::now() + Duration::from_secs(15);
+    fn until<T>(
+        &mut self,
+        seconds: u64,
+        error: &str,
+        mut check: impl FnMut(&mut Self) -> Result<Option<T>>,
+    ) -> Result<T> {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
         loop {
             self.pump()?;
-            let has_frame = self
-                .events
-                .iter()
-                .rev()
-                .find(|event| event.owner == "venus" && event.stage == "present_revision")
-                .is_some_and(|event| !event.detail.ends_with(" None"));
-            if has_frame
-                && self
-                    .events
-                    .iter()
-                    .rev()
-                    .find(|event| event.owner == "venus" && event.stage == "present")
-                    .is_some_and(|event| {
-                        event.at >= after
-                            && event.detail.split_whitespace().any(|word| {
-                                if expected == "popup=+" {
-                                    word.starts_with("popup=") && word != "popup=-"
-                                } else {
-                                    word == expected
-                                }
-                            })
-                    })
-            {
-                return Ok(());
+            if let Some(value) = check(self)? {
+                return Ok(value);
             }
             if Instant::now() >= deadline {
-                return Err(format!("no presented {expected}"));
+                return Err(error.into());
             }
             thread::sleep(Duration::from_millis(10));
         }
+    }
+    fn latest_venus(&self, stage: &str) -> Option<&Event> {
+        self.events
+            .iter()
+            .rev()
+            .find(|e| e.owner == "venus" && e.stage == stage)
+    }
+    fn wait(&mut self, after: u64, expected: &str) -> Result {
+        self.until(15, &format!("no presented {expected}"), |session| {
+            let has_frame = session
+                .latest_venus("present_revision")
+                .is_some_and(|event| !event.detail.ends_with(" None"));
+            Ok((has_frame
+                && session.latest_venus("present").is_some_and(|event| {
+                    event.at >= after
+                        && event.detail.split_whitespace().any(|word| {
+                            if expected == "popup=+" {
+                                word.starts_with("popup=") && word != "popup=-"
+                            } else {
+                                word == expected
+                            }
+                        })
+                }))
+            .then_some(()))
+        })
     }
     fn focus(&mut self, target: &str) -> Result {
         let tab = target.starts_with('t');
@@ -732,6 +746,9 @@ impl Session {
         }
         Ok((picture, begin, end))
     }
+    fn reference(&mut self, name: &str, rect: Rect) -> Result<Vec<u8>> {
+        self.capture(name, None)?.0.crop(rect)
+    }
 }
 
 fn start(options: &Options) -> Result<Session> {
@@ -750,15 +767,19 @@ fn start(options: &Options) -> Result<Session> {
     ])
     .to_pretty();
     let config = format!(
-        "[shell]\ncommand = {}\n[anima]\nenabled = false\n[terminal]\nbackground_opacity = 1.0\n[popups.git]\ncommand = {}\nkeep_alive = true\n",
+        "[shell]\ncommand = {}\n[anima]\nenabled = false\n[sidebar]\nenabled = {}\n[terminal]\nbackground_opacity = 1.0\n[popups.git]\ncommand = {}\nkeep_alive = true\n",
         argv.trim(),
+        !options.topology_screen,
         argv.trim()
     );
     fs::write(out.join("config/config.toml"), config).map_err(failure)?;
     let socket = UnixDatagram::bind(&socket_path).map_err(failure)?;
-    launch
-        .env
-        .insert("EON_BENCH_TRACE".into(), socket_path.display().to_string());
+    let env = &mut launch.env;
+    env.insert("EON_BENCH_TRACE".into(), socket_path.display().to_string());
+    if options.topology_screen {
+        // Busy writers can fill the trace socket: wait there instead of losing records.
+        env.insert("EON_BENCH_TRACE_BLOCKING".into(), "1".into());
+    }
     let pressure = Pressure::start(&options.pressure, &out, &bench)?;
     let mut session = Session {
         launch,
@@ -825,42 +846,25 @@ fn active_tab(snapshot: &Value) -> Result<&Value> {
 fn terminal_pid(session: &mut Session, pane: Option<&str>) -> Result<u32> {
     let snapshot = session.eon(&["session", "--json"])?;
     let tab = active_tab(&snapshot)?;
-    let terminal = if let Some(pane) = pane {
-        let pane = tab
-            .get("panes")
-            .and_then(Value::as_array)
-            .and_then(|panes| panes.iter().find(|p| field(p, "id").ok() == Some(pane)))
-            .ok_or("no expected pane")?;
-        field(pane, "terminal")?
-    } else {
-        let selected = field(tab, "selected_popup")?;
-        let popup = tab
-            .get("popups")
-            .and_then(Value::as_array)
-            .and_then(|popups| {
-                popups
-                    .iter()
-                    .find(|p| field(p, "id").ok() == Some(selected))
-            })
-            .ok_or("no expected popup")?;
-        field(popup, "terminal")?
+    let (collection, id) = match pane {
+        Some(pane) => ("panes", pane),
+        None => ("popups", field(tab, "selected_popup")?),
     };
+    let expected = |entry: &&Value| field(entry, "id").ok() == Some(id);
+    let entry = tab
+        .get(collection)
+        .and_then(Value::as_array)
+        .and_then(|entries| entries.iter().find(expected))
+        .ok_or("no expected terminal")?;
+    let terminal = field(entry, "terminal")?;
     let prefix = format!("{terminal}.");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        session.pump()?;
-        if let Some(event) = session
+    session.until(10, &format!("no fixture for {terminal}"), |session| {
+        Ok(session
             .events
             .iter()
             .find(|e| e.owner == "fixture" && e.stage == "start" && e.detail.starts_with(&prefix))
-        {
-            return Ok(event.pid);
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("no fixture for {terminal}"));
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+            .map(|e| e.pid))
+    })
 }
 fn latest_count(session: &Session, pid: u32) -> u32 {
     session
@@ -873,6 +877,17 @@ fn latest_count(session: &Session, pid: u32) -> u32 {
 }
 fn barcode(pid: u32, count: u32) -> u32 {
     ((pid & 65535) << 16) | count
+}
+
+fn distinct_barcodes<const N: usize>(pids: [u32; N]) -> Result {
+    let mut identities = pids.map(|pid| barcode(pid, 0));
+    identities.sort_unstable();
+    if identities.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(
+            "fixture identities alias in the visible barcode; rerun with fresh PIDs".into(),
+        );
+    }
+    Ok(())
 }
 
 fn event_value(event: &Event) -> Value {
@@ -916,7 +931,13 @@ fn measure(
         }
         Oracle::Region { rect, .. } => *rect,
     };
-    let before = session.capture("before.ppm", Some(rect))?.0;
+    let prefix = format!("{}-{ordinal}", case.name);
+    let screen = TOPOLOGIES.contains(&case.name);
+    let capture_prefix = format!("{prefix}-");
+    let capture_prefix = if screen { &capture_prefix } else { "" };
+    let before_file = format!("{capture_prefix}before.ppm");
+    let before = session.capture(&before_file, Some(rect))?.0;
+    let after_file = format!("{capture_prefix}after.ppm");
     let local = Rect { x: 0, y: 0, ..rect };
     let matches = |picture: &Picture, session: &Session| -> Result<bool> {
         match &case.oracle {
@@ -963,41 +984,27 @@ fn measure(
         }
     }
     let send_end = monotonic_ns();
-    let deadline = Instant::now() + Duration::from_secs(10);
     let mut lower = 0;
     let mut upper = None;
     let mut capture_times = Vec::new();
-    loop {
-        let (picture, requested, captured) = session.capture("after.ppm", Some(rect))?;
-        capture_times.push(object([
-            ("requested_ns", requested.to_string().into()),
-            ("completed_ns", captured.to_string().into()),
-        ]));
-        if matches(&picture, session)? {
-            upper = Some(captured - begin);
-            break;
-        }
-        lower = requested.saturating_sub(begin);
-        if Instant::now() >= deadline {
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
     // In idle tests a missing response still gets a post-deadline drain; never retry input.
-    if upper.is_none() {
-        let drain = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < drain {
-            let (picture, requested, captured) = session.capture("after.ppm", Some(rect))?;
+    'phases: for (drain, seconds, pause) in [(false, 10, 20), (true, 30, 100)] {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        while !drain || Instant::now() < deadline {
+            let (picture, requested, captured) = session.capture(&after_file, Some(rect))?;
             capture_times.push(object([
                 ("requested_ns", requested.to_string().into()),
                 ("completed_ns", captured.to_string().into()),
             ]));
             if matches(&picture, session)? {
                 upper = Some(captured - begin);
-                break;
+                break 'phases;
             }
             lower = requested.saturating_sub(begin);
-            thread::sleep(Duration::from_millis(100));
+            if !drain && Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(pause));
         }
     }
     session.pump()?;
@@ -1033,17 +1040,12 @@ fn measure(
         if ingress.len() != expected_inputs {
             verdict = Verdict::Uncorrelated;
         }
-        let expected = session
-            .events
-            .iter()
-            .rev()
-            .find(|e| e.owner == "venus" && e.stage == "present")
-            .is_some_and(|e| {
-                e.at >= begin
-                    && e.detail
-                        .split_whitespace()
-                        .any(|word| word == case.expected)
-            });
+        let expected = session.latest_venus("present").is_some_and(|e| {
+            e.at >= begin
+                && e.detail
+                    .split_whitespace()
+                    .any(|word| word == case.expected)
+        });
         if !expected || ingress.is_empty() {
             verdict = Verdict::Uncorrelated;
         }
@@ -1107,8 +1109,7 @@ fn measure(
         ("captures", Value::Array(capture_times)),
         ("stages", Value::Array(stage_values)),
     ]);
-    let prefix = format!("{}-{ordinal}", case.name);
-    if verdict != Verdict::OnTime {
+    if !screen && verdict != Verdict::OnTime {
         fs::copy(
             session.launch.out.join("before.ppm"),
             session.launch.out.join(format!("{prefix}-before.ppm")),
@@ -1160,10 +1161,7 @@ fn route_after_switch(
 ) -> Result<Verdict> {
     // Header navigation keeps chrome focus; Escape changes only keyboard focus, not attachment.
     session.key("Escape")?;
-    let rect = *session
-        .targets
-        .get("terminal")
-        .ok_or("missing switched-to terminal")?;
+    let rect = terminal_rect(session)?;
     let case = Case {
         name,
         initial: String::new(),
@@ -1188,7 +1186,12 @@ fn count_verdict(verdict: Verdict, failures: &mut usize, name: &str, ordinal: us
     }
 }
 
-fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> Result {
+fn cases(
+    session: &mut Session,
+    options: &Options,
+    samples: &mut Vec<Value>,
+    topology_attempts: &mut Vec<Value>,
+) -> Result {
     let mut timing_failures = 0;
     session.eon(&["pane", "create", "--json"])?;
     let directory = session
@@ -1200,76 +1203,45 @@ fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> 
     session.eon(&["tab", "create", "--dir", &directory, "--json"])?;
     session.focus("p1")?;
     let p1 = terminal_pid(session, Some("p1"))?;
-    let r1 = *session.targets.get("terminal").ok_or("missing p1 region")?;
+    let r1 = terminal_rect(session)?;
     session.focus("p2")?;
     let p2 = terminal_pid(session, Some("p2"))?;
-    let r2 = *session.targets.get("terminal").ok_or("missing p2 region")?;
+    let r2 = terminal_rect(session)?;
     session.focus("t2")?;
     let p3 = terminal_pid(session, Some("p3"))?;
-    let r3 = *session.targets.get("terminal").ok_or("missing p3 region")?;
-    let mut cases = vec![
-        Case {
-            name: "tab-click",
-            initial: "t1".into(),
-            expected: "tab=t2".into(),
-            stimulus: Stimulus::Click("tab-t2".into()),
+    let r3 = terminal_rect(session)?;
+    let mut cases = Vec::new();
+    for (name, stimulus) in [
+        ("tab-click", Stimulus::Click("tab-t2".into())),
+        ("tab-key", Stimulus::Key("ctrl+Tab")),
+        ("pane-click", Stimulus::Click("pane-p2".into())),
+        ("pane-key", Stimulus::Key("alt+j")),
+    ] {
+        let (initial, expected, pid, rect) = if name.starts_with("tab-") {
+            ("t1", "tab=t2", p3, r3)
+        } else {
+            ("p1", "pane=p2", p2, r2)
+        };
+        cases.push(Case {
+            name,
+            initial: initial.into(),
+            expected: expected.into(),
+            stimulus,
             oracle: Oracle::Terminal {
-                pid: p3,
+                pid,
                 count: 0,
-                rect: r3,
+                rect,
             },
-        },
-        Case {
-            name: "tab-key",
-            initial: "t1".into(),
-            expected: "tab=t2".into(),
-            stimulus: Stimulus::Key("ctrl+Tab"),
-            oracle: Oracle::Terminal {
-                pid: p3,
-                count: 0,
-                rect: r3,
-            },
-        },
-        Case {
-            name: "pane-click",
-            initial: "p1".into(),
-            expected: "pane=p2".into(),
-            stimulus: Stimulus::Click("pane-p2".into()),
-            oracle: Oracle::Terminal {
-                pid: p2,
-                count: 0,
-                rect: r2,
-            },
-        },
-        Case {
-            name: "pane-key",
-            initial: "p1".into(),
-            expected: "pane=p2".into(),
-            stimulus: Stimulus::Key("alt+j"),
-            oracle: Oracle::Terminal {
-                pid: p2,
-                count: 0,
-                rect: r2,
-            },
-        },
-    ];
+        });
+    }
     session.focus("p1")?;
     let cold_begin = monotonic_ns();
     let cold_event = session.events.len();
     session.key("alt+shift+j")?;
     session.wait(0, "popup=+")?;
     let popup = terminal_pid(session, None)?;
-    let mut identities = [p1, p2, p3, popup].map(|pid| barcode(pid, 0));
-    identities.sort_unstable();
-    if identities.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(
-            "fixture identities alias in the visible barcode; rerun with fresh PIDs".into(),
-        );
-    }
-    let popup_rect = *session
-        .targets
-        .get("terminal")
-        .ok_or("missing popup region")?;
+    distinct_barcodes([p1, p2, p3, popup])?;
+    let popup_rect = terminal_rect(session)?;
     let snapshot = session.eon(&["session", "--json"])?;
     let popup_id = field(active_tab(&snapshot)?, "selected_popup")?.to_owned();
     let deadline = Instant::now() + Duration::from_secs(6);
@@ -1353,10 +1325,7 @@ fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> 
         w: rect.w.saturating_sub(20),
         h: 30,
     };
-    let reference = session
-        .capture("viewer-reference.ppm", None)?
-        .0
-        .crop(region)?;
+    let reference = session.reference("viewer-reference.ppm", region)?;
     let mut controls = Vec::new();
     let mut captured = true;
     for (name, primary) in [("key", "key Pressed"), ("inside-click", "pointer Pressed")] {
@@ -1420,26 +1389,25 @@ fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> 
     }
     session.key("Escape")?;
     session.wait(0, "viewer=false")?;
-    cases.push(Case {
-        name: "shortcuts-key",
-        initial: "p1".into(),
-        expected: "viewer=true".into(),
-        stimulus: Stimulus::Key("alt+slash"),
-        oracle: Oracle::Region {
-            rect: region,
-            pixels: reference.clone(),
-        },
-    });
-    cases.push(Case {
-        name: "shortcuts-click",
-        initial: "p1".into(),
-        expected: "viewer=true".into(),
-        stimulus: Stimulus::Click("control-Shortcuts".into()),
-        oracle: Oracle::Region {
-            rect: region,
-            pixels: reference,
-        },
-    });
+    cases.extend(
+        [
+            ("shortcuts-key", Stimulus::Key("alt+slash")),
+            (
+                "shortcuts-click",
+                Stimulus::Click("control-Shortcuts".into()),
+            ),
+        ]
+        .map(|(name, stimulus)| Case {
+            name,
+            initial: "p1".into(),
+            expected: "viewer=true".into(),
+            stimulus,
+            oracle: Oracle::Region {
+                rect: region,
+                pixels: reference.clone(),
+            },
+        }),
+    );
     session.key("alt+q")?;
     session.wait(0, "inbox=true")?;
     let filter = *session
@@ -1448,10 +1416,7 @@ fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> 
         .ok_or("missing inbox filter rectangle")?;
     session.click("filter-NeedsInput")?;
     session.wait(0, "filter=NeedsInput")?;
-    let reference = session
-        .capture("filter-reference.ppm", None)?
-        .0
-        .crop(filter)?;
+    let reference = session.reference("filter-reference.ppm", filter)?;
     session.key("Left")?;
     session.wait(0, "filter=All")?;
     session.key("Escape")?;
@@ -1466,29 +1431,24 @@ fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> 
             pixels: reference,
         },
     });
-    cases.push(Case {
-        name: "typing",
-        initial: "p1".into(),
-        expected: "pane=p1".into(),
-        stimulus: Stimulus::Key("x"),
-        oracle: Oracle::Terminal {
-            pid: p1,
-            count: 1,
-            rect: r1,
-        },
-    });
-    cases.push(Case {
-        name: "typing-burst",
-        initial: "p1".into(),
-        expected: "pane=p1".into(),
-        stimulus: Stimulus::Burst(8),
-        oracle: Oracle::Terminal {
-            pid: p1,
-            count: 8,
-            rect: r1,
-        },
-    });
-    for mut case in cases {
+    cases.extend(
+        [
+            ("typing", Stimulus::Key("x"), 1),
+            ("typing-burst", Stimulus::Burst(8), 8),
+        ]
+        .map(|(name, stimulus, count)| Case {
+            name,
+            initial: "p1".into(),
+            expected: "pane=p1".into(),
+            stimulus,
+            oracle: Oracle::Terminal {
+                pid: p1,
+                count,
+                rect: r1,
+            },
+        }),
+    );
+    let mut run_case = |session: &mut Session, mut case: Case| -> Result {
         let initial_failures = timing_failures;
         let window = session.pressure.begin(case.name)?;
         let measured = (|| -> Result {
@@ -1519,6 +1479,8 @@ fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> 
                     "pane-click" => Some(("pane-click-route", p2)),
                     "pane-key" => Some(("pane-key-route", p2)),
                     "popup" => Some(("popup-route", popup)),
+                    "column-click" => Some(("column-click-route", p2)),
+                    "column-key" => Some(("column-key-route", p2)),
                     _ => None,
                 };
                 if let Some((name, pid)) = routing {
@@ -1560,27 +1522,23 @@ fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> 
             options.samples,
             timing_failures - initial_failures
         );
+        Ok(())
+    };
+    for case in cases {
+        run_case(session, case)?;
     }
     session.focus("p2")?;
     session.eon(&["pane", "move", "right", "--json"])?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !session.targets.contains_key("column-0") {
-        session.pump()?;
-        if Instant::now() >= deadline {
-            return Err("new column layout was not presented".into());
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    session.until(15, "new column layout was not presented", |s| {
+        Ok(s.targets.contains_key("column-0").then_some(()))
+    })?;
     session.focus("p2")?;
     // Both expanded terminals are already visible; focus changes the pane header.
     let rect = *session
         .targets
         .get("pane-p2")
         .ok_or("missing column header")?;
-    let reference = session
-        .capture("column-reference.ppm", None)?
-        .0
-        .crop(rect)?;
+    let reference = session.reference("column-reference.ppm", rect)?;
     for stimulus in [Stimulus::Click("column-1".into()), Stimulus::Key("alt+l")] {
         let case = Case {
             name: if matches!(stimulus, Stimulus::Click(_)) {
@@ -1596,43 +1554,261 @@ fn cases(session: &mut Session, options: &Options, samples: &mut Vec<Value>) -> 
                 pixels: reference.clone(),
             },
         };
-        let window = session.pressure.begin(case.name)?;
-        let measured = (|| -> Result {
-            for ordinal in 0..options.samples {
-                session.pressure.check(&window)?;
-                session.focus("p1")?;
-                session.key("Escape")?;
-                let verdict = attempt(session, options, &case, ordinal, samples)?;
-                count_verdict(verdict, &mut timing_failures, case.name, ordinal)?;
-                let name = if case.name == "column-click" {
-                    "column-click-route"
-                } else {
-                    "column-key-route"
-                };
-                let verdict = route_after_switch(
-                    session,
-                    options,
-                    name,
-                    &case.expected,
-                    p2,
-                    ordinal,
-                    samples,
-                )?;
-                count_verdict(verdict, &mut timing_failures, name, ordinal)?;
-            }
-            Ok(())
-        })();
-        let ended = session.pressure.end(window);
-        measured?;
-        ended?;
+        run_case(session, case)?;
     }
-    if timing_failures == 0 {
-        Ok(())
-    } else {
-        Err(format!(
+    if timing_failures != 0 {
+        return Err(format!(
             "{timing_failures} late or inconclusive timing samples; see result.json"
-        ))
+        ));
     }
+    if options.topology_screen {
+        screen(
+            session,
+            options,
+            topology_attempts,
+            [p1, p2, p3, popup],
+            &popup_id,
+        )?;
+    }
+    Ok(())
+}
+
+const TOPOLOGIES: [&str; 5] = [
+    "one_unfocused_column",
+    "two_unfocused_columns",
+    "hidden_tab_collapsed_control",
+    "zoom_hidden_columns",
+    "popup_covered",
+];
+const BUSY_LINE: &[u8; 32] = b"0123456789abcdef0123456789abcd\r\n";
+const BUSY_BYTES: usize = 64 * 1024;
+const BUSY_SEQUENCES: u64 = 240;
+const BUSY_MARKER: u32 = 60_000;
+
+fn writer_record(events: &[Event], pane: &str, pid: u32) -> Value {
+    let completed = events
+        .iter()
+        .filter(|e| e.owner == "fixture" && e.pid == pid && e.stage == "busy_dsr");
+    let started = |e: &Event| e.owner == "fixture" && e.pid == pid && e.stage == "busy_start";
+    let requested = u64::from(events.iter().any(started)) * BUSY_SEQUENCES;
+    let replies = completed.clone().map(|e| e.detail.parse::<u64>().ok());
+    let complete = requested != 0 && replies.eq((1..=requested).map(Some));
+    let completed_dsr = Value::Array(completed.map(event_value).collect());
+    object([
+        ("pane", pane.into()),
+        ("pid", u64::from(pid).into()),
+        ("requested_bytes", (BUSY_BYTES as u64 * requested).into()),
+        ("requested_sequences", requested.into()),
+        ("completed_dsr", completed_dsr),
+        ("complete", complete.into()),
+    ])
+}
+
+/// Whether the writer behind `host` worked through the response: the host read its output between
+/// the key and the first frame that shows the answer, and its last batch ended after the bound.
+fn writer_busy(events: &[Event], pids: [u32; 3], sent: u64, bound: Duration) -> bool {
+    let first = |pid, stage, after| {
+        let found = |e: &&Event| e.pid == pid && e.stage == stage && e.at > after;
+        events.iter().filter(found).map(|e| e.at).min()
+    };
+    let [target, writer, host] = pids;
+    let input = first(target, "fixture_input", sent).unwrap_or(u64::MAX);
+    let mut frames = events.iter().filter(|e| e.stage == "present_revision");
+    let old = frames.clone().rfind(|e| e.at <= input);
+    let shown = frames.find(|e| e.at > input && old.is_some_and(|old| e.detail != old.detail));
+    first(host, "pty_read", sent).is_some_and(|read| shown.is_some_and(|frame| read < frame.at))
+        && first(writer, "busy_dsr", sent + bound.as_nanos() as u64).is_some()
+}
+
+fn screen_result(attempts: &[Value]) -> Value {
+    let selected = attempts.len() == TOPOLOGIES.len()
+        && attempts.iter().zip(TOPOLOGIES).all(|(a, name)| {
+            field(a, "topology").ok() == Some(name) && field(a, "status").ok() == Some("on-time")
+        });
+    let selected_topology = selected.then_some(TOPOLOGIES[1]);
+    let rationale = selected_topology.map_or("inconclusive: not all five on time; no sidebar", |_| {
+        "fixed in advance, not measured as best: two visible writers, hidden controls; no sidebar"
+    });
+    object([
+        ("attempts", Value::Array(attempts.to_vec())),
+        ("selected_topology", selected_topology.into()),
+        ("rationale", rationale.into()),
+    ])
+}
+
+fn verify_screen_layout(layout: &Value, expected: &[&str]) -> Result {
+    let tab = active_tab(layout)?;
+    let expanded: Vec<_> = tab
+        .get("panes")
+        .and_then(Value::as_array)
+        .ok_or("missing screen panes")?
+        .iter()
+        .filter(|p| p.get("expanded").and_then(Value::as_bool) == Some(true))
+        .filter_map(|p| field(p, "id").ok())
+        .collect();
+    if field(tab, "selected_pane")? != "p1"
+        || expanded.len() != expected.len()
+        || !expected.iter().all(|p| expanded.contains(p))
+    {
+        return Err("wrong writer topology".into());
+    }
+    Ok(())
+}
+
+fn toggle_zoom(session: &mut Session, change: std::cmp::Ordering) -> Result {
+    let width = terminal_rect(session)?.w;
+    session.key("alt+shift+z")?;
+    session.until(15, "zoom did not resize the selected pane", |s| {
+        Ok((terminal_rect(s)?.w.cmp(&width) == change).then_some(()))
+    })
+}
+
+fn screen(
+    session: &mut Session,
+    options: &Options,
+    attempts: &mut Vec<Value>,
+    [p1, p2, p3, popup]: [u32; 4],
+    popup_id: &str,
+) -> Result {
+    let created = session.eon(&["pane", "create", "--json"])?;
+    let extra = field(created.get("created").ok_or("no created pane")?, "pane")?;
+    let p4 = terminal_pid(session, Some(extra))?;
+    distinct_barcodes([p1, p2, p3, popup, p4])?;
+    session.focus("p2")?;
+    let mut timing_failures = 0;
+    for (ordinal, name) in TOPOLOGIES.into_iter().enumerate() {
+        let writers: &[(&str, u32)] = match ordinal {
+            0 => &[("p2", p2)],
+            2 => &[("p2", p2), ("p3", p3)],
+            _ => &[("p2", p2), (extra, p4)],
+        };
+        let first = session.events.len();
+        let mut samples = Vec::new();
+        let mut layout = Value::Null;
+        let mut artifacts = ["setup", "0-before", "0-after"]
+            .map(|suffix| format!("{name}-{suffix}.ppm"))
+            .to_vec();
+        let marker = BUSY_MARKER + ordinal as u32;
+        let result = (|| -> Result<Verdict> {
+            let moves: &[(&str, &str)] = match ordinal {
+                1 => &[(extra, "right")],
+                2 => &[("p2", "left")],
+                3 => &[("p2", "right"), ("p2", "right")],
+                _ => &[],
+            };
+            for &(pane, direction) in moves {
+                session.focus(pane)?;
+                session.eon(&["pane", "move", direction, "--json"])?;
+            }
+            session.focus("p1")?;
+            if ordinal == 3 {
+                toggle_zoom(session, std::cmp::Ordering::Greater)?;
+            }
+            let (target, expected) = if ordinal == 4 {
+                session.key("alt+shift+j")?;
+                session.wait(0, "popup=+")?;
+                (popup, format!("popup={popup_id}"))
+            } else {
+                (p1, "pane=p1".to_owned())
+            };
+            layout = session.eon(&["session", "--json"])?;
+            let expected_panes: &[&str] = match ordinal {
+                0 => &["p1", "p2"],
+                2 => &["p1", extra],
+                _ => &["p1", "p2", extra],
+            };
+            verify_screen_layout(&layout, expected_panes)?;
+            session.capture(&format!("{name}-setup.ppm"), None)?;
+            for &(_, pid) in writers {
+                if session.fixture_command(pid, &format!("b{ordinal}"))? != "busy" {
+                    return Err("writer did not start".into());
+                }
+            }
+            let verdict =
+                route_after_switch(session, options, name, &expected, target, 0, &mut samples)?;
+            let sent: u64 = field(&samples[0], "sent_ns")?.parse().map_err(failure)?;
+            for &(pane, pid) in writers {
+                session.until(20, &format!("{pane}: writer incomplete"), |session| {
+                    if crate::sys::signal::received().is_some() {
+                        return Err("screen cancelled".into());
+                    }
+                    let report = writer_record(&session.events[first..], pane, pid);
+                    Ok((report.get("complete") == Some(&true.into())).then_some(()))
+                })?;
+                // The host is the writer's nearest ancestor that reads a PTY.
+                let events = &session.events;
+                let reads = |pid| events.iter().any(|e| e.pid == pid && e.stage == "pty_read");
+                let mut host = pid;
+                while !reads(host) {
+                    host = process_state(host).ok_or("writer has no host")?.parent;
+                }
+                if !writer_busy(&events[first..], [target, pid, host], sent, options.bound) {
+                    return Err(format!("{pane}: writer not busy during the response"));
+                }
+            }
+            if ordinal == 4 {
+                session.key("alt+shift+j")?;
+                session.wait(0, "popup=-")?;
+            }
+            if ordinal == 3 {
+                toggle_zoom(session, std::cmp::Ordering::Less)?;
+            }
+            for (pane, pid, count) in writers
+                .iter()
+                .map(|&(pane, pid)| (pane, pid, marker))
+                .chain([("p1", p1, latest_count(session, p1))])
+            {
+                session.focus(pane)?;
+                let file = format!("{name}-{pane}-reveal.ppm");
+                artifacts.push(file.clone());
+                session.until(10, &format!("{pane} final state not revealed"), |session| {
+                    let picture = session.capture(&file, None)?.0;
+                    let actual = picture
+                        .barcode(terminal_rect(session)?, session.grid.ok_or("missing grid")?);
+                    Ok((actual == Some(barcode(pid, count))).then_some(()))
+                })?;
+            }
+            session.key("Escape")?;
+            let count = latest_count(session, target);
+            if !receipts_match(&session.events[first..], target, count, 1) {
+                return Err("unexpected fixture receipt".into());
+            }
+            // A slow response is an observation: keep it and screen the next topology.
+            count_verdict(verdict, &mut timing_failures, name, 0)?;
+            Ok(verdict)
+        })();
+        let result = result.and_then(|verdict| session.pump().map(|()| verdict));
+        let status = result.as_ref().map_or("fail", |verdict| verdict.name());
+        let writers = writers
+            .iter()
+            .map(|&(pane, pid)| writer_record(&session.events[first..], pane, pid))
+            .collect();
+        artifacts.retain(|file| session.launch.out.join(file).is_file());
+        let artifacts = Value::Array(artifacts.into_iter().map(Value::from).collect());
+        attempts.push(object([
+            ("topology", name.into()),
+            ("artifacts", artifacts),
+            ("layout", layout),
+            ("response", Value::Array(samples)),
+            ("marker", u64::from(marker).into()),
+            ("writers", Value::Array(writers)),
+            ("status", status.into()),
+            ("error", result.as_ref().err().map(String::as_str).into()),
+        ]));
+        result?;
+    }
+    if timing_failures != 0 {
+        return Err(format!("{timing_failures} late or inconclusive topologies"));
+    }
+    Ok(())
+}
+
+fn terminal_rect(session: &Session) -> Result<Rect> {
+    session
+        .targets
+        .get("terminal")
+        .copied()
+        .ok_or("missing terminal viewport".into())
 }
 
 /// SIGINT and SIGTERM cancel a response run, which then cleans up and fails;
@@ -1642,6 +1818,20 @@ fn catch_interrupts() -> Result<crate::sys::signal::Caught> {
     use crate::sys::signal::{Reset, Signal, catch};
     catch(&[Signal::INT, Signal::TERM], Reset::Never)
         .map_err(|_| "cannot install response cleanup handlers".into())
+}
+
+fn summary_value(summary: Option<Summary>) -> Value {
+    summary
+        .map(|s| {
+            object([
+                ("count", (s.n as u64).into()),
+                ("median", s.median.into()),
+                ("p95", s.p95.into()),
+                ("min", s.min.into()),
+                ("max", s.max.into()),
+            ])
+        })
+        .into()
 }
 
 pub fn run(options: &Options) -> Result {
@@ -1660,9 +1850,11 @@ pub fn run(options: &Options) -> Result {
     let mut samples = Vec::new();
     let mut events = Vec::new();
     let mut pressure_cases = Vec::new();
+    let mut topology_attempts = Vec::new();
+    let mut private_survivors = None;
     let outcome = (|| {
         let mut session = start(options)?;
-        let outcome = cases(&mut session, options, &mut samples);
+        let outcome = cases(&mut session, options, &mut samples, &mut topology_attempts);
         let teardown = (|| -> Result {
             // Explicitly stop only the private root. The Child/PID cleanup guard handles failure.
             // Teardown must still run after cancellation or the measurement deadline.
@@ -1670,13 +1862,17 @@ pub fn run(options: &Options) -> Result {
             let telemetry = session.pressure.finish();
             pressure_cases = std::mem::take(&mut session.pressure.cases);
             let stopped = session.launch.stop_eon();
-            if !session.launch.processes.cleanup() {
+            let first_cleaned = session.launch.processes.cleanup();
+            let collected = session.collector.finish(COLLECTOR_STOP);
+            let pumped = session.pump();
+            let cleaned = session.launch.processes.cleanup() && first_cleaned;
+            private_survivors = Some(session.launch.processes.survivors() as u64);
+            if !cleaned {
                 return Err(
                     "private process cleanup did not finish; runtime roots retained".into(),
                 );
             }
-            let collected = session.collector.finish(COLLECTOR_STOP);
-            session.pump()?;
+            pumped?;
             events = session.events.clone();
             collected?;
             trace_complete(&events)?;
@@ -1722,15 +1918,7 @@ pub fn run(options: &Options) -> Result {
                         .map(|n| n as f64 / 1_000_000.0)
                 })
                 .collect::<Vec<_>>();
-            let stats = Summary::of(&values).map(|s| {
-                object([
-                    ("count", (s.n as u64).into()),
-                    ("median", s.median.into()),
-                    ("p95", s.p95.into()),
-                    ("min", s.min.into()),
-                    ("max", s.max.into()),
-                ])
-            });
+            let stats = summary_value(Summary::of(&values));
             let counts = [
                 "on-time",
                 "late",
@@ -1759,10 +1947,13 @@ pub fn run(options: &Options) -> Result {
                 ("case", case.into()),
                 ("attempted", (samples.len() as u64).into()),
                 ("outcomes", object(counts)),
-                ("visible_upper_ms", stats.into()),
+                ("visible_upper_ms", stats),
             ])
         })
         .collect();
+    let topology_screen = options
+        .topology_screen
+        .then(|| screen_result(&topology_attempts));
     let result = object([
         ("schema", 2u64.into()),
         ("tool", "eon-bench-response".into()),
@@ -1854,6 +2045,8 @@ pub fn run(options: &Options) -> Result {
         ("cells", Value::Array(cells)),
         ("pressure_cases", Value::Array(pressure_cases)),
         ("samples", Value::Array(samples)),
+        ("topology_screen", topology_screen.into()),
+        ("private_survivors", private_survivors.into()),
         ("trace_records", (events.len() as u64).into()),
         (
             "tools",
@@ -1889,20 +2082,7 @@ pub fn run(options: &Options) -> Result {
                 .collect(),
             ),
         ),
-        (
-            "visible_upper_ms",
-            summary
-                .map(|s| {
-                    object([
-                        ("count", (s.n as u64).into()),
-                        ("median", s.median.into()),
-                        ("p95", s.p95.into()),
-                        ("min", s.min.into()),
-                        ("max", s.max.into()),
-                    ])
-                })
-                .into(),
-        ),
+        ("visible_upper_ms", summary_value(summary)),
     ]);
     fs::write(options.out.join("result.json"), result.to_pretty()).map_err(failure)?;
     outcome
@@ -1922,7 +2102,8 @@ pub fn fixture(arguments: &[String]) -> Result {
     let _raw = crate::writer::RawInput::enter(&input).map_err(failure)?;
     let socket = UnixDatagram::unbound().map_err(failure)?;
     socket.connect(collector).map_err(failure)?;
-    socket.set_nonblocking(true).map_err(failure)?;
+    let blocking = std::env::var_os("EON_BENCH_TRACE_BLOCKING").is_some();
+    socket.set_nonblocking(!blocking).map_err(failure)?;
     let control = UnixDatagram::bind(Path::new(directory).join(format!("f{}", std::process::id())))
         .map_err(failure)?;
     control
@@ -1995,6 +2176,25 @@ pub fn fixture(arguments: &[String]) -> Result {
                     armed = true;
                     control.send_to(b"armed", peer).map_err(failure)?;
                 }
+                [b'b', digit @ b'0'..=b'4'] if !finished => {
+                    let marker = BUSY_MARKER + u32::from(*digit - b'0');
+                    trace("busy_start", &marker.to_string());
+                    control.send_to(b"busy", peer).map_err(failure)?;
+                    let payload = BUSY_LINE.repeat(BUSY_BYTES / BUSY_LINE.len());
+                    for n in 1..=BUSY_SEQUENCES {
+                        output.write_all(&payload).map_err(failure)?;
+                        if n == BUSY_SEQUENCES {
+                            output.write_all(b"\x1b[2J").map_err(failure)?;
+                            draw(&mut output, marker)?;
+                        }
+                        output
+                            .write_all(crate::writer::STATUS_QUERY)
+                            .map_err(failure)?;
+                        crate::writer::wait_for_reply(&mut &input, Duration::from_secs(3), true)?;
+                        trace("busy_dsr", &n.to_string());
+                    }
+                    continue;
+                }
                 b"finish" if !finished => {
                     let (next, lost) = trace("end", "");
                     control
@@ -2051,6 +2251,84 @@ use std::os::fd::AsFd;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn busy_writer_requires_a_start_and_every_dsr_in_order() {
+        let event = |stage: &str, detail: u64| {
+            Event::parse(&format!("fixture\t42\t1\t100\t0\t{stage}\t{detail}")).unwrap()
+        };
+        let mut events = vec![event("busy_start", 1)];
+        events.extend((1..=BUSY_SEQUENCES).map(|n| event("busy_dsr", n)));
+        let get = |events: &[Event], pid, key| {
+            let record = writer_record(events, "p2", pid);
+            record.get(key).cloned().unwrap()
+        };
+        let requested = |events: &[Event], pid| get(events, pid, "requested_sequences").as_u64();
+        assert_eq!(requested(&events, 42), Some(BUSY_SEQUENCES));
+        assert_eq!(requested(&events[1..], 42), Some(0));
+        assert_eq!(requested(&events, 43), Some(0));
+        let complete = |events: &[Event], pid| get(events, pid, "complete").as_bool();
+        assert_eq!(complete(&events, 42), Some(true));
+        assert_eq!(complete(&events[..events.len() - 1], 42), Some(false));
+        assert_eq!(complete(&events, 43), Some(false));
+        assert_eq!(complete(&events[1..], 42), Some(false));
+        assert_eq!(get(&events, 42, "requested_bytes"), 15_728_640u64.into());
+        events[1].detail = "2".into();
+        assert_eq!(complete(&events, 42), Some(false));
+    }
+
+    #[test]
+    fn writer_must_write_before_the_answering_frame_and_end_after_the_bound() {
+        // A recorded run whose writer 47 on host 44 paused at the key, in ms with the key at 100.
+        let recorded = "orbit 44 0 62 0 pty_read 2066,fixture 47 0 63 0 busy_dsr 1,venus 9 0 87 0 present_revision 165 Some(29),fixture 37 0 125 0 fixture_input 10,orbit 34 0 126 0 pty_read 241,venus 9 0 137 0 present_revision 165 Some(29),venus 9 0 157 0 present_revision 166 Some(31),orbit 44 0 163 0 pty_read 2145,fixture 47 0 1327 0 busy_dsr 12";
+        let event = |row: &str| Event::parse(&row.replace(' ', "\t")).unwrap();
+        let busy = |rows: &str| {
+            let events: Vec<_> = rows.split(',').map(event).collect();
+            writer_busy(&events, [37, 47, 44], 100, Duration::from_nanos(250))
+        };
+        assert!(!busy(recorded));
+        let working = recorded.replace("44 0 163", "44 0 140");
+        assert!(busy(&working));
+        assert!(!busy(&working.replace("47 0 1327", "47 0 350")));
+        assert!(!busy(&working.replace("9 0 157", "9 0 139")));
+    }
+
+    #[test]
+    fn screen_layout_needs_p1_selected_and_the_exact_expanded_panes() {
+        let layout_json = r#"{"active_tab":"t1","tabs":[{"id":"t1","selected_pane":"p1","panes":[{"id":"p1","expanded":true},{"id":"p2","expanded":false}]}]}"#;
+        let layout = Value::parse(layout_json).unwrap();
+        assert!(verify_screen_layout(&layout, &["p1"]).is_ok());
+        assert!(verify_screen_layout(&layout, &["p1", "p2"]).is_err());
+        assert!(verify_screen_layout(&layout, &[]).is_err());
+        let wrong = layout_json.replace(r#""selected_pane":"p1""#, r#""selected_pane":"p2""#);
+        let wrong = Value::parse(&wrong).unwrap();
+        assert!(verify_screen_layout(&wrong, &["p1"]).is_err());
+    }
+
+    #[test]
+    fn topology_selection_needs_every_named_attempt_in_order_and_on_time() {
+        let attempts = |late: usize| {
+            let status = |n: usize| if n == late { "late" } else { "on-time" };
+            let attempt = |(n, name): (usize, &&str)| {
+                object([("topology", (*name).into()), ("status", status(n).into())])
+            };
+            TOPOLOGIES.iter().enumerate().map(attempt).collect()
+        };
+        let selected = |attempts: &[Value]| {
+            let result = screen_result(attempts);
+            let selected = result.get("selected_topology").cloned().unwrap();
+            let rationale = field(&result, "rationale").unwrap();
+            assert_eq!(rationale.contains("inconclusive"), selected == Value::Null);
+            assert_ne!(rationale.contains("not measured"), selected == Value::Null);
+            selected
+        };
+        let mut passed: Vec<_> = attempts(TOPOLOGIES.len());
+        assert_eq!(selected(&passed), "two_unfocused_columns".into());
+        assert_eq!(selected(&passed[..2]), Value::Null);
+        assert_eq!(selected(&attempts(3)), Value::Null);
+        passed.swap(0, 1);
+        assert_eq!(selected(&passed), Value::Null);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn collector_finish_fails_while_an_unread_full_pipe_stalls_its_log() {
@@ -2154,58 +2432,60 @@ mod tests {
     }
     #[test]
     fn visible_barcode_and_regions_detect_the_wrong_identity_counter_and_crop() {
-        let mut picture = Picture {
-            width: 32,
-            height: 3,
-            pixels: vec![0; 32 * 3 * 3],
-        };
-        let code = barcode(123, 7);
-        for bit in 0..32 {
-            if code & (1 << (31 - bit)) != 0 {
-                picture.pixels[(64 + bit) * 3..(65 + bit) * 3].fill(255);
+        for count in [7, 60_000] {
+            let mut picture = Picture {
+                width: 32,
+                height: 3,
+                pixels: vec![0; 32 * 3 * 3],
+            };
+            let code = barcode(123, count);
+            for bit in 0..32 {
+                if code & (1 << (31 - bit)) != 0 {
+                    picture.pixels[(64 + bit) * 3..(65 + bit) * 3].fill(255);
+                }
             }
-        }
-        let rect = Rect {
-            x: 0,
-            y: 0,
-            w: 32,
-            h: 3,
-        };
-        assert_eq!(picture.barcode(rect, [1.0, 1.0, 0.0]), Some(code));
-        assert_ne!(
-            picture.barcode(rect, [1.0, 1.0, 0.0]),
-            Some(barcode(124, 7))
-        );
-        assert_ne!(
-            picture.barcode(rect, [1.0, 1.0, 0.0]),
-            Some(barcode(123, 8))
-        );
-        let mut canvas = Picture {
-            width: 40,
-            height: 10,
-            pixels: vec![0; 40 * 10 * 3],
-        };
-        for y in 0..3 {
-            for x in 0..32 {
-                let at = ((y + 4) * 40 + x + 3) * 3;
-                canvas.pixels[at..at + 3].copy_from_slice(picture.pixel(x, y).unwrap());
+            let rect = Rect {
+                x: 0,
+                y: 0,
+                w: 32,
+                h: 3,
+            };
+            assert_eq!(picture.barcode(rect, [1.0, 1.0, 0.0]), Some(code));
+            assert_ne!(
+                picture.barcode(rect, [1.0, 1.0, 0.0]),
+                Some(barcode(124, count))
+            );
+            assert_ne!(
+                picture.barcode(rect, [1.0, 1.0, 0.0]),
+                Some(barcode(123, count + 1))
+            );
+            let mut canvas = Picture {
+                width: 40,
+                height: 10,
+                pixels: vec![0; 40 * 10 * 3],
+            };
+            for y in 0..3 {
+                for x in 0..32 {
+                    let at = ((y + 4) * 40 + x + 3) * 3;
+                    canvas.pixels[at..at + 3].copy_from_slice(picture.pixel(x, y).unwrap());
+                }
             }
+            let crop = Picture {
+                width: 32,
+                height: 3,
+                pixels: canvas.crop(Rect { x: 3, y: 4, ..rect }).unwrap(),
+            };
+            assert_eq!(crop.barcode(rect, [1.0, 1.0, 0.0]), Some(code));
+            assert!(
+                picture
+                    .crop(Rect {
+                        x: 31,
+                        y: 0,
+                        w: 2,
+                        h: 1
+                    })
+                    .is_err()
+            );
         }
-        let crop = Picture {
-            width: 32,
-            height: 3,
-            pixels: canvas.crop(Rect { x: 3, y: 4, ..rect }).unwrap(),
-        };
-        assert_eq!(crop.barcode(rect, [1.0, 1.0, 0.0]), Some(code));
-        assert!(
-            picture
-                .crop(Rect {
-                    x: 31,
-                    y: 0,
-                    w: 2,
-                    h: 1
-                })
-                .is_err()
-        );
     }
 }
