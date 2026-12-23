@@ -17,6 +17,10 @@ use std::{
 };
 
 const MINUTE: Duration = Duration::from_secs(60);
+const CAPTURE_WARNING: &str =
+    "Captures (pixels) can show your account name in the tab opened in HOME,
+and a per-account temporary path such as /private/var/folders/<id>/... in Project and Yazi.
+Look inside the archive before sending it.";
 
 struct Item {
     title: &'static str,
@@ -89,7 +93,7 @@ pub struct Options {
 }
 
 pub fn help() -> String {
-    let mut text = "\
+    let mut text = format!("\
 mac-proof final: Yu's automatic run and guided final check, in one evidence archive
 
   --out DIR      a fresh evidence directory (default $HOME/eon-mac-final-<rev12>-<UTC date>,
@@ -118,8 +122,7 @@ The archive replaces the home path with ~ and per-account temporary paths with /
 It replaces the account name with <user> in logs and text files. The check's own summary.txt and
 final.json keep their wording, with your notes and its errors redacted; other JSON files keep
 their keys. Names matching status words or hashes stay unchanged, with a terminal warning.
-Captures (pixels) can still show names: item 5's tab opens in HOME and its label shows the account
-name. Look inside the archive before sending it.
+{CAPTURE_WARNING}
 The automatic part takes hours. Leave the Mac awake and untouched until it rings: its GUI
 scenario types into Eon. The manual part uses your HOME and environment, with private Eon
 configuration and state and the default configuration. Only Eon's largest window is captured,
@@ -136,8 +139,7 @@ one-line note. EOF leaves the remaining items unanswered. Ctrl-C stops the tool;
 over, and leftovers may need `eon window stop all` with the private environment in manual/final.log.
 
 Items:
-"
-    .to_owned();
+");
     for (index, item) in ITEMS.iter().enumerate() {
         text += &item_text(index, item);
     }
@@ -679,6 +681,13 @@ fn check_home(
                     || name
                         .strip_prefix(id)
                         .is_some_and(|suffix| suffix.starts_with(['.', '-', '_']))
+                    || (id == "codexbar"
+                        && path
+                            .file_name()
+                            .is_some_and(|name| name == "com.steipete.codexbar.plist")
+                        && after["Library/Preferences"]
+                            .as_ref()
+                            .is_ok_and(|entries| entries.contains(*path)))
             })
             || name.contains("yazelix")
     });
@@ -1177,6 +1186,7 @@ pub fn final_check(options: Options) -> Result<bool, String> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     if !options.dry_run {
+        progress(CAPTURE_WARNING);
         progress(
             "If macOS asks whether your terminal app may bypass the system private window picker and access your screen, choose Allow: left open, that dialog covers Eon in every capture.",
         );
@@ -1671,6 +1681,70 @@ mod tests {
             assert_eq!(untouched, b"yes\n");
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn home_cleanup_matches_only_the_manifest_components_known_bundle_plists() {
+        for selected in [true, false] {
+            let home = std::env::temp_dir().join(format!(
+                "mac-proof-home-plists-{}-{selected}",
+                std::process::id()
+            ));
+            let preferences = home.join("Library/Preferences");
+            fs::create_dir_all(&preferences).unwrap();
+            fs::create_dir(home.join(".config")).unwrap();
+            let out = home.join("evidence");
+            let before = home_snapshot(&home, &out);
+            let plist = preferences.join("com.steipete.codexbar.plist");
+            let unrelated = [
+                preferences.join("com.example.codexbar.plist"),
+                preferences.join("com.steipete.codexbar.helper.plist"),
+                home.join(".config/com.steipete.codexbar.plist"),
+            ];
+            for path in std::iter::once(&plist).chain(&unrelated) {
+                fs::write(path, "preferences").unwrap();
+            }
+            let names = if selected {
+                vec!["codexbar".to_owned()]
+            } else {
+                vec![]
+            };
+            let mut errors = Vec::new();
+            let report = check_home(
+                &home,
+                &out,
+                &before,
+                &names,
+                &mut &b"yes\n"[..],
+                &mut errors,
+            );
+            let removed = !plist.exists();
+            let kept = unrelated.iter().all(|path| path.exists());
+            fs::remove_dir_all(home).unwrap();
+            assert!(errors.is_empty());
+            assert!(kept);
+            assert_eq!(removed, selected, "{report}");
+            assert_eq!(
+                report,
+                if selected {
+                    "HOME: 3 other new entries, listed on the terminal only\nHOME: 1 entries from Eon's tools, 1 removed (answer: yes)\n"
+                } else {
+                    "HOME: 4 other new entries, listed on the terminal only\n"
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn capture_warning_names_both_sensitive_identifiers() {
+        let help = help();
+        let (_, warning) = help.split_once("Captures (pixels)").unwrap();
+        let (warning, _) = warning
+            .split_once("The automatic part takes hours.")
+            .unwrap();
+        assert!(warning.contains("account name") || warning.contains("account\nname"));
+        assert!(warning.contains("/private/var/folders/"), "{warning}");
+        assert!(warning.contains("Project") && warning.contains("Yazi"));
     }
 
     #[test]

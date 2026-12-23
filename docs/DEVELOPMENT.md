@@ -665,8 +665,9 @@ The archive replaces the home path with `~` and per-account temporary paths with
 files. The check's own `summary.txt` and `final.json` keep their wording, with your
 notes and its errors redacted; other JSON files keep their keys. Names that match
 status words or hashes stay unchanged, with a terminal warning. Captures (pixels)
-can still show names: item 5's tab opens in HOME and its label shows the account
-name. Look inside the archive before sending it.
+can show your account name in the tab opened in HOME, and a per-account temporary
+path such as `/private/var/folders/<id>/...` in Project and Yazi. Look inside the
+archive before sending it.
 
 The automatic part runs first and takes hours. Leave the Mac awake and
 untouched until it rings: the GUI scenario types into Eon. The nine manual
@@ -688,6 +689,11 @@ usual; check the captures for host or user names before sending. The check keeps
 Cargo's downloads out of HOME. At the end, its HOME report offers entries named
 for Eon's components, CodexBar included, for removal with your consent; other
 new entries are counted in the archive and listed by path only on the terminal.
+On the rented Mac, upstream [CodexBar](https://github.com/steipete/CodexBar)
+wrote `~/.codexbar`, `~/.config/codexbar` and `~/Library/Application Support/CodexBar`
+in the real HOME despite the automatic scenario's private `$HOME`
+(`eon-mac-launch-kz4p.45`). The HOME report also checks for its
+`~/Library/Preferences/com.steipete.codexbar.plist`.
 If you already use Nushell, Atuin or Zoxide, the check's commands join their
 existing history; the check removes only whole entries it created.
 
