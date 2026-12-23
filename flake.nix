@@ -797,15 +797,30 @@
                 "--package"
                 workspacePackages.venus
               ];
-              cargoTestFlags = [
-                "--package"
-                workspacePackages.venus
-              ];
               nativeBuildInputs = [
                 pkgs.makeWrapper
                 pkgs.pkg-config
               ];
               buildInputs = venusBuildInputs;
+              # A process per test: libtest's shared process lets a font that one
+              # test registers in Rune redraw another test's dialog. Then the doctests,
+              # which nextest cannot run. Both use the build's profile, target and
+              # environment (setEnv), as cargoCheckHook did, so nothing recompiles.
+              # Rune loads fontconfig at run time, so on Linux the tests get its path, as
+              # in eon-test: alone in a process, a test finds no other test's fonts.
+              checkPhase = ''
+                runHook preCheck
+                venusTestFlags=(--package ${workspacePackages.venus} --offline
+                  --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget})
+                ${pkgs.rust.envVars.setEnv} ${lib.optionalString pkgs.stdenv.isLinux
+                  "LD_LIBRARY_PATH=${lib.getLib pkgs.fontconfig}/lib"} cargo nextest run "''${venusTestFlags[@]}" \
+                  --cargo-profile release --build-jobs "$NIX_BUILD_CORES" \
+                  --test-threads "$NIX_BUILD_CORES" --show-progress=none --no-fail-fast
+                ${pkgs.rust.envVars.setEnv} cargo test --profile release -j "$NIX_BUILD_CORES" \
+                  "''${venusTestFlags[@]}" --doc
+                runHook postCheck
+              '';
+              nativeCheckInputs = [ pkgs.cargo-nextest ];
               postInstall = ''
                 install -Dm444 ${./venus/LICENSE} "$out/share/licenses/venus/LICENSE"
                 install -Dm444 ${./venus/THIRD_PARTY_NOTICES.md} "$out/share/licenses/venus/THIRD_PARTY_NOTICES.md"
