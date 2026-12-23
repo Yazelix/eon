@@ -87,13 +87,12 @@ fn usage(host: &Host<'_>) -> String {
 fn fallback_config_path(
     var: impl Fn(&'static str) -> Option<std::ffi::OsString>,
 ) -> Result<PathBuf, String> {
+    let abs = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
     var("ROTA_CONFIG")
         .map(PathBuf::from)
         .or_else(|| {
-            var("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .filter(|root| root.is_absolute())
-                .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".config")))
+            abs("XDG_CONFIG_HOME")
+                .or_else(|| abs("HOME").map(|home| home.join(".config")))
                 .map(|root| root.join("rota/config.toml"))
         })
         .ok_or_else(|| "cannot locate config: set ROTA_CONFIG".into())
@@ -395,23 +394,25 @@ mod tests {
     use crate::slots::{Listing, Local, Placement, Remote, Request, Route, Stage};
 
     #[test]
-    fn fallback_config_ignores_empty_and_relative_xdg_config_home() {
-        for (xdg, expected) in [
-            (None, "/h/.config/rota/config.toml"),
-            (Some(""), "/h/.config/rota/config.toml"),
-            (Some("rel"), "/h/.config/rota/config.toml"),
-            (Some("/x"), "/x/rota/config.toml"),
+    fn fallback_config_ignores_empty_and_relative_directories() {
+        for (xdg, home, expected) in [
+            (None, Some("/h"), Some("/h/.config/rota/config.toml")),
+            (Some(""), Some("/h"), Some("/h/.config/rota/config.toml")),
+            (Some("rel"), Some("/h"), Some("/h/.config/rota/config.toml")),
+            (Some("/x"), Some("/h"), Some("/x/rota/config.toml")),
+            (None, None, None),
+            (Some(""), Some(""), None),
+            (Some("rel"), Some("rel"), None),
         ] {
             let var = |name: &str| match name {
-                "HOME" => Some("/h".into()),
                 "XDG_CONFIG_HOME" => xdg.map(Into::into),
+                "HOME" => home.map(Into::into),
                 _ => None,
             };
-            assert_eq!(
-                fallback_config_path(var).unwrap(),
-                Path::new(expected),
-                "{xdg:?}"
-            );
+            let expected = expected
+                .map(PathBuf::from)
+                .ok_or_else(|| "cannot locate config: set ROTA_CONFIG".into());
+            assert_eq!(fallback_config_path(var), expected, "{xdg:?} {home:?}");
         }
     }
 
