@@ -1961,7 +1961,8 @@ Eon would reject at startup or during later use, using this build's defaults.
 It needs no supervisor and creates no directories; a missing `config.toml` uses
 the defaults. It exits 0 when valid or 1 on a read or validation failure;
 invalid arguments exit 2. `--json` prints `{path, valid, error, warnings}` on
-stdout with no stderr: `path` is the absolute file path (null if root discovery
+stdout with no stderr: `path` is the absolute file path (a string when it is
+valid UTF-8, otherwise an array of its byte values, and null if root discovery
 failed), and `error` is null or `{code, detail}`. `invalid-configuration` means a
 parser or settings error; `unreadable-configuration` means discovery or reading
 failed. Once every value parses with the right type, configuration warnings are

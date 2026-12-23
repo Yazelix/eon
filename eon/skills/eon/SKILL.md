@@ -347,7 +347,8 @@ use without a running supervisor or state changes. Read `path`, `valid`, `error`
 and `warnings`: `error` is null on success or `{code, detail}` on failure.
 `invalid-configuration` identifies a parser or settings error;
 `unreadable-configuration` identifies discovery or read failure, with `path`
-null only if root discovery failed. Fix the reported error and check again.
+null only if root discovery failed. `path` is a string, or an array of byte
+values when it is not valid UTF-8. Fix the reported error and check again.
 Exit 0 means valid, 1 means checking failed, and 2 means invalid arguments.
 A missing file uses this build's defaults. Read `warnings` even at exit 0: each
 `{code, key, detail}` with `code` `unknown-key` names a setting key Eon ignores,

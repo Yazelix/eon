@@ -13,7 +13,8 @@ key or source location when available. `terminal.focus_color`,
 `shell.command`, `editor.command`, and `command` of enabled `[popups.<id>]`
 tables reject decoded NUL bytes and report the setting key and escaped value;
 disabled popups keep their existing behaviour. `eon config check --json` returns
-`{path, valid, error, warnings}`, with `error` null or `{code, detail}`; see
+`{path, valid, error, warnings}`, with `path` a string, or an array of byte
+values for a non-UTF-8 path, and `error` null or `{code, detail}`; see
 [Exit status](USAGE.md#exit-status) for the error codes. Once every value
 parses with the right type, it reports configuration warnings on stderr in
 human mode and in `--json` `warnings` as `{code, key, detail}` (`unknown-key`,
