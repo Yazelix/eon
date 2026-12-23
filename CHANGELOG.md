@@ -21,6 +21,11 @@ names the old key and its replacement.
   (`eon-5dbow`). If the input method takes the Alt of a very fast second
   shortcut, its letter is typed into the selected pane and the next Enter goes
   there too (`eon-qg5co`).
+- Hovering an Eon Bar quota chip now says how much of the window will go unused
+  at the current pace, such as `About 45% will go unused at this pace`. For
+  windows of a day or longer the dot turns blue from 25% unused. A window without
+  enough history shows a hollow ring and `Too early to judge pace` in place of an
+  empty slot (`eon-727sl`, `eon-kpz7y`, VEN-C21).
 - Files in each Eon window now has its own Yazi DDS socket, so
   `eon files reveal PATH`, Files directory moves and `Alt+Z` keep working while
   another Eon version or another Yazi is running. Windows started before this

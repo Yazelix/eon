@@ -172,11 +172,14 @@ those integrations.
   focus. These read-only chips cannot take keyboard focus.
 - Fresh quota with a reset grades the dot by pace once enough history has
   accumulated in the window: at least `min(duration / 10, 4h)` elapsed (30m for
-  a 5h window, 4h for a 7d window) and at least 5% used, projecting the
-  observed rate linearly to reset. When a provider moves a window's reset time
-  materially before expiry (beyond `min(duration / 20, 5m)`), Venus drops prior
-  usage and measures elapsed time and usage from that re-anchored reading
-  instead. Venus tracks these reset anchors in memory per running window:
+  a 5h window, 4h for a 7d window) and either at least 5% used or 20% of the
+  window elapsed, projecting the observed average rate linearly to reset. Before
+  that the dot is a hollow ring in the neutral dot colour, at the dot's size and
+  place, and hover says `Too early to judge pace`. When a provider moves a
+  window's reset time materially before expiry (beyond
+  `min(duration / 20, 5m)`), Venus drops prior usage and measures elapsed time
+  and usage from that re-anchored reading instead. Venus tracks these reset
+  anchors in memory per running window:
   tracks survive transient reading blips (missing provider, `Blocked`,
   `Unknown`, or reset-less snapshots) until the window expires, while a window
   opened after a reset has already moved does not see the prior reset
@@ -184,12 +187,17 @@ those integrations.
   a continuous scale from deep green with at least 10% of the window to spare,
   through lighter green on pace, yellow at 5% projected shortfall, orange at 10%
   and red at 25% or more. Colours interpolate between anchors. Only the red
-  anchor also colours the outline. Exhausted fresh quota (0% remaining) is always
-  judged and keeps at least a yellow dot, including close to reset or right
-  after a reset move, without automatically
-  becoming Critical. Stale, reset-less, blocked, unknown, and below-minimum-history
-  quota has no dot; its reserved width stays. Hover and accessibility describe
-  pace in words; the numeric label reports remaining quota, not severity. After
+  anchor also colours the outline. A window of a day or longer that would leave
+  25% or more unused at reset has a blue dot instead of a green one. The dot and
+  the hover use the same rounded number. It is rounded to 5 percentage points, or
+  to the next multiple of 5 that covers the error of a whole-percent reading
+  (`100 / elapsed%` points without a moved reset). Shorter windows keep the
+  green dot and show the number on hover only. Exhausted fresh quota (0%
+  remaining) is always judged and keeps at least a yellow dot, including close
+  to reset or right after a reset move, without automatically becoming Critical.
+  Stale, reset-less, blocked and unknown quota has no dot; its reserved width
+  stays. Hover and accessibility describe pace in words; the numeric label
+  reports remaining quota, not severity. After
   reset, hover drops its pace line; the dot and accessible description still
   reflect the reading. Status colours keep at least 4.5:1 on the chip fill.
 - The CPU and RAM chips show whole-machine use as an icon and a percentage,
@@ -310,10 +318,12 @@ those integrations.
   blocked or unknown permission, high load, memory pressure and a filling or
   nearly full disk each add their own line. A quota hover reads, for example,
   `Codex 7d window`, `Resets Sun 21:00`, `Runs out about 1d18h before reset`
-  (or `Lasts until reset at this pace`, or `Used up until reset`), then `Data
-  is stale`, `Permission blocked` or `Permission unknown` when so; blocked and
-  unknown observations have no window, so their first line is `Codex quota`.
-  Accessibility keeps one sentence per item with every fact, including what
+  (or `About 45% will go unused at this pace`, `Lasts until reset at this pace`
+  when that share rounds to zero, `Too early to judge pace`, or
+  `Used up until reset`), then `Data is stale`, `Permission blocked` or
+  `Permission unknown` when so; blocked and unknown observations have no window,
+  so their first line is `Codex quota`. Accessibility keeps one sentence per
+  item with every fact, including what
   the chip shows.
 - Eon's `[bar] widgets` chooses which of these items show and their order, left
   to right between the drag region and Shortcuts; the clock always sits at the

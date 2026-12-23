@@ -143,6 +143,8 @@ palette_fields! {
     quota_pace_ahead: QuotaPaceAhead = QuotaPaceAhead;
     /// Lighter green quota dot exactly on pace.
     quota_pace_on: QuotaPaceOn = QuotaPaceOn;
+    /// Quota dot of a day-long or longer window that will leave much of its quota unused.
+    quota_pace_unused: QuotaPaceUnused = HyperlinkOutline;
 }
 macro_rules! calibrated_stops {
     ($($name:ident => ($l:literal, $c:literal, $h:literal, $light:literal, $neutral:literal);)+) => {
@@ -274,6 +276,7 @@ const PAIRS: &[Pair] = pairs! {
     Surface, 3.0, AttentionIdle => [TerminalFallback, ChromeHighlight, DialogBackground];
     Raw, 4.5, QuotaPaceAhead => [TabIdle, BarBackground];
     Raw, 4.5, QuotaPaceOn => [TabIdle, BarBackground];
+    Raw, 4.5, QuotaPaceUnused => [TabIdle, BarBackground];
     Raw, 4.5, LoadNotice => [TabIdle];
     Raw, 4.5, LoadHigh => [TabIdle];
     Raw, 4.5, LoadCritical => [TabIdle];
@@ -947,6 +950,7 @@ mod generated_tests {
             ("load_critical", (255, 75, 75)),
             ("quota_pace_ahead", (69, 186, 80)),
             ("quota_pace_on", (117, 224, 124)),
+            ("quota_pace_unused", (137, 180, 250)),
         ];
         let actual: Vec<_> = dark
             .snapshot()

@@ -28,7 +28,7 @@ Record per sitting: `candidate_rev=________`, `default_artifact=________`, `date
   - Criteria: static `⠋` badge on working tab/pane and `◆` on blocked session label (Lavapipe static; 10 Hz animation stays hardware/unit-tested).
   - Verdict: `[ ] PASS  [ ] FAIL  [ ] NARROW` — Notes: _______________
 - [ ] **`7.4.1-C` Demoted Codex/Claude quota pace colours** (`15 min`) — `7.4.1-pace-grades.png`, `7.4.1-pace-edges.png`, `7.4.1-pace-reanchored.png`
-  - Criteria: neutral/yellow/orange/red dots at 5%/10%/25%; red outline only on `>=25%` shortfall; yellow-only on exhausted-fresh; `old` + ungraded on stale; reserved space on below-min/reset-less; neutral after `+20m` re-anchor.
+  - Criteria: green/yellow/orange/red dots at 5%/10%/25%, blue on a 7d window with 25% or more unused; red outline only on `>=25%` shortfall; yellow-only on exhausted-fresh; `old` + ungraded on stale; hollow ring on below-min; reserved space on reset-less; hollow ring after `+20m` re-anchor.
   - Verdict: `[ ] PASS  [ ] FAIL  [ ] NARROW` — Notes: _______________
 - [ ] **`7.4.1-D` System chip icons & 60/75/90% grades** (`12 min`) — `7.4.1-chips-default.png`, `7.4.1-chips-graded.png`, `7.4.1-chips-missing-disk.png`
   - Criteria: bundled Nerd Font icons aligned in boxes; yellow/orange/red dots; red outline only on critical; missing `disk_path` omits disk chip (never `0%`).

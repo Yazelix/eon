@@ -538,9 +538,8 @@ pub(crate) struct WorkspaceQuota {
     pub(crate) label: String,
     /// The displayed remaining share; exhausted fresh windows keep a warning outline.
     pub(crate) remaining_percent: Option<u8>,
-    /// How early the fresh window's linear pace runs out before reset, as a share of
-    /// the window; negative means it lasts with that share spare. None means no judgment.
-    pub(crate) pace: Option<f32>,
+    /// The fresh window's linear pace. None means that there is nothing to judge.
+    pub(crate) pace: Option<QuotaPace>,
     pub(crate) accessible_label: String,
     /// The hover list: one fact per line, without what the chip shows.
     pub(crate) tooltip: String,
@@ -3282,6 +3281,9 @@ const QUOTA_MAX_MIN_ELAPSED_SECONDS: u64 = 4 * 3600;
 /// Providers report floored integer percentages, so 1–3% carries 33–100% quantization error;
 /// 5% bounds integer-floor error to at most 25%.
 const QUOTA_MIN_USED_PERCENT: u8 = 5;
+/// The unused share that turns the dot blue, for windows of a day or longer: an unused shorter
+/// window comes back within hours.
+const QUOTA_MOSTLY_UNUSED_PERCENT: u8 = 25;
 /// Maximum reset-time jitter treated as the same window (`min(duration / 20, 5m)`).
 const QUOTA_RESET_MOVE_TOLERANCE_DIVISOR: u64 = 20;
 const QUOTA_MAX_RESET_MOVE_TOLERANCE_SECONDS: u64 = 5 * 60;
@@ -3568,21 +3570,39 @@ impl QuotaPaceHistory {
     }
 }
 
-/// How early, as a share of the window, the pace so far runs out before the reset if it
-/// continues linearly; negative is the share left spare, down to -1. `None` has no basis:
-/// no reset, or not enough elapsed time (`min(duration / 10, 4h)`) and usage (`5%`) yet
-/// (measured since a mid-window reset move when re-anchored) while quota remains.
-fn quota_shortfall(
+/// Where the pace so far leads by the reset if it continues linearly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum QuotaPace {
+    /// Quota remains, and there is not enough elapsed time (`min(duration / 10, 4h)`) or, before
+    /// a fifth of the window has passed, usage (`5%`) yet, measured since a mid-window reset
+    /// move when re-anchored.
+    TooEarly,
+    Judged {
+        /// How early quota runs out, as a share of the window; negative is spare time, not
+        /// spare quota, down to -1.
+        shortfall: f32,
+        /// The percentage of the quota left over at reset, rounded as shown.
+        unused: u8,
+        mostly_unused: bool,
+    },
+}
+
+/// `None` has no reset to judge against.
+fn quota_pace(
     window: &QuotaWindow,
     observed_at: u64,
     rebase: Option<QuotaRebaseAnchor>,
-) -> Option<f32> {
+) -> Option<QuotaPace> {
     // EONW v49 rejects zero-duration windows and remaining_percent > 100.
     let reset = window.resets_at?;
     let total_seconds = u64::from(window.duration_minutes) * 60;
     let remaining_seconds = reset.saturating_sub(observed_at).min(total_seconds);
     if window.remaining_percent == 0 {
-        return Some((remaining_seconds as f64 / total_seconds as f64) as f32);
+        return Some(QuotaPace::Judged {
+            shortfall: (remaining_seconds as f64 / total_seconds as f64) as f32,
+            unused: 0,
+            mostly_unused: false,
+        });
     }
     let (elapsed_seconds, used_percent) = match rebase {
         Some(anchor) => (
@@ -3596,15 +3616,26 @@ fn quota_shortfall(
             100 - window.remaining_percent,
         ),
     };
+    // Under 5% used after a fifth of the window is a clear verdict: most of it goes unused.
     if elapsed_seconds < quota_min_elapsed_seconds(total_seconds)
-        || used_percent < QUOTA_MIN_USED_PERCENT
+        || (used_percent < QUOTA_MIN_USED_PERCENT && remaining_seconds > 4 * elapsed_seconds)
     {
-        return None;
+        return Some(QuotaPace::TooEarly);
     }
     let time_to_empty =
         f64::from(window.remaining_percent) * (elapsed_seconds as f64) / f64::from(used_percent);
     let shortfall = (remaining_seconds as f64 - time_to_empty) / (total_seconds as f64);
-    Some(shortfall.max(-1.0) as f32)
+    let unused = f64::from(window.remaining_percent)
+        - f64::from(used_percent) * remaining_seconds as f64 / elapsed_seconds as f64;
+    // Readings are whole percentages, so the projection errs by up to this many points; round to
+    // the multiple of 5 that covers it.
+    let step = 5 * (remaining_seconds + elapsed_seconds).div_ceil(5 * elapsed_seconds);
+    let unused = ((unused.max(0.0) / step as f64).round() * step as f64) as u8;
+    Some(QuotaPace::Judged {
+        shortfall: shortfall.max(-1.0) as f32,
+        unused,
+        mostly_unused: unused >= QUOTA_MOSTLY_UNUSED_PERCENT && window.duration_minutes >= 24 * 60,
+    })
 }
 
 /// The window's position, duration and remaining share, as every chip shows them.
@@ -3679,7 +3710,7 @@ struct QuotaText {
     /// The chip's name for assistive technology: the provider, the full scope and the label.
     accessible_label: String,
     remaining_percent: Option<u8>,
-    pace: Option<f32>,
+    pace: Option<QuotaPace>,
     tooltip: String,
     description: String,
 }
@@ -3764,7 +3795,7 @@ fn quota_text(
     };
     // Only fresh facts are judged; stale, blocked and unknown keep the neutral color.
     let pace = if state == CodexQuotaState::Fresh {
-        window.and_then(|window| quota_shortfall(window, observed_at, rebase))
+        window.and_then(|window| quota_pace(window, observed_at, rebase))
     } else {
         None
     };
@@ -3837,31 +3868,46 @@ fn quota_text(
                 tooltip.push_str("\nReset time unavailable");
             }
         }
-        if let Some(shortfall) = pace {
-            let line = if window.remaining_percent == 0 {
-                description.push_str(" Used up until reset.");
-                "Used up until reset".to_owned()
-            } else if shortfall <= 0.0 {
-                description.push_str(" At this pace it lasts until reset.");
-                "Lasts until reset at this pace".to_owned()
-            } else {
-                // State the shortfall to the nearest unit the window counts in (hours for
-                // day-long windows), and at least one.
-                let unit = if window.duration_minutes >= 24 * 60 {
-                    60
-                } else {
-                    1
-                };
-                let early = ((shortfall * window.duration_minutes as f32 / unit as f32).round()
-                    as u64)
-                    .max(1)
-                    * unit;
-                let early = quota_minutes(early, window.duration_minutes);
-                let _ = write!(
-                    description,
-                    " At this pace it runs out about {early} before reset."
-                );
-                format!("Runs out about {early} before reset")
+        if let Some(pace) = pace {
+            let line = match pace {
+                QuotaPace::TooEarly => {
+                    description.push_str(" Too early to judge pace.");
+                    "Too early to judge pace".to_owned()
+                }
+                QuotaPace::Judged { .. } if window.remaining_percent == 0 => {
+                    description.push_str(" Used up until reset.");
+                    "Used up until reset".to_owned()
+                }
+                QuotaPace::Judged {
+                    unused: unused @ 1..,
+                    ..
+                } => {
+                    let _ = write!(description, " At this pace about {unused}% will go unused.");
+                    format!("About {unused}% will go unused at this pace")
+                }
+                QuotaPace::Judged { shortfall, .. } if shortfall <= 0.0 => {
+                    description.push_str(" At this pace it lasts until reset.");
+                    "Lasts until reset at this pace".to_owned()
+                }
+                QuotaPace::Judged { shortfall, .. } => {
+                    // State the shortfall to the nearest unit the window counts in (hours for
+                    // day-long windows), and at least one.
+                    let unit = if window.duration_minutes >= 24 * 60 {
+                        60
+                    } else {
+                        1
+                    };
+                    let early = ((shortfall * window.duration_minutes as f32 / unit as f32).round()
+                        as u64)
+                        .max(1)
+                        * unit;
+                    let early = quota_minutes(early, window.duration_minutes);
+                    let _ = write!(
+                        description,
+                        " At this pace it runs out about {early} before reset."
+                    );
+                    format!("Runs out about {early} before reset")
+                }
             };
             if !passed {
                 let _ = write!(tooltip, "\n{line}");

@@ -939,13 +939,16 @@ take. There are no progress meters.
 Normal system readings have a neutral dot. Judged quota dots blend from deep
 green with at least 10% of the window to spare, through lighter green on pace,
 yellow at 5% projected shortfall, orange at 10% and red at 25%. Only at 25% or
-above does the outline also turn red. Pace judgement waits for minimum window
-history (at least `min(duration / 10, 4h)` elapsed: 30m for 5h, 4h for 7d, and at
-least 5% used, or since a mid-window reset move beyond `min(duration / 20, 5m)`
-observed in memory by the running window); these noise-floor bounds stay fixed
-alongside the pace anchors. An exhausted fresh window with a reset (0%
-remaining) is always judged and keeps at least a yellow dot. Stale, reset-less,
-blocked, unknown, and below-minimum-history quota has no dot. Hover and
+above does the outline also turn red. The dot is blue when a window of a day or
+longer will leave 25% or more unused at reset. Pace judgement waits for minimum
+window history (at least `min(duration / 10, 4h)` elapsed: 30m for 5h, 4h for
+7d, and either at least 5% used or 20% of the window elapsed, or since a
+mid-window reset move beyond `min(duration / 20, 5m)` observed in memory by the
+running window); these noise-floor bounds and the 25% unused level stay fixed
+alongside the pace anchors, so the colours read the same on every machine.
+Before that history exists, the dot is a neutral hollow ring. An exhausted fresh
+window with a reset (0% remaining) is always judged and keeps at least a yellow
+dot. Stale, reset-less, blocked and unknown quota has no dot. Hover and
 accessibility describe pace in words. The numeric label reports remaining
 amount, not the pace grade.
 

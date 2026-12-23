@@ -21,7 +21,7 @@ use super::{
 use crate::{
     DialogScene, Load, SceneRect, WorkspaceFocus, WorkspaceHeaderControl, WorkspaceScene,
     scene::{
-        AppIcon, AppMark, HintSection, QuotaProvider, SIDEBAR_EMPTY, SIDEBAR_TITLE,
+        AppIcon, AppMark, HintSection, QuotaPace, QuotaProvider, SIDEBAR_EMPTY, SIDEBAR_TITLE,
         ShortcutHintGroup, ShortcutHintsScene, TabBadge, WorkspaceControl, tokens,
     },
 };
@@ -1727,13 +1727,21 @@ fn push_chip_outline(
     );
 }
 
-fn quota_dot_color(remaining: Option<u8>, pace: Option<f32>) -> Option<SceneColor> {
+fn quota_dot_color(remaining: Option<u8>, pace: Option<QuotaPace>) -> Option<SceneColor> {
+    let shortfall = match pace? {
+        QuotaPace::TooEarly => return Some(palette::DARK.secondary_text),
+        QuotaPace::Judged {
+            mostly_unused: true,
+            ..
+        } => return Some(palette::DARK.quota_pace_unused),
+        QuotaPace::Judged { shortfall, .. } => shortfall,
+    };
     let floor = if remaining == Some(0) {
         palette::DARK.quota_pace()[2].0
     } else {
         f32::NEG_INFINITY
     };
-    pace.map(|pace| quota_pace_color(pace.max(floor)))
+    Some(quota_pace_color(shortfall.max(floor)))
 }
 
 fn chip_outline_color(critical: bool) -> SceneColor {
@@ -1985,6 +1993,7 @@ impl Renderer {
         visual: SceneRect,
         text_index: usize,
         color: Option<SceneColor>,
+        ring: bool,
     ) {
         let Some(color) = color else { return };
         let Some(text) = self.text.get(text_index) else {
@@ -2007,7 +2016,13 @@ impl Renderer {
         debug_assert!(dot.left >= visual.left && dot.right() <= visual.right());
         debug_assert!(dot.top >= visual.top && dot.bottom() <= visual.bottom());
         debug_assert!(text.left + ink.2 as f32 <= dot.left);
-        rectangles.push_rounded(dot, tokens::capsule_radius(size), color);
+        let radius = tokens::capsule_radius(size);
+        if ring {
+            let stroke = physical_outline_width(tokens::CHIP_OUTLINE_WIDTH, self.metrics.scale);
+            rectangles.push_rounded_outline_width(dot, radius, stroke, color);
+        } else {
+            rectangles.push_rounded(dot, radius, color);
+        }
     }
 
     /// One line of agent sidebar text within the scene's reserved text area.
@@ -2881,11 +2896,11 @@ impl Renderer {
             push_chip_outline(
                 rectangles,
                 visual,
-                chip_outline_color(
-                    quota
-                        .pace
-                        .is_some_and(|pace| pace >= palette::DARK.quota_pace()[4].0),
-                ),
+                chip_outline_color(matches!(
+                    quota.pace,
+                    Some(QuotaPace::Judged { shortfall, .. })
+                        if shortfall >= palette::DARK.quota_pace()[4].0
+                )),
                 self.metrics,
             );
             self.push_quota_icon(quota.provider, quota.logo);
@@ -2912,6 +2927,7 @@ impl Renderer {
                 visual,
                 first_text,
                 quota_dot_color(quota.remaining_percent, quota.pace),
+                quota.pace == Some(QuotaPace::TooEarly),
             );
         }
         for label in [
@@ -2969,6 +2985,7 @@ impl Renderer {
                 visual,
                 first_text,
                 Some(load_color(label.load)),
+                false,
             );
         }
         if let Some((bounds, _)) = workspace.input_lock.as_ref() {
@@ -4263,6 +4280,7 @@ mod tests {
         rectangles: &RectangleBatch,
         visual: SceneRect,
         dot: Option<(SceneRect, SceneColor)>,
+        ring: bool,
         critical: bool,
         metrics: CellMetrics,
     ) -> bool {
@@ -4295,7 +4313,13 @@ mod tests {
             metrics,
         );
         if let Some((dot, color)) = dot {
-            expected.push_rounded(dot, tokens::capsule_radius(dot.height), color);
+            let radius = tokens::capsule_radius(dot.height);
+            if ring {
+                let stroke = physical_outline_width(1, metrics.scale);
+                expected.push_rounded_outline_width(dot, radius, stroke, color);
+            } else {
+                expected.push_rounded(dot, radius, color);
+            }
         }
         let actual: Vec<u8> = triangle_chunks(&rectangles.bytes)
             .iter()
@@ -4961,6 +4985,11 @@ mod tests {
 
     #[test]
     fn chip_dot_grades_and_outlines_snap_at_fractional_scales() {
+        let judged = |shortfall| QuotaPace::Judged {
+            shortfall,
+            unused: 0,
+            mostly_unused: false,
+        };
         for remaining in [Some(1), Some(50), Some(100), None] {
             for (pace, expected) in [
                 (None, None),
@@ -4971,13 +5000,13 @@ mod tests {
                 (Some(0.025), Some(quota_pace_color(0.025))),
                 (Some(0.049), Some(quota_pace_color(0.049))),
             ] {
-                assert_eq!(quota_dot_color(remaining, pace), expected);
+                assert_eq!(quota_dot_color(remaining, pace.map(judged)), expected);
             }
         }
         for step in 1..50 {
             let pace = step as f32 / 1000.0;
             assert_eq!(
-                quota_dot_color(Some(50), Some(pace)),
+                quota_dot_color(Some(50), Some(judged(pace))),
                 Some(quota_pace_color(pace))
             );
         }
@@ -4985,14 +5014,14 @@ mod tests {
         // Exhausted quotas near reset stay yellow.
         for pace in [-0.25, 0.0, 0.01, 0.049] {
             assert_eq!(
-                quota_dot_color(Some(0), Some(pace)),
+                quota_dot_color(Some(0), Some(judged(pace))),
                 Some(palette::DARK.load_notice)
             );
         }
         for pace in [0.05, 0.075, 0.10, 0.175, 0.25, 1.0] {
             for remaining in [Some(0), Some(50)] {
                 assert_eq!(
-                    quota_dot_color(remaining, Some(pace)),
+                    quota_dot_color(remaining, Some(judged(pace))),
                     Some(quota_pace_color(pace))
                 );
             }
@@ -5079,10 +5108,15 @@ mod tests {
     fn bar_dots_follow_text_ink_and_only_critical_outlines_light_up() {
         use eon_workspace_protocol::v52::{CodexQuota, CodexQuotaState, QuotaWindow};
         let mut renderer = chrome_renderer((2200, 300), 1.0);
-        for scale in [1.0, 1.5, 2.0] {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
             let size = PhysicalSize::new((2200.0 * scale) as u32, (300.0 * scale) as u32);
             renderer.resize(size, scale);
             let metrics = renderer.metrics();
+            let mut dot_slot = None;
+            let (neutral, blue) = (
+                palette::DARK.secondary_text,
+                palette::DARK.quota_pace_unused,
+            );
             for (load, reset, stale, quota_color) in [
                 (
                     Load::Normal,
@@ -5108,6 +5142,9 @@ mod tests {
                     false,
                     Some(palette::DARK.load_critical),
                 ),
+                // Ten minutes into 5h is a ring; 40% unused after 5d20h of 7d is blue.
+                (Load::Normal, Some(1_017_400), false, Some(neutral)),
+                (Load::Normal, Some(1_100_800), false, Some(blue)),
                 (Load::Normal, Some(1_011_250), true, None),
                 (Load::Normal, None, false, None),
             ] {
@@ -5120,7 +5157,11 @@ mod tests {
                     },
                     observed_at: 1_000_000,
                     windows: vec![QuotaWindow {
-                        duration_minutes: 300,
+                        duration_minutes: if quota_color == Some(blue) {
+                            10_080
+                        } else {
+                            300
+                        },
                         remaining_percent: 50,
                         resets_at: reset,
                         scope: None,
@@ -5162,6 +5203,9 @@ mod tests {
                     &title_tabs,
                     &pane_tabs,
                 );
+                let quota = &workspace.quotas[0];
+                let width = quota.rect.width - renderer.measure_header_text(&quota.label).1;
+                assert!((width - *dot_slot.get_or_insert(width)).abs() < 0.01);
                 let cpu = workspace.cpu.as_ref().unwrap();
                 for (slot, label, color, critical) in [
                     (
@@ -5201,9 +5245,10 @@ mod tests {
                         workspace.bar_pill_rect(header_item_visual(slot, metrics), metrics);
                     assert!(left >= ink.2 as f32 + 4.0 * scale as f32 - 1.0);
                     assert!(top >= visual.top && top + diameter <= visual.bottom());
+                    let ring = slot == quota.rect && reset == Some(1_017_400);
                     assert_eq!(
                         paint_at(&rectangles, center),
-                        color.or(Some(palette::DARK.tab_idle))
+                        color.filter(|_| !ring).or(Some(palette::DARK.tab_idle))
                     );
                     if let Some(color) = color {
                         for point in [
@@ -5229,13 +5274,10 @@ mod tests {
                             color,
                         )
                     });
-                    assert!(chip_surface_matches(
-                        &rectangles,
-                        visual,
-                        dot,
-                        critical,
-                        metrics
-                    ));
+                    let matches = |batch: &RectangleBatch| {
+                        chip_surface_matches(batch, visual, dot, ring, critical, metrics)
+                    };
+                    assert!(matches(&rectangles));
                     let original_length = rectangles.bytes.len();
                     for corruption in 0..3 {
                         match corruption {
@@ -5256,7 +5298,7 @@ mod tests {
                             _ => push_bar_widget(&mut rectangles, visual),
                         }
                         assert!(
-                            !chip_surface_matches(&rectangles, visual, dot, critical, metrics),
+                            !matches(&rectangles),
                             "extra chip paint {corruption} must fail the exact surface check"
                         );
                         rectangles.bytes.truncate(original_length);
@@ -9800,6 +9842,7 @@ mod tests {
                     rectangles,
                     visual,
                     dot,
+                    false,
                     color == Some(palette::DARK.load_critical),
                     metrics
                 ));
@@ -10085,7 +10128,7 @@ mod tests {
                     (0, Some(1_011_250), false, Some(quota_pace_color(0.625))),
                     (50, Some(1_011_250), true, None),
                     (50, None, false, None),
-                    (100, Some(1_009_000), false, None),
+                    (100, Some(1_009_000), false, Some(quota_pace_color(-1.0))), // Not blue in 5h.
                 ] {
                     let window = QuotaWindow {
                         duration_minutes: 300,
@@ -11552,25 +11595,24 @@ mod tests {
             let left = (q.rect.right() - m.padding - 6.0).round();
             let top = ((ink.1 + ink.3) as f32 / 2.0 - 3.0).round();
             let vis = ws.bar_pill_rect(header_item_visual(q.rect, m), m);
-            let col = crit.then_some(palette::DARK.load_critical);
-            let bg = Some(palette::DARK.tab_idle);
-            assert_eq!(paint_at(&rects, (left + 3.0, top + 3.0)), col.or(bg));
+            let col = if crit {
+                palette::DARK.load_critical
+            } else {
+                palette::DARK.secondary_text
+            };
             let dot_r = SceneRect {
                 left,
                 top,
                 width: 6.0,
                 height: 6.0,
             };
-            let dot = col.map(|c| (dot_r, c));
-            assert!(chip_surface_matches(&rects, vis, dot, crit, m));
+            let dot = Some((dot_r, col));
+            assert!(chip_surface_matches(&rects, vis, dot, !crit, crit, m));
             r.set_quota_hovered(Some(0));
             r.build_header_tooltip(&ws, &mut rects);
             let lines = &r.text[r.text_overlay.as_ref().unwrap().0].buffer.lines;
             let tip: Vec<_> = lines.iter().map(|l| l.text()).collect();
-            let want_tip = "Runs out about 3d18h before reset";
             assert_eq!(tip.join("\n"), q.tooltip);
-            assert_eq!(q.tooltip.contains(want_tip), crit);
-            assert!(crit || !q.tooltip.contains("Runs out"));
             let mut a11y = crate::accessibility::Snapshot::rune(false);
             let tree = a11y.rune_update(Some(&ws), None, None, None, Some(tf), None, sz, m);
             let want_lbl = Some(&*q.accessible_label);
@@ -11579,10 +11621,15 @@ mod tests {
                 .iter()
                 .find(|(_, n)| n.value() == want_lbl)
                 .unwrap();
-            let want_desc = "At this pace it runs out about 3d18h before reset.";
             assert_eq!(n.description(), Some(&*q.description));
-            assert_eq!(q.description.contains(want_desc), crit);
-            assert!(crit || !q.description.contains("runs out"));
+            let want = if crit {
+                "runs out about 3d18h before reset"
+            } else {
+                "too early to judge pace"
+            };
+            for text in [&q.tooltip, &q.description] {
+                assert!(text.to_lowercase().contains(want), "{text}");
+            }
         }
     }
 }

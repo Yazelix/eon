@@ -2190,6 +2190,8 @@ re-proved when that platform or feature is next touched.
   Amended on 2026-12-09 (approved by Lucca) by `eon-t9ka2`: one shared icon box and gap for every bar chip (replacing the `eon-wuau8.9` value alignment).
   Amended on 2026-12-18 (approved by eon-desk) by eon-h8i4k: green quota pace dot when on pace to last until reset.
   Amended on 2026-12-18 (approved by eon-desk) by `eon-mp94i`: one continuous green-to-red quota pace scale replacing the green and gray split.
+  Amended on 2026-12-22 (approved by eon-desk) by `eon-727sl`: blue dot for a day-long or longer
+  quota window that will leave 25% or more unused, and a hollow ring while it is too early to judge.
 - **Consumer:** One person using a Venus surface controlled by a full Eon
   workspace.
 - **Trigger:** The person points at, focuses, or activates the session header;
@@ -2202,8 +2204,10 @@ re-proved when that platform or feature is next touched.
   allocated card areas start below them so that the tops of the card title tabs (VEN-C18) sit one
   card gap (VEN-C8) below the pills. The widgets draw filled capsules in the
   unselected-tab fill, with a neutral outline and a right-aligned level dot
-  for judged readings. Only Critical turns the outline red; unjudged quota has
-  no dot but keeps its reserved space. A judged quota dot follows one continuous
+  for judged readings. Only Critical turns the outline red. Quota that is too early
+  to judge has a neutral hollow ring in the dot's place. Other unjudged quota has
+  no dot but keeps its reserved space. A judged quota dot is blue when a window of
+  a day or longer would leave 25% or more unused at reset. Otherwise it follows one continuous
   scale: deep green when the quota would last until reset with at least 10% of
   the window to spare, lighter green when it is exactly on pace, yellow when it
   would run out 5% of the window early, then orange and red as the shortfall

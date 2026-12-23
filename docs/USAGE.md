@@ -830,16 +830,20 @@ Chip text stays neutral. A small dot at the right shows judged quota pace on
 a continuous scale from deep green with at least 10% of the window to spare,
 through lighter green on pace, yellow at 5% projected shortfall, orange at 10%
 and red at 25%. The neutral capsule outline turns red only at 25% or above.
-Pace is judged only after enough window history has accumulated (at least 10%
-of the window, capped at 4 hours: 30m for 5h, 4h for 7d, and at least 5% used). When a
-provider shifts a reset time mid-window, each running Eon window tracks that
-re-anchor in memory across transient reading blips until the window expires; a
-window opened after a reset has already moved does not see the prior reset
-(supervisor-side persistence is tracked in `eon-9mzm5`). An exhausted fresh
-window with a reset (0% remaining) is always judged and keeps at least a yellow
-dot. Old, reset-less, blocked, unknown, and below-minimum-history readings
-have none.
-Hover and accessibility explain the grade in words. There is no progress meter.
+The dot is blue when a window of a day or longer will leave 25% or more of its
+quota unused at this pace. Hover says how much, such as
+`About 45% will go unused at this pace`, for every window length. Pace is judged
+only after enough window history has accumulated (at least 10% of the window,
+capped at 4 hours: 30m for 5h, 4h for 7d, and either at least 5% used or 20% of
+the window elapsed). Until then the chip shows a hollow ring and hover says
+`Too early to judge pace`. When a provider shifts a reset time mid-window, each
+running Eon window tracks that re-anchor in memory across transient reading
+blips until the window expires; a window opened after a reset has already moved
+does not see the prior reset (supervisor-side persistence is tracked in
+`eon-9mzm5`). An exhausted fresh window with a reset (0% remaining) is always
+judged and keeps at least a yellow dot. Old, reset-less, blocked and unknown
+readings have none. Hover and accessibility explain the grade in words. There is
+no progress meter.
 Readings say `old` once they are more than an hour old and disappear after 24
 hours. Chips hide one by one under width pressure, the one closest to the tabs
 first, before tabs and controls, and unavailable quota leaves the bar unchanged.

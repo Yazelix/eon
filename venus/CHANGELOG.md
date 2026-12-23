@@ -8,6 +8,10 @@
 - VEN-C2: after a change of terminal, input-method text is refused until the new terminal has been
   drawn and `Ime::Enabled` then arrives (`eon-u86b7`, approved by eon-desk 2026-12-22).
 
+- VEN-C21: a quota window of a day or longer that will leave 25% or more unused
+  has a blue dot, and quota that is too early to judge has a hollow ring
+  (`eon-727sl`, `eon-kpz7y`, approved by eon-desk 2026-12-22).
+
 - VEN-C21: judged quota dots follow a continuous green-to-red pace scale
   (`eon-mp94i`, approved by eon-desk 2026-12-18).
 

@@ -1,4 +1,5 @@
 use super::*;
+use QuotaPace::TooEarly;
 
 #[test]
 fn eon_icon_opens_window_controls_without_hints_or_sidebar() {
@@ -331,7 +332,7 @@ fn quota_without_reset_retains_percent_and_accessible_freshness() {
 }
 
 #[test]
-fn quota_shortfall_projects_linear_pace_with_a_basis_only() {
+fn quota_pace_projects_linearly_with_a_basis_only() {
     // A five-hour window observed at `elapsed` share with `remaining` percent left.
     let window = |elapsed: f32, remaining: u8| QuotaWindow {
         duration_minutes: 300,
@@ -339,7 +340,8 @@ fn quota_shortfall_projects_linear_pace_with_a_basis_only() {
         resets_at: Some(1000 + ((1.0 - elapsed) * 18_000.0).round() as u64),
         scope: None,
     };
-    let shortfall = |elapsed, remaining| quota_shortfall(&window(elapsed, remaining), 1000, None);
+    let shortfall =
+        |elapsed, remaining| judged(quota_pace(&window(elapsed, remaining), 1000, None));
     for (elapsed, remaining, expected) in [
         (0.5, 60, -0.25),  // comfortably under pace: full green
         (0.5, 50, 0.0),    // exactly on pace
@@ -349,7 +351,10 @@ fn quota_shortfall_projects_linear_pace_with_a_basis_only() {
         (0.1, 50, 0.8),    // at 30m minimum-elapsed boundary
         (0.1, 95, -1.0),   // exact 30m + 5% boundary: comfortably under pace
         (0.1, 85, 1.0 / 3.0),
-        (0.5, 95, -1.0), // 5% used halfway through: comfortably under pace
+        (0.5, 95, -1.0),  // 5% used halfway through: comfortably under pace
+        (0.2, 100, -1.0), // a fifth has passed: judged however little is used
+        (0.5, 96, -1.0),
+        (1.0, 99, -1.0),
         (0.05, 0, 0.95), // used up, even in a young window
         (0.95, 0, 0.05),
     ] {
@@ -359,12 +364,12 @@ fn quota_shortfall_projects_linear_pace_with_a_basis_only() {
             "{elapsed} elapsed, {remaining}% left: {actual} != {expected}"
         );
     }
-    for elapsed in [0.0, 0.005, 0.1, 0.5, 1.0] {
+    for elapsed in [0.0, 0.005, 0.1, 0.199] {
         for remaining in [100, 99, 96] {
             assert_eq!(
                 shortfall(elapsed, remaining),
                 None,
-                "under 5% used has no basis ({elapsed}, {remaining}%)"
+                "under 5% used in the first fifth has no basis ({elapsed}, {remaining}%)"
             );
         }
     }
@@ -381,18 +386,18 @@ fn quota_shortfall_projects_linear_pace_with_a_basis_only() {
         resets_at: None,
         ..window(0.5, 0)
     };
-    assert_eq!(quota_shortfall(&reset_less, 1000, None), None);
+    assert_eq!(quota_pace(&reset_less, 1000, None), None);
     let future_start_unused = QuotaWindow {
         resets_at: Some(1000 + 18_060),
         ..window(0.0, 99)
     };
-    assert_eq!(quota_shortfall(&future_start_unused, 1000, None), None);
+    assert_eq!(quota_pace(&future_start_unused, 1000, None), Some(TooEarly));
     let future_start_exhausted = QuotaWindow {
         resets_at: Some(1000 + 18_060),
         ..window(0.0, 0)
     };
     assert_eq!(
-        quota_shortfall(&future_start_exhausted, 1000, None),
+        judged(quota_pace(&future_start_exhausted, 1000, None)),
         Some(1.0)
     );
     // Above the minimum-history gate, more used is never better; more elapsed is never worse.
@@ -463,38 +468,38 @@ fn quota_tooltip_lists_what_the_chip_does_not_show() {
             Claude,
             Fresh,
             Some(fable),
-            "Claude Fable-only 7d window\nResets Thu 16:00\nLasts until reset at this pace",
+            "Claude Fable-only 7d window\nResets Thu 16:00\nAbout 50% will go unused at this pace",
         ),
-        // Below minimum history (30m for 5h / 4h for 7d and 5% used) has no pace, even with a reset.
+        // Below minimum history (30m for 5h / 4h for 7d, and 5% used or a fifth of the window).
         (
             Codex,
             Fresh,
             Some(quota(300, 100, Some(17_940))),
-            "Codex 5h window\nResets at 16:59",
+            "Codex 5h window\nResets at 16:59\nToo early to judge pace",
         ),
         (
             Codex,
             Fresh,
             Some(quota(300, 99, Some(17_940))),
-            "Codex 5h window\nResets at 16:59",
+            "Codex 5h window\nResets at 16:59\nToo early to judge pace",
         ),
         (
             Codex,
             Fresh,
             Some(quota(300, 100, Some(1_800))),
-            "Codex 5h window\nResets at 12:30",
+            "Codex 5h window\nResets at 12:30\nAbout 100% will go unused at this pace",
         ),
         (
             Codex,
             Fresh,
             Some(quota(300, 96, Some(1_800))),
-            "Codex 5h window\nResets at 12:30",
+            "Codex 5h window\nResets at 12:30\nAbout 95% will go unused at this pace",
         ),
         (
             Codex,
             Fresh,
             Some(quota(300, 99, Some(18_000))),
-            "Codex 5h window\nResets at 17:00",
+            "Codex 5h window\nResets at 17:00\nToo early to judge pace",
         ),
         (
             Codex,
@@ -513,7 +518,7 @@ fn quota_tooltip_lists_what_the_chip_does_not_show() {
             Codex,
             Fresh,
             Some(quota(10_080, 50, Some(601_200))),
-            "Codex 7d window\nResets 11 Nov 11:00",
+            "Codex 7d window\nResets 11 Nov 11:00\nToo early to judge pace",
         ),
         (
             Claude,
@@ -545,7 +550,8 @@ fn quota_tooltip_lists_what_the_chip_does_not_show() {
             Some(&now),
         );
         assert_eq!(text.tooltip, tooltip, "{}", text.label);
-        assert!(!text.tooltip.contains('%'), "{tooltip}");
+        let mut shares = text.tooltip.lines().filter(|line| line.contains('%'));
+        assert!(shares.all(|line| line.ends_with("will go unused at this pace")));
     }
 
     // A stale reading names the same reset however old it is, and says when that has passed.
@@ -590,7 +596,7 @@ fn quota_tooltip_lists_what_the_chip_does_not_show() {
     let text = quota_text(Codex, Fresh, observed_at, Some(&reset), None, None);
     assert_eq!(
         text.tooltip,
-        "Codex 5h window\nLasts until reset at this pace"
+        "Codex 5h window\nAbout 45% will go unused at this pace"
     );
     assert!(text.description.contains("observed 4h30m into 5h"));
 }
@@ -670,7 +676,7 @@ fn quota_reset_follows_local_days_offsets_and_expiry() {
         );
         assert!(
             text.description
-                .ends_with("At this pace it lasts until reset."),
+                .ends_with("At this pace about 45% will go unused."),
             "{}",
             text.description
         );
@@ -679,6 +685,7 @@ fn quota_reset_follows_local_days_offsets_and_expiry() {
 
 #[test]
 fn quota_pace_colors_fresh_windows_and_says_so_in_words() {
+    use CodexQuotaState::{Blocked, Fresh, Stale, Unknown};
     let observed_at = 1_000_000;
     // Five hours: 2h30m in, 50% left, on pace. Seven days: 2d15h in, 50% left,
     // running out 1d18h early.
@@ -745,7 +752,7 @@ fn quota_pace_colors_fresh_windows_and_says_so_in_words() {
             );
             assert_eq!(text.label, label);
             assert_eq!(text.remaining_percent, Some(window.remaining_percent));
-            let pace = text.pace.expect("each fresh chip judges its one window");
+            let pace = judged(text.pace).expect("each fresh chip judges its one window");
             assert!((pace - shortfall).abs() < 1e-3);
             assert_eq!(
                 text.description,
@@ -768,7 +775,7 @@ fn quota_pace_colors_fresh_windows_and_says_so_in_words() {
         None,
         None,
     );
-    assert!(text.pace.is_some());
+    assert!(judged(text.pace).is_some());
     assert_eq!(text.remaining_percent, Some(0));
     assert!(
         text.description
@@ -813,7 +820,7 @@ fn quota_pace_colors_fresh_windows_and_says_so_in_words() {
         text.description
     );
 
-    // Stale, unused, and below-minimum-history windows retain their percentage without pace.
+    // Every window retains its percentage; only a fresh one with a reset speaks of pace.
     let unused = QuotaWindow {
         remaining_percent: 100,
         resets_at: Some(observed_at + 17_940),
@@ -833,24 +840,17 @@ fn quota_pace_colors_fresh_windows_and_says_so_in_words() {
         resets_at: Some(observed_at + 1_800),
         ..windows[0].clone()
     };
-    for (state, window, label) in [
-        (
-            CodexQuotaState::Stale,
-            Some(&windows[0]),
-            "2h30m/5h 50% old",
-        ),
-        (
-            CodexQuotaState::Stale,
-            Some(&windows[1]),
-            "2d15h/7d 50% old",
-        ),
-        (CodexQuotaState::Blocked, None, "blocked"),
-        (CodexQuotaState::Unknown, None, "unknown"),
-        (CodexQuotaState::Fresh, Some(&unused), "1m/5h 100%"),
-        (CodexQuotaState::Fresh, Some(&unused_old), "4h30m/5h 100%"),
-        (CodexQuotaState::Fresh, Some(&young_burst), "1m/5h 99%"),
-        (CodexQuotaState::Fresh, Some(&low_use_old), "4h30m/5h 96%"),
-        (CodexQuotaState::Stale, Some(&young_burst), "1m/5h 99% old"),
+    // The unused share that the words name; zero is too early to judge.
+    for (state, window, label, unused) in [
+        (Stale, Some(&windows[0]), "2h30m/5h 50% old", None),
+        (Stale, Some(&windows[1]), "2d15h/7d 50% old", None),
+        (Blocked, None, "blocked", None),
+        (Unknown, None, "unknown", None),
+        (Fresh, Some(&unused), "1m/5h 100%", Some(0)),
+        (Fresh, Some(&unused_old), "4h30m/5h 100%", Some(100)),
+        (Fresh, Some(&young_burst), "1m/5h 99%", Some(0)),
+        (Fresh, Some(&low_use_old), "4h30m/5h 96%", Some(95)),
+        (Stale, Some(&young_burst), "1m/5h 99% old", None),
     ] {
         let text = quota_text(QuotaProvider::Codex, state, observed_at, window, None, None);
         assert_eq!(text.label, label);
@@ -858,8 +858,110 @@ fn quota_pace_colors_fresh_windows_and_says_so_in_words() {
             text.remaining_percent,
             window.map(|window| window.remaining_percent)
         );
-        assert!(text.pace.is_none());
-        assert!(!text.description.contains("pace") && !text.description.contains("Used up"));
+        let ending = match unused {
+            None => String::new(),
+            Some(0) => " Too early to judge pace.".into(),
+            Some(unused) => format!(" At this pace about {unused}% will go unused."),
+        };
+        assert!(text.description.ends_with(&ending), "{label}");
+        assert_eq!(text.pace.is_some(), unused.is_some(), "{label}");
+        assert_eq!(text.description.contains("pace"), unused.is_some());
+        assert!(!text.description.contains("Used up"));
+    }
+}
+
+/// The accuracy table of the unused share, each limit of the early state and the blue level;
+/// `None` is too early, and a rebase is `(seconds since, remaining then)`.
+#[test]
+fn quota_unused_share_is_projected_and_rounded() {
+    let (t, h) = (10_000_000, 3_600);
+    for (minutes, elapsed, left, rebase, expected) in [
+        (10_080, 84 * h, 72, None, Some((45, true))),
+        (10_080, 72 * h, 60, None, Some((5, false))),
+        (10_080, 24 * h, 90, None, Some((30, true))), // step 10
+        (10_080, 24 * h, 91, None, Some((40, true))), // 37 by step 10; step 5 says 35
+        (10_080, 12 * h, 95, None, Some((30, true))), // step 15
+        (10_080, 34 * h, 96, None, Some((80, true))),
+        (1_200, 12 * h, 64, None, Some((40, false))), // 3%/h, 8h to go, under a day
+        (1_680, 20 * h, 40, None, Some((15, false))), // 3%/h, 8h to go
+        // Spare time stops at a whole window here; the unused share does not.
+        (10_080, 84 * h, 95, None, Some((90, true))),
+        (10_080, 34 * h, 100, None, Some((100, true))),
+        // Too early: the time gate, then under 5% used in the first fifth.
+        (10_080, 2 * h, 98, None, None),
+        (300, h / 6, 91, None, None),
+        (10_080, 33 * h, 96, None, None),
+        // Blue from 25 as shown, and only for a day or longer.
+        (10_080, 84 * h, 61, None, Some((20, false))),
+        (10_080, 84 * h, 62, None, Some((25, true))),
+        (300, 5 * h / 2, 72, None, Some((45, false))),
+        (1_440, 12 * h, 72, None, Some((45, true))),
+        // After a moved reset both use and time count from the move.
+        (10_080, 72 * h, 50, Some((24 * h, 60)), Some((10, false))),
+        (10_080, 72 * h, 57, Some((23 * h, 60)), None),
+        (10_080, 72 * h, 60, Some((24 * h, 60)), Some((60, true))),
+    ] {
+        let reset = t + u64::from(minutes) * 60 - elapsed;
+        let rebase = rebase.map(|(since, remaining_percent)| QuotaRebaseAnchor {
+            observed_at: t - since,
+            remaining_percent,
+        });
+        let pace = quota_pace(&qw(minutes, left, Some(reset), None), t, rebase).unwrap();
+        let actual = match pace {
+            TooEarly => None,
+            QuotaPace::Judged {
+                unused: share,
+                mostly_unused: blue,
+                ..
+            } => Some((share, blue)),
+        };
+        assert_eq!(actual, expected, "{minutes}m, {elapsed}s in, {left}% left");
+    }
+}
+
+/// A window that saw the reset move measures from the move; one opened later cannot.
+#[test]
+fn quota_unused_share_counts_from_a_moved_reset() {
+    let (t, day, items) = (8_000_000, 86_400, [BarItem::CodexQuota7d]);
+    let (mut open, mut new) = (crate::WorkspaceModel::default(), Default::default());
+    push_q(&mut open, c7(t - 600, 60, t + 3 * day), None);
+    push_q(&mut open, c7(t, 60, t + 5 * day), None);
+    assert_eq!(q_paces(&open, &items), [Some(TooEarly)]);
+    for model in [&mut open, &mut new] {
+        push_q(model, c7(t + day, 50, t + 5 * day), None);
+    }
+    let pace = q_paces(&open, &items)[0];
+    assert!(matches!(pace, Some(QuotaPace::Judged { unused: 10, .. })));
+    let shortfall = judged(q_paces(&new, &items)[0]).unwrap();
+    assert!((shortfall - 1.0 / 7.0).abs() < 1e-3, "a day early");
+}
+
+#[test]
+fn quota_unused_never_says_zero() {
+    let t = 10_000_000;
+    for (minutes, step, left) in [300_u32, 1_440, 10_080]
+        .into_iter()
+        .flat_map(|m| (1..=100_u64).flat_map(move |step| (0..=100).map(move |l| (m, step, l))))
+    {
+        let reset = t + u64::from(minutes) * 60 * (100 - step) / 100;
+        let window = qw(minutes, left, Some(reset), None);
+        let (codex, fresh) = (QuotaProvider::Codex, CodexQuotaState::Fresh);
+        let text = quota_text(codex, fresh, t, Some(&window), None, None);
+        let cell = format!("{minutes}m, {step}% in, {left}% left: {}", text.tooltip);
+        assert!(!text.tooltip.contains(" 0%"), "{cell}");
+        if let Some(QuotaPace::Judged {
+            shortfall, unused, ..
+        }) = text.pace
+        {
+            // The rounding step covers the reading error of `100 / elapsed%` points.
+            let rounding = 5 * 100_u64.div_ceil(5 * step) / 2;
+            assert!(u64::from(unused) <= u64::from(left) + rounding, "{cell}");
+            assert!(unused == 0 || shortfall <= 0.0, "{cell}");
+            let says = text.tooltip.contains(&format!("About {unused}% will go"));
+            assert_eq!(says, unused > 0, "{cell}");
+            let runs_out = text.tooltip.contains("Runs out");
+            assert_eq!(runs_out, left > 0 && shortfall > 0.0, "{cell}");
+        }
     }
 }
 
@@ -4370,7 +4472,8 @@ fn pace_bounds(minutes: u32) -> (u64, u64, u64) {
 }
 
 /// PRESENTATION.md's pace: exhausted quota is always judged; otherwise only after the history
-/// gate and 5% used since the window start, or since the re-anchoring `(time, remaining)`.
+/// gate and either 5% used or a fifth of the window, since its start or the re-anchoring
+/// `(time, remaining)`.
 fn spec_pace(minutes: u32, t: u64, reset: u64, rem: u8, rebase: Option<(u64, u8)>) -> Option<f64> {
     let (total, _, gate) = pace_bounds(minutes);
     let left = reset.saturating_sub(t).min(total);
@@ -4380,7 +4483,7 @@ fn spec_pace(minutes: u32, t: u64, reset: u64, rem: u8, rebase: Option<(u64, u8)
     let (elapsed, used) = rebase.map_or((total - left, 100 - rem), |(at, from)| {
         (t - at, from.saturating_sub(rem))
     });
-    (elapsed >= gate && used >= 5).then(|| {
+    (elapsed >= gate && (used >= 5 || left <= 4 * elapsed)).then(|| {
         let empty_in = f64::from(rem) * elapsed as f64 / f64::from(used);
         ((left as f64 - empty_in) / total as f64).max(-1.0)
     })
@@ -4404,12 +4507,19 @@ fn spec_observe(track: &mut SpecTrack, minutes: u32, t: u64, rem: u8, reset: u64
     });
 }
 
-fn same_pace(actual: Option<f32>, expected: Option<f64>) -> bool {
-    let close = |(actual, expected): (f64, f64)| (actual - expected).abs() < 1e-3;
-    actual
-        .map(f64::from)
-        .zip(expected)
-        .map_or(actual.is_none() && expected.is_none(), close)
+/// The shortfall of a judged pace, and none while it is too early.
+fn judged(pace: Option<QuotaPace>) -> Option<f32> {
+    match pace {
+        Some(QuotaPace::Judged { shortfall, .. }) => Some(shortfall),
+        _ => None,
+    }
+}
+
+fn same_pace(actual: Option<QuotaPace>, expected: Option<f64>) -> bool {
+    judged(actual).map(f64::from).zip(expected).map_or(
+        actual == Some(TooEarly) && expected.is_none(),
+        |(actual, expected)| (actual - expected).abs() < 1e-3,
+    )
 }
 
 /// Applies a snapshot with `provider`'s reading, or with no quota reading at all.
@@ -4439,7 +4549,11 @@ fn push_reading(
 }
 
 /// The pace that `provider`'s chip shows for its `minutes` window.
-fn chip_pace(model: &crate::WorkspaceModel, provider: QuotaProvider, minutes: u32) -> Option<f32> {
+fn chip_pace(
+    model: &crate::WorkspaceModel,
+    provider: QuotaProvider,
+    minutes: u32,
+) -> Option<QuotaPace> {
     let item = match (provider, minutes) {
         (QuotaProvider::Codex, 300) => BarItem::CodexQuota5h,
         (QuotaProvider::Codex, _) => BarItem::CodexQuota7d,
@@ -4460,7 +4574,7 @@ fn pace_scope(provider: QuotaProvider) -> Option<&'static str> {
 /// Minimum history at each threshold ±1 across durations on both sides of the 4h cap, and
 /// exhausted windows before their start, mid-window, at reset and after expiry (eon-gz0vi).
 #[test]
-fn quota_shortfall_needs_minimum_history_at_every_threshold() {
+fn quota_pace_needs_minimum_history_at_every_threshold() {
     let t = 2_000_000;
     let mut cells = Vec::new();
     for minutes in [1, 60, 300, 1_440, 10_080, 43_200] {
@@ -4474,7 +4588,7 @@ fn quota_shortfall_needs_minimum_history_at_every_threshold() {
         cells.extend([t + total + 60, t + total / 2, t, t - 60].map(|reset| (minutes, reset, 0)));
     }
     for &(minutes, reset, rem) in &cells {
-        let actual = quota_shortfall(&qw(minutes, rem, Some(reset), None), t, None);
+        let actual = quota_pace(&qw(minutes, rem, Some(reset), None), t, None);
         let expected = spec_pace(minutes, t, reset, rem, None);
         let cell = format!("{minutes}m reset {reset} {rem}%: {actual:?} != {expected:?}");
         assert!(same_pace(actual, expected), "{cell}");
@@ -4654,7 +4768,7 @@ fn quota_pace_suppression_applies_to_codex_claude_and_google() {
         (QuotaProvider::Google, Some("Gemini Models")),
     ];
 
-    // Right after reset (10m into 7d at 99%, or 10m into 5h at 95%): neutral, no pace line.
+    // Right after reset (10m into 7d at 99%, or 10m into 5h at 95%): too early on all providers.
     for (duration_minutes, elapsed_seconds, remaining_percent, expected_pos) in [
         (10_080u32, 10 * 60u64, 99u8, "0h/7d 99%"),
         (300, 10 * 60, 95, "10m/5h 95%"),
@@ -4675,7 +4789,11 @@ fn quota_pace_suppression_applies_to_codex_claude_and_google() {
                 None,
                 Some(&now),
             );
-            assert_eq!(text.pace, None, "{provider:?} {scope:?} {expected_pos}");
+            assert_eq!(
+                text.pace,
+                Some(TooEarly),
+                "{provider:?} {scope:?} {expected_pos}"
+            );
             assert!(text.label.ends_with(expected_pos), "{}", text.label);
             assert!(text.tooltip.contains("Resets "), "{}", text.tooltip);
             assert!(
@@ -4710,7 +4828,7 @@ fn quota_pace_suppression_applies_to_codex_claude_and_google() {
             None,
             Some(&now),
         );
-        let pace = text.pace.expect("5h into 7d with 15% used is judged");
+        let pace = judged(text.pace).expect("5h into 7d with 15% used is judged");
         assert!(pace >= 0.25, "{provider:?} {scope:?}: {pace}");
         assert!(
             text.tooltip.contains("Runs out about 5d15h before reset"),
@@ -4799,8 +4917,8 @@ fn quota_reset_movement_reanchors_window_and_drops_prior_usage() {
     );
     apply(&mut edge, shifted_snap.clone());
     let scene = render(&edge, &google_items);
-    assert_eq!(scene.quotas[0].pace, None);
-    assert!(scene.quotas[1].pace.is_some());
+    assert_eq!(scene.quotas[0].pace, Some(TooEarly));
+    assert!(judged(scene.quotas[1].pace).is_some());
 
     // Duplicate, older, and mark_unavailable all preserve Gemini's rebase anchor.
     apply(&mut edge, shifted_snap.clone());
@@ -4814,12 +4932,12 @@ fn quota_reset_movement_reanchors_window_and_drops_prior_usage() {
     );
     edge.mark_unavailable("Eon reconnecting", false);
     apply(&mut edge, shifted_snap);
-    assert_eq!(render(&edge, &google_items).quotas[0].pace, None);
+    assert_eq!(render(&edge, &google_items).quotas[0].pace, Some(TooEarly));
 
     // Reorder Google groups + upward replenishment (60% -> 64%): anchor advances cleanly.
     for (obs, gemini_rem, expect_gemini_judged) in [
         (7_001_200, 64, false),
-        (7_001_200 + 4 * 3600, 60, false), // 4% below 64% -> still None
+        (7_001_200 + 4 * 3600, 60, false), // 4% below 64% -> still too early
         (7_001_200 + 4 * 3600 + 60, 0, true), // exhausted -> judged immediately
     ] {
         apply(
@@ -4834,8 +4952,8 @@ fn quota_reset_movement_reanchors_window_and_drops_prior_usage() {
             ),
         );
         let scene = render(&edge, &google_items);
-        assert_eq!(scene.quotas[0].pace.is_some(), expect_gemini_judged);
-        assert!(scene.quotas[1].pace.is_some());
+        assert_eq!(judged(scene.quotas[0].pace).is_some(), expect_gemini_judged);
+        assert!(judged(scene.quotas[1].pace).is_some());
         if gemini_rem == 0 {
             assert!(scene.quotas[0].tooltip.contains("Used up until reset"));
         }
@@ -4879,7 +4997,7 @@ fn push_q(
     m.apply(Response::Snapshot(s));
 }
 
-fn q_paces(m: &crate::WorkspaceModel, items: &[BarItem]) -> Vec<Option<f32>> {
+fn q_paces(m: &crate::WorkspaceModel, items: &[BarItem]) -> Vec<Option<QuotaPace>> {
     let bar = EonBar {
         items,
         quota_pace: Some(m.quota_pace()),
@@ -4988,7 +5106,7 @@ fn quota_reanchor_survives_blips_and_prunes_after_expiry() {
         let gw = vec![qw(10_080, 60, Some(rg), Some("Gemini Models"))];
         push_q(&mut m, Some((obs, Fresh, cw)), Some((obs, gw)));
     }
-    assert_eq!(q_paces(&m, &items)[0], None);
+    assert_eq!(q_paces(&m, &items)[0], Some(TooEarly));
 
     // Consecutive pre-expiry blips: Blocked, Unknown, missing provider, reset-less, 7d omitted.
     let no_r = vec![qw(300, 50, None, None), qw(10_080, 60, None, None)];
@@ -5004,7 +5122,7 @@ fn quota_reanchor_survives_blips_and_prunes_after_expiry() {
 
     // Post-blip grace within jitter tolerance keeps the pre-blip re-anchor.
     push_q(&mut m, c7(t1 + 3 * 3600, 55, r7_mv + 180), None);
-    assert_eq!(q_paces(&m, &items)[0], None);
+    assert_eq!(q_paces(&m, &items)[0], Some(TooEarly));
 
     // Tolerance-grace blip in [r5, r5 + 300) retains 5h; blip at >= r5 + 300 prunes only 5h.
     push_q(&mut m, Some((r5 + 299, Blocked, vec![])), None);
@@ -5058,7 +5176,7 @@ fn quota_history_bounds_scope_churn_and_checks_rebase_reset() {
     let want: Vec<String> = (18..30).map(|i| format!("g{i}")).collect();
     assert_eq!(g_scopes(&m), want);
     push_q(&mut m, c7(t + 3 * 3600, 55, r_mv), None);
-    assert_eq!(q_paces(&m, &items), [None]);
+    assert_eq!(q_paces(&m, &items), [Some(TooEarly)]);
 
     // Part B: out-of-order older snapshot with unrelated reset must not inherit rebase_for anchor.
     let (tb, r1, t_ooo) = (10_000_000, 10_000_000 + 5 * 86_400, 10_000_000 + 5 * 3600);
@@ -5071,10 +5189,10 @@ fn quota_history_bounds_scope_churn_and_checks_rebase_reset() {
     ] {
         push_q(&mut ooo, c7(obs, rem, r), None);
     }
-    assert_eq!(q_paces(&ooo, &items), [None]);
+    assert_eq!(q_paces(&ooo, &items), [Some(TooEarly)]);
     for (obs, r) in [(t_ooo, r1 + 60), (t_ooo + 1_200, r1)] {
         push_q(&mut ooo, c7(obs, 50, r), None);
-        assert!(q_paces(&ooo, &items)[0].is_some());
+        assert!(judged(q_paces(&ooo, &items)[0]).is_some());
     }
 }
 
@@ -5153,14 +5271,14 @@ fn quota_pace_changes_keep_1280x800_bar_layout_stable() {
     model.apply(WorkspaceResponse::Snapshot(prior));
     model.apply(WorkspaceResponse::Snapshot(current.clone()));
 
-    let judged = build(&current, None);
+    let before = build(&current, None);
     let suppressed = build(&current, Some(model.quota_pace()));
-    assert_eq!(judged.quotas.len(), 6);
+    assert_eq!(before.quotas.len(), 6);
     assert_eq!(suppressed.quotas.len(), 6);
-    assert!(judged.quotas.iter().all(|q| q.pace.is_some()));
-    assert!(suppressed.quotas.iter().all(|q| q.pace.is_none()));
-    assert_eq!(judged.drag_region, suppressed.drag_region);
-    for (a, b) in judged.quotas.iter().zip(&suppressed.quotas) {
+    assert!(before.quotas.iter().all(|q| judged(q.pace).is_some()));
+    assert!(suppressed.quotas.iter().all(|q| q.pace == Some(TooEarly)));
+    assert_eq!(before.drag_region, suppressed.drag_region);
+    for (a, b) in before.quotas.iter().zip(&suppressed.quotas) {
         assert_eq!(a.label, b.label);
         assert_eq!(
             a.rect, b.rect,
@@ -5187,7 +5305,11 @@ fn quota_pace_changes_keep_1280x800_bar_layout_stable() {
             "{name}: drag region non-negative"
         );
         for (index, quota) in scene.quotas.iter().enumerate() {
-            assert_eq!(quota.pace.is_some(), expect_judged, "{name}[{index}]");
+            assert_eq!(
+                judged(quota.pace).is_some(),
+                expect_judged,
+                "{name}[{index}]"
+            );
             assert!(
                 quota.rect.left >= scene.drag_region.right(),
                 "{name}[{index}] overlaps drag region"

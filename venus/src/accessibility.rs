@@ -2613,14 +2613,9 @@ pub(crate) mod tests {
         ];
         for state in [ClaudeQuotaState::Fresh, ClaudeQuotaState::Stale] {
             // Only fresh windows are judged for pace.
-            let (suffix, freshness, pace, last) = match state {
-                ClaudeQuotaState::Fresh => (
-                    "",
-                    "fresh",
-                    " At this pace it lasts until reset.",
-                    "\nLasts until reset at this pace",
-                ),
-                ClaudeQuotaState::Stale => (" old", "stale", "", "\nData is stale"),
+            let (suffix, freshness) = match state {
+                ClaudeQuotaState::Fresh => ("", "fresh"),
+                ClaudeQuotaState::Stale => (" old", "stale"),
             };
             for windows in &claude_windows {
                 for providers in 0..4 {
@@ -2800,12 +2795,13 @@ pub(crate) mod tests {
                                     continue;
                                 }
                                 // A Claude chip shows and describes only its own window.
-                                let (label, detail, other, reset) = match quota.window {
+                                let (label, detail, other, reset, unused) = match quota.window {
                                     Some(QuotaWindowIdentity::Claude(300)) => (
                                         "4h10m/5h 98%",
                                         "5h window: 98% remaining; observed 4h10m into 5h.",
                                         "7d",
                                         "at 01:06",
+                                        100,
                                     ),
                                     Some(QuotaWindowIdentity::ClaudeScoped(index)) => match windows
                                         .iter()
@@ -2817,12 +2813,14 @@ pub(crate) mod tests {
                                             "Fable-only 7d window: 60% remaining; observed 5d20h into 7d.",
                                             "5h",
                                             "Fri 03:46",
+                                            50,
                                         ),
                                         _ => (
                                             "Muse 5d20h/7d 30%",
                                             "Muse-only 7d window: 30% remaining; observed 5d20h into 7d.",
                                             "5h",
                                             "Fri 03:46",
+                                            15,
                                         ),
                                     },
                                     _ => (
@@ -2830,17 +2828,17 @@ pub(crate) mod tests {
                                         "7d window: 100% remaining; observed 5d20h into 7d.",
                                         "5h",
                                         "Fri 03:46",
+                                        100,
                                     ),
                                 };
                                 assert_eq!(quota.label, format!("{label}{suffix}"));
-                                let (pace, last) = if state == ClaudeQuotaState::Fresh
-                                    && matches!(
-                                        quota.window,
-                                        Some(QuotaWindowIdentity::Claude(300 | 10080))
-                                    ) {
-                                    ("", "")
+                                let (pace, last) = if state == ClaudeQuotaState::Fresh {
+                                    (
+                                        format!(" At this pace about {unused}% will go unused."),
+                                        format!("About {unused}% will go unused at this pace"),
+                                    )
                                 } else {
-                                    (pace, last)
+                                    (String::new(), "Data is stale".into())
                                 };
                                 assert_eq!(
                                     quota.accessible_label,
@@ -2856,7 +2854,7 @@ pub(crate) mod tests {
                                 let window = detail.split(':').next().unwrap();
                                 assert_eq!(
                                     quota.tooltip,
-                                    format!("Claude {window}\nResets {reset}{last}")
+                                    format!("Claude {window}\nResets {reset}\n{last}")
                                 );
                             }
                             children.extend([SHORTCUTS, CLOSE_TAB]);
