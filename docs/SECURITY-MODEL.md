@@ -290,8 +290,8 @@ same-user access to messaging services through other means
 (`runtime/crates/eon-runtime/src/managed_environment.rs:2525`,
 `runtime/crates/eon-runtime/src/managed_environment.rs:2640`).
 
-The optional SessionStart hook in the usage guide runs human-readable
-`eon session`. Its pane labels can contain sanitized program-authored titles.
+The optional SessionStart hook in the usage guide ran human-readable
+`eon session`. Its pane labels could contain sanitized program-authored titles.
 Escaping controls does not remove natural-language prompt injection
 (`docs/USAGE.md:1613`,
 `runtime/crates/eon-runtime/src/pane_labels.rs:233`,

@@ -97,10 +97,12 @@ names the old key and its replacement.
   replace it with the one in [Agents in Eon](docs/USAGE.md#agents-in-eon). The
   old hook put pane labels and attention names, which programs can set, into
   the agent's startup context. The new one prints fixed guidance and only the
-  `window`, `session`, `persistent_id` and `caller` IDs, or the `EON_TERMINAL`
-  value when `jq` does not produce them. `eon --skill` now tells agents to treat
-  all text that Eon passes on, such as titles, names, directories, diagnostics
-  and terminal output, as untrusted data (`eon-260mh.13`).
+  `window`, `session`, `persistent_id` and `caller` IDs. If the session query
+  succeeds but `jq` does not produce the IDs, it prints the `EON_TERMINAL` value
+  instead, provided the value has only letters, digits, `.`, `_` and `-`.
+  `eon --skill` now tells agents to treat all text that Eon passes on, such as
+  titles, names, directories, diagnostics and terminal output, as untrusted data
+  (`eon-260mh.13`).
 
 ## v0.2.0 (2026-12-21)
 
