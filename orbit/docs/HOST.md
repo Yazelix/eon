@@ -225,8 +225,8 @@ drops them the same way.
 
 The host keeps the program status records of ORB-C15
 ([src/status.rs](../src/status.rs)). libghostty parses each OSC 7501 report,
-enforces the specification's limits and answers the support probe; Rust
-collects the turn's accepted reports, clears and primary prompt starts in
+enforces the skip and discard rules of ORB-C15 and answers the support probe;
+Rust collects the turn's accepted reports, clears and primary prompt starts in
 stream order. Before each read of a PTY turn the host samples the PTY's
 foreground process group, and a sample that differs from the turn's first
 ends the turn, so fact `Output` carries the sample that held for all of the

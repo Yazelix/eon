@@ -1,6 +1,6 @@
 //! The program status records of ORB-C15 (docs/CONTRACTS.md): what each
 //! program in the terminal last reported with OSC 7501. libghostty parses
-//! the reports and enforces the specification's limits and discard rules,
+//! the reports and enforces the skip and discard rules of ORB-C15,
 //! and answers the support probe. The host keeps one record per id, and
 //! Bend's `StatusLifetime` decides when a PTY turn drops the working and
 //! blocked ones (src/status.bend). Management's `ProgramStatus` reply reads
@@ -694,16 +694,11 @@ mod tests {
         let split = report("state=working:id=split");
         let (head, tail) = split.split_at(9);
         fixture.turn(&[head, tail], false);
-        // A sequence over 4096 bytes, an unknown state, a malformed base64
-        // value and an invalid id each discard the whole report.
+        assert_eq!(fixture.records.update, 1);
+        // A sequence over the size limit is dropped, and the next report applies.
         let oversized = report(&format!("state=working:id=big:future={}", "x".repeat(4096)));
-        let discarded = [
-            oversized,
-            report("state=dancing:id=unknown"),
-            report("state=working:id=base64:msg=a"),
-            report("state=working:id=a//b"),
-        ];
-        fixture.turn(&[&discarded.concat()], false);
+        fixture.turn(&[&oversized], false);
+        assert_eq!(fixture.records.update, 1);
         // An unknown key or a malformed pair is skipped, and an unknown kind
         // or an out-of-range progress reads as absent.
         fixture.turn(
@@ -712,9 +707,113 @@ mod tests {
             )],
             false,
         );
+        assert_eq!(fixture.records.update, 2);
         assert_eq!(fixture.ids(), ["kept", "split"]);
         let kept = &fixture.record("kept").report;
         assert_eq!((kept.kind, kept.progress), (ProgramStatusKind::None, None));
+
+        // Feeds a report to a fresh terminal that holds the reports `before`.
+        // Returns None if it is dropped, or else each record left, as
+        // `id/state/title/msg`.
+        let outcome = |before: &str, reads: &[&str]| {
+            let mut fixture = Fixture::new();
+            fixture.turn(&[before], false);
+            let shown = |fixture: &Fixture| {
+                let show = |id| {
+                    let shown = &fixture.record(id).report;
+                    format!("{id}/{:?}/{}/{}", shown.state, shown.title, shown.message)
+                };
+                fixture.ids().into_iter().map(show).collect::<Vec<_>>()
+            };
+            let (old, update) = (shown(&fixture), fixture.records.update);
+            fixture.turn(reads, false);
+            let new = shown(&fixture);
+            let updates = fixture.records.update - update;
+            assert!(updates == 1 || (updates == 0 && new == old), "{reads:?}");
+            (updates == 1).then(|| new.join(" "))
+        };
+
+        // The size limit counts from `ESC ]` through the ending.
+        for (end, limit) in [("\x07", 4095), ("\x1b\\", 4096)] {
+            for (total, expected) in [(limit, Some("size/Working//")), (limit + 1, None)] {
+                let head = "\x1b]7501;state=working:id=size:future=";
+                let tail = format!("{}{end}", "x".repeat(total - head.len() - end.len()));
+                let left = outcome("", &[head, &tail]);
+                assert_eq!(left.as_deref(), expected, "{end:?} {total}");
+            }
+        }
+
+        // A skipped value never replaces one, every value must keep to its
+        // encoded limit, and only the last one left must decode.
+        let message = format!("{}YWE=", "YWFh".repeat(682));
+        for (field, full, decoded) in [("title", "YWFh".repeat(64), 192), ("msg", message, 2048)] {
+            let text = "a".repeat(decoded);
+            let mut rows = vec![
+                (format!("{field}=YQ:{field}=YW#j"), Some("a")),
+                (format!("{field}=YW#j:{field}=YQ"), Some("a")),
+                (format!("{field}=YQ:{field}=Yg"), Some("b")),
+                (format!(" {field} = YQ "), Some("a")),
+                (format!("{field}= {full} "), Some(text.as_str())),
+                (format!("{field}={full}#"), None),
+                (format!("{field}={full}A:{field}=YQ"), None),
+            ];
+            let long = "YWFh".repeat(683);
+            let mut undecodable = vec!["a", "YQpi", "/w==", "wps=", "YWE-", "YWE_"];
+            undecodable.extend((field == "msg").then_some(long.as_str()));
+            for bad in undecodable {
+                rows.push((format!("{field}={bad}"), None));
+                rows.push((format!("{field}={bad}:{field}=YQ"), Some("a")));
+            }
+            for (pairs, expected) in rows {
+                let expected = expected.map(|text| match field {
+                    "title" => format!("kept/Working/{text}/"),
+                    _ => format!("kept/Working//{text}"),
+                });
+                let read = report(&format!("state=working:id=kept:{pairs}"));
+                assert_eq!(outcome("", &[&read]), expected, "{pairs}");
+            }
+        }
+
+        // A report with a skipped text still replaces its record or clears, and
+        // limits and ids are checked in skipped and replaced pairs too.
+        let before = report("state=done") + &report("state=done:id=kept:title=UGxhbg:msg=UGxhbg");
+        let long = "a".repeat(33);
+        let (wide, deep) = ([&long[..32]; 4].join("/"), ["a"; 9].join("/"));
+        for (pairs, expected) in [
+            (
+                "state=working:id=kept:title=YW#j:msg=UGxhbg",
+                Some("/Done// kept/Working//Plan"),
+            ),
+            (
+                "state=working:id=kept:title=UGxhbg:msg=YW#j",
+                Some("/Done// kept/Working/Plan/"),
+            ),
+            ("state=clear:title=YW#j", Some("")),
+            ("state=clear:msg=YW#j", Some("")),
+            (
+                "state= working :id=kept:title= UGxhbg ",
+                Some("/Done// kept/Working/Plan/"),
+            ),
+            ("state=working:id=kept:title=YW,j", None),
+            ("state=working:id=kept:msg=YW,j", None),
+            ("state=clear:title=YW,j", None),
+            ("state=clear:msg=YW,j", None),
+            ("state=dancing:state=clear", Some("")),
+            ("state=clear:state=cl#ar", Some("")),
+            ("state=clear:state=dancing", None),
+            ("id=kept", None),
+            ("state=clear:aaaaaaaaaaaaaaaa=1", Some("")),
+            ("state=clear:aaaaaaaaaaaaaaaaa=#", None),
+            (&*format!("state=clear:app={long}#"), None),
+            (&*format!("state=clear:app={long}:app=a"), None),
+            (&*format!("state=clear:id={long}"), None),
+            (&*format!("state=clear:id={wide}"), None),
+            (&*format!("state=clear:id={deep}"), None),
+            ("state=clear:id=a//b:id=kept", None),
+        ] {
+            let left = outcome(&before, &[&report(pairs)]);
+            assert_eq!(left.as_deref(), expected, "{pairs}");
+        }
     }
 
     /// A real PTY child's reports and prompt marks reach the records through

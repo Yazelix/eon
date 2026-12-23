@@ -21,6 +21,12 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
     the event a US-QWERTY keyboard sends. Management leases and
     `eon-orbit-client` share it, and lease keys encode as before.
   - Compatible, wire: ORBS v16, ORBF v3 and ORBM v11 are unchanged.
+- Desk approved clearer ORB-C15 report rules on 2026-12-22 (`eon-ajk0u`,
+  `eon-ffne8`): which pairs are skipped, that an otherwise valid report with a
+  skipped pair still replaces its record, or clears the same records as without
+  that pair, which values are checked, and a limit of 4096 bytes with ST or 4095
+  with BEL. Orbit's behaviour, ORBS, ORBF and management are unchanged. Venus,
+  Eon Runtime and Eon need no change.
 
 - The flake exports the standalone server as `packages.<system>.orbit` and an
   embedder's shell as `devShells.<system>.orbit` (`eon-9ef7p.3`). The server

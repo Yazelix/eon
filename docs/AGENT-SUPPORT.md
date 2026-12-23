@@ -18,18 +18,33 @@ before the DA1 reply, naming accepted `states` and `kinds`. OSC 7501 is the sole
 | --- | --- |
 | `state` | Required: `idle`, `working`, `done`, `blocked`, `error`, or `clear`. |
 | `kind` | `blocked` only: `permission`, `question`, or `auth` (unknown treated as absent). |
-| `progress` | Integer `0` to `100` (out of range treated as absent). |
-| `app` | Up to 32 bytes in the protocol's app character set (invalid characters treated as absent). Inherits nearest ancestor's `app` on read when omitted. |
-| `title` | Base64 UTF-8 text: up to 256 encoded and 192 decoded bytes. Decoded control characters discard the report. |
-| `msg` | Base64 UTF-8 text: up to 2732 encoded and 2048 decoded bytes. Decoded control characters discard the report. |
-| `id` | Optional `/`-separated path: up to 128 bytes total, 8 levels, 32 bytes per segment. Absent means the root record. Empty or invalid `id` discards the report. |
+| `progress` | `working` and `blocked` only: integer `0` to `100` (out of range treated as absent). |
+| `app` | Up to 32 bytes from `A-Za-z0-9_.+-` (invalid characters treated as absent). Inherits nearest ancestor's `app` on read when omitted. |
+| `title` | Base64 UTF-8 text: up to 256 encoded and 192 decoded bytes. |
+| `msg` | Base64 UTF-8 text: up to 2732 encoded and 2048 decoded bytes. |
+| `id` | Optional `/`-separated path: up to 128 bytes total, 8 levels, 32 bytes per segment, each from `A-Za-z0-9_.+-`. Absent means the root record. Empty or invalid `id` discards the report. |
 
-Orbit ignores reports over 4096 bytes and discards the whole report for a key over 16 bytes, any
-exceeded byte or `id` structural limit in the table (`app`, `title`, `msg`, or `id`), a base64 decode
-failure, decoded control characters in `title` or `msg`, an empty or invalid `id`, or a missing or
-unknown `state`. Out-of-range `progress`, unknown `kind`, and invalid `app` characters are treated as
-absent instead of discarding the report. Unknown keys and malformed pairs are skipped and the rest
-applies. Bidi-override and invisible format characters are disarmed in `title` and `msg`.
+Keep a report well under 4096 bytes, the limit with ST. With BEL it is 4095. Orbit ignores a longer
+report. Do not put raw control bytes inside one.
+
+Send each key once. If a key repeats, the last value that is not skipped counts. Spaces around keys and
+values are ignored. Orbit skips a pair with no `=`, an unknown key or, except in `id`, a value byte
+outside `A-Za-z0-9_.,+/=-`. It discards the whole report for a key over 16 bytes, an `app`, `id`,
+`title` or `msg` over its limit in the table (encoded, for the last two), even a skipped or replaced
+one, any empty or invalid `id`, a missing or unknown `state`, or a `title` or `msg` that counts but does
+not decode to UTF-8 text within its limit and without control characters. Out-of-range `progress`,
+unknown `kind`, and invalid `app` characters are treated as absent.
+
+**Use a standard base64 encoder.** A `:` ends the value. In a `title` or `msg` that is sent once and
+within its limits, other bad base64 does one of two things:
+
+- **A byte outside that set**, such as `#`, loses only that field. If the rest is valid, the report
+  still replaces the record, so the old text is gone, and `state=clear` with no `id` still clears every
+  record.
+- **Allowed bytes that do not decode**, such as the base64url characters `-` and `_`, lose the whole
+  report. The old record stays.
+
+Bidi-override and invisible format characters are disarmed in `title` and `msg`.
 A valid report replaces the record with the same `id`, and Orbit keeps at most 256 records per
 terminal, evicting the least recently updated when full.
 

@@ -1211,20 +1211,25 @@ bound did not: the frame queued behind them still overflowed it.
 ## Program status
 
 Rust keeps one record per id for the OSC 7501 program status reports the
-terminal accepts (ORB-C15), with libghostty's discard rules: a sequence over
-4096 bytes, an unknown state, a value that fails to decode or an invalid id
-discards a report, while an unknown key or malformed pair is skipped and an
-unknown kind or out-of-range progress reads as absent. A report replaces its
-record; a clear removes the id and every record beneath it, and a clear
-without an id, or RIS, removes them all. A report without an id is about the
-root record, while an explicitly empty id is invalid. Past 256 records, a new
-one evicts the record updated longest ago. Each record keeps the update
-sequence and time of its last report and of its last state change, which a
-same-state report keeps, and the state before that change; the terminal's
-update sequence advances on each report and clear, and on each drop that
-removes a record. Titles and messages lose Unicode format characters, such as
-bidi overrides and zero-width spaces, and a record without an app shows its
-nearest ancestor's.
+terminal accepts (ORB-C15), with libghostty's rules. A pair with no `=`, an
+unknown key or, except in an id, a value byte outside the spec's set is skipped,
+and the last remaining value of a key counts. Spaces around keys and values are
+ignored. A sequence over 4096 bytes with ST or 4095 with BEL (raw control bytes
+inside it do not count), a key or value over its limit before decoding, even a
+skipped or replaced one, any invalid id, a missing or unknown state, or a title
+or message that counts but does not decode to UTF-8 text within its limit and
+without control characters discards a report. In a report that still applies,
+text sent only in a skipped pair leaves the record without that text. An unknown
+kind or out-of-range progress reads as absent. A report replaces its record; a
+clear removes the id and every record beneath it, and a clear without an id, or
+RIS, removes them all. A report without an id is about the root record, while an
+explicitly empty id is invalid. Past 256 records, a new one evicts the record
+updated longest ago. Each record keeps the update sequence and time of its last
+report and of its last state change, which a same-state report keeps, and the
+state before that change; the terminal's update sequence advances on each report
+and clear, and on each drop that removes a record. Titles and messages lose
+Unicode format characters, such as bidi overrides and zero-width spaces, and a
+record without an app shows its nearest ancestor's.
 [`drops_apply_in_stream_order`](../src/status.rs),
 `records_keep_neutral_facts`, `clears_remove_subtrees_and_reset_removes_all`,
 `apps_inherit_and_text_is_disarmed`,

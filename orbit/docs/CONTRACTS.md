@@ -1364,26 +1364,38 @@ superseded preview (ORB-C8).
   - **Probe.** While Orbit sets libghostty's program-status callback and its
     PTY write callback, the library answers the probe. The answer is written
     before the reply to a DA1 query that follows the probe.
-  - **Deviations from spec rev 0.4.** There are three:
+  - **Deviations from spec rev 0.4.** There are four:
     - the foreground-group drop under Lifetime, which is not a spec event;
     - child exit ends the Orbit run, so `done` and `error` records end with
       it, although the spec says they survive process exit (EON-C31 accepts
       this);
     - CLI read-back, which EON-C31 covers.
-  - **Reports.** Everything else follows spec rev 0.4:
-    - An unknown key, or a malformed pair, is skipped; the rest of the report
-      applies.
-    - Orbit discards the whole report if any of these holds:
-      - it breaks a spec limit: a key over 16 bytes; `msg` over 2732 encoded
-        or 2048 decoded bytes; `title` over 256 encoded or 192 decoded bytes;
-        `app` over 32 bytes; `id` over 128 bytes, a segment over 32, or more
-        than 8 levels;
-      - a base64 value fails to decode;
-      - the decoded `title` or `msg` contains control characters;
-      - the `id` is invalid (Orbit never falls back to the root record);
-      - `state` is missing or unknown.
-    - Some invalid values are treated as absent and do not discard the
-      report: an `app` with characters outside its set, an unknown `kind`,
+    - a `title` or `msg` that a later one in the same report replaces is not
+      decoded, so bad base64, bad text or too many decoded bytes in it do not
+      discard the report.
+  - **Reports.** Everything else follows spec rev 0.4. These rules are for
+    reports without raw control bytes, which do not belong in one.
+    - Orbit ignores spaces around keys and values. It skips a pair with no `=`,
+      an unknown key or, except in `id`, a value byte outside
+      `A-Za-z0-9_.,+/=-`. If a key repeats, the last value that is not skipped
+      counts.
+    - A report with a skipped pair still applies, unless a rule below discards
+      it. It replaces its record, so a `title` or `msg` sent only in a skipped
+      pair becomes empty. A `state=clear` with no `id` still removes every
+      record. The spec both skips such a pair and discards bad base64, and does
+      not say which wins. Orbit skips the pair.
+    - Orbit discards the whole report, and changes no record, in these cases:
+      - In a pair with `=`, the key is over 16 bytes or the value is over the
+        limit of its key, even if the pair is skipped or a later one replaces
+        it: `msg` 2732 bytes, `title` 256, `app` 32, `id` 128 with 32 per
+        segment and 8 levels.
+      - Any `id` is empty or invalid. Orbit never falls back to the root record.
+      - The `title` or `msg` that counts is not standard base64 (padding is
+        optional), decodes to over 192 bytes (`title`) or 2048 (`msg`), is not
+        UTF-8, or contains control characters.
+      - `state` is missing, or the one that counts is unknown.
+    - Some invalid values that count are treated as absent and do not discard
+      the report: an `app` with characters outside its set, an unknown `kind`,
       and an out-of-range `progress`.
     - Orbit disarms bidi-override and invisible format characters.
     - A valid report replaces the record with its `id`; an absent `id` means
@@ -1507,7 +1519,9 @@ superseded preview (ORB-C8).
     foreground identity present, and at least three when the terminal holds
     256. More records fit when their text or process metadata is smaller.
 - **Important failures:**
-  - Orbit ignores any report over 4096 bytes.
+  - Orbit ignores a report over 4096 bytes if it ends in ST, or over 4095 if it
+    ends in BEL. The count runs from `ESC ]` through the ending, without raw
+    control bytes in between. The spec allows a lower limit.
   - Past 256 records, Orbit evicts the least-recently-updated one.
   - Status work never blocks PTY reading. A report causes no frame or
     metadata publication beyond what the PTY read that carried it already
@@ -1575,12 +1589,13 @@ superseded preview (ORB-C8).
       shell's own job, an in-group or a stopped process
     - Real-PTY check [`orbit-terminal-replies`](../tests/real_pty/terminal_replies.rs):
       the probe's answer arrives before the device attributes reply
-    - Host unit tests in [src/status.rs](../src/status.rs) on real
-      libghostty terminals: the report rules and limits, the neutral facts,
-      clears and RIS, app inheritance and disarmed text, eviction past 256
-      records, drops in stream order, a real PTY child's reports, Claude
-      Code's and Codex's recorded reports, the reply's fill order, cuts
-      and omitted creation sequences, and its cleaned and cut terminal title;
+    - Host unit tests in [src/status.rs](../src/status.rs) on real libghostty
+      terminals: the report rules, the size limit for each ending, what a
+      skipped `title` or `msg` does to a record and to a clear, the neutral
+      facts, clears and RIS, app inheritance and disarmed text, eviction past
+      256 records, drops in stream order, a real PTY child's reports, Claude
+      Code's and Codex's recorded reports, the reply's fill order, cuts and
+      omitted creation sequences, and its cleaned and cut terminal title;
       `the_worker_leads_each_output_with_its_status_lifetime`
       ([src/host.rs](../src/host.rs)) against the built worker. The detached-turn
       test in [src/host.rs](../src/host.rs) schedules a foreground change between
@@ -1635,6 +1650,9 @@ superseded preview (ORB-C8).
     `c6e9762b`). The `orbit-program-status` check covered status records,
     foreground sampling and the management census.
   - ORB-C15 `--resume-stops` amendment approved under the owner's delegation, 2026-12-10 (`eon-m7x9h`).
+  - Amended on 2026-12-22 (approved by eon-desk) by `eon-ajk0u` and `eon-ffne8`:
+    skipped pairs and their effect, which values are checked, the fourth
+    deviation, and the limit for BEL. Behaviour is unchanged.
 - **Open proof:** Beta re-proof remains open in `eon-igae.7.4.2`.
 
 ## ORB-C16 — Static graphics resource plane
