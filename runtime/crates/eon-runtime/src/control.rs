@@ -335,7 +335,7 @@ fn send_prepared_action(
     // A supervisor carries out only a whole frame, so a failure from here on
     // may follow the request's effect: a reply in another version does not
     // say the request was refused.
-    read_response(stream, lifecycle, deadline).map_err(|mut error| {
+    read_response(stream, lifecycle, deadline, Instant::now).map_err(|mut error| {
         error.dispatched = true;
         error
     })
@@ -345,25 +345,25 @@ fn read_response(
     mut source: impl Source,
     lifecycle: bool,
     deadline: Instant,
+    mut now: impl FnMut() -> Instant,
 ) -> Result<ControlResponse, EndpointFailure> {
     let mut response = vec![0; HEADER_BYTES];
-    read_until(&mut source, &mut response, deadline)?;
+    read_exact_before(&mut source, &mut response, deadline, &mut now)
+        .map_err(|error| io_endpoint_failure(error, "cannot read Eon action result"))?;
     let length = declared_response_len(&response).map_err(protocol_endpoint_failure)?;
     response.resize(length, 0);
-    let header_at = Instant::now();
-    let (mut stalled, mut last) = (false, header_at);
-    let body_dl = deadline.min(header_at + REPLY_DEADLINE);
-    read_exact_before(&mut source, &mut response[HEADER_BYTES..], body_dl, || {
-        stalled |= last.elapsed() >= CLIENT_IO_TIMEOUT;
-        last = Instant::now();
-        last
+    let header_at = now();
+    let deadline = deadline.min(header_at + REPLY_DEADLINE);
+    let (mut stalled, mut idle) = (false, Duration::ZERO);
+    let body = &mut response[HEADER_BYTES..];
+    read_timed(&mut source, body, deadline, header_at, now, |gap| {
+        stalled |= gap >= CLIENT_IO_TIMEOUT;
+        idle += gap;
     })
     .map_err(|err| {
         let k = err.kind();
         let eof = matches!(k, ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset);
-        let late = stalled
-            || last.elapsed() >= CLIENT_IO_TIMEOUT
-            || header_at.elapsed() >= REPLY_DEADLINE - CLIENT_IO_TIMEOUT;
+        let late = stalled || idle >= REPLY_DEADLINE - CLIENT_IO_TIMEOUT;
         if k == ErrorKind::TimedOut || (eof && late) {
             EndpointFailure::new(EndpointFailureKind::Unreachable, "reply timed out")
         } else {
@@ -1428,14 +1428,28 @@ pub(crate) fn read_exact_before(
     deadline: Instant,
     mut now: impl FnMut() -> Instant,
 ) -> std::io::Result<()> {
+    read_timed(source, buffer, deadline, now(), now, |_| {})
+}
+
+fn read_timed(
+    source: &mut impl Source,
+    buffer: &mut [u8],
+    deadline: Instant,
+    mut last: Instant,
+    mut now: impl FnMut() -> Instant,
+    mut between_reads: impl FnMut(Duration),
+) -> std::io::Result<()> {
     let mut filled = 0;
     while filled < buffer.len() {
-        let left = deadline.saturating_duration_since(now());
+        let start = now();
+        between_reads(start - last);
+        let left = deadline.saturating_duration_since(start);
         if left.is_zero() {
             return Err(ErrorKind::TimedOut.into());
         }
         match source.read_within(&mut buffer[filled..], left) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(read) if read == buffer.len() - filled => return Ok(()),
             Ok(read) => filled += read,
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
@@ -1443,6 +1457,7 @@ pub(crate) fn read_exact_before(
             }
             Err(error) => return Err(error),
         }
+        last = now();
     }
     Ok(())
 }
@@ -1496,13 +1511,15 @@ pub(crate) fn test_read_paced(s: &mut UnixStream, step: usize, pace_ms: u64) -> 
 pub(super) mod tests {
     use super::{
         Accepted, Action, ControlListener, ControlResponse as CR, Dispatched, Incoming,
-        LifecycleResponse as LR, Response, WorkspaceAction as WA, socket_identity,
+        LifecycleResponse as LR, REPLY_DEADLINE, Response, Source, WorkspaceAction as WA,
+        read_response, socket_identity,
     };
     use crate::supervisor::temporary_directory;
     use rustix::net::sockopt as so;
     use std::{
+        cell::Cell,
         fs,
-        io::{Read, Write},
+        io::{self, Read, Write},
         os::unix::fs::PermissionsExt,
         os::unix::net::{UnixListener, UnixStream},
         thread,
@@ -1877,22 +1894,52 @@ pub(super) mod tests {
         }
     }
 
-    type Tx = Option<std::sync::mpsc::Sender<()>>;
-    struct Paced(UnixStream, usize, u64, usize, Tx);
+    struct Reader<F>(F);
+    impl<F: FnMut(&mut [u8], Duration) -> io::Result<usize>> Source for Reader<F> {
+        fn read_within(&mut self, buf: &mut [u8], t: Duration) -> io::Result<usize> {
+            (self.0)(buf, t)
+        }
+    }
 
-    impl super::Source for Paced {
-        fn read_within(&mut self, buf: &mut [u8], t: Duration) -> std::io::Result<usize> {
-            let lim = buf.len().min(self.1);
-            let n = self.0.read_within(&mut buf[..lim], t)?;
-            self.3 = self.3.saturating_sub(n);
-            if n > 0 && self.3 == 0 {
-                if let Some(tx) = self.4.take() {
-                    tx.send(()).unwrap();
+    #[test]
+    fn only_pauses_between_body_reads_count_as_client_stalls() {
+        use super::EndpointFailureKind::{Corrupt, Unreachable};
+        let frame = super::encode_response(&super::test_history(1)).unwrap();
+        let (header, body) = frame.split_at(super::HEADER_BYTES);
+        for close in [None, Some(io::ErrorKind::ConnectionReset)] {
+            for (first, step, reads, end, expected) in [
+                (0, 0, 1, 250, Corrupt),
+                (350, 0, 1, 0, Unreachable),
+                (0, 250, 1, 0, Unreachable),
+                (0, 200, 8, 0, Corrupt),
+                (0, 200, 9, 0, Unreachable),
+            ] {
+                for (paused, kind) in [(false, Corrupt), (true, expected)] {
+                    let start = Instant::now();
+                    let (clock, mut last) = (Cell::new(start), start);
+                    let bytes = body[..reads].chunks(1).map(|byte| (byte, step));
+                    let mut parts = std::iter::once((header, first)).chain(bytes);
+                    let src = Reader(|buf: &mut [u8], _| {
+                        let (mut part, ms) = parts.next().unwrap_or((&[], end));
+                        clock.set(clock.get() + Duration::from_millis(ms));
+                        match (part, close) {
+                            ([], Some(kind)) => Err(kind.into()),
+                            _ => part.read(buf),
+                        }
+                    });
+                    // Report completion before advancing through a client pause.
+                    let now = || {
+                        let at = std::mem::replace(&mut last, clock.get());
+                        if paused { at } else { clock.get() }
+                    };
+                    let err = read_response(src, false, start + REPLY_DEADLINE, now).unwrap_err();
+                    assert_eq!(err.kind, kind, "{paused} {first}/{step}/{reads}/{end}");
+                    match kind {
+                        Unreachable => assert_eq!(err.detail, "reply timed out"),
+                        _ => assert!(err.detail.starts_with("cannot read Eon action result:")),
+                    }
                 }
-                thread::sleep(Duration::from_millis(self.2));
-                self.3 = self.1;
             }
-            Ok(n)
         }
     }
 
@@ -1946,9 +1993,25 @@ pub(super) mod tests {
                 let act = Action::ReadTerminalHistory {
                     target: "p1".into(),
                 };
-                let s = super::test_send(&path, None, act);
-                let src = Paced(s, step, pace_ms, step, Some(tx));
-                let res = super::read_response(src, false, t0 + Duration::from_secs(10));
+                let mut s = super::test_send(&path, None, act);
+                let (bytes, mut notify) = (Cell::new(0), Some(tx));
+                let src = Reader(|buf: &mut [u8], t| {
+                    let lim = buf.len().min(step);
+                    let n = s.read_within(&mut buf[..lim], t)?;
+                    bytes.set(bytes.get() + n);
+                    Ok(n)
+                });
+                let res = read_response(src, false, t0 + Duration::from_secs(10), || {
+                    let at = Instant::now();
+                    if bytes.get() >= step {
+                        bytes.set(0);
+                        if let Some(tx) = notify.take() {
+                            tx.send(()).unwrap();
+                        }
+                        thread::sleep(Duration::from_millis(pace_ms));
+                    }
+                    at
+                });
                 (res, t0.elapsed())
             });
             rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -2106,7 +2169,7 @@ pub(super) mod tests {
                 let p = super::test_send(&socket, caller, Action::Workspace(act));
                 let no = |_, _| -> Dispatched { panic!("must refuse") };
                 c.accept(no).unwrap();
-                let r = super::read_response(p, lc, dl()).unwrap();
+                let r = read_response(p, lc, dl(), Instant::now).unwrap();
                 let ok = matches!(&r, CR::Workspace(Response::Failure(f)) | CR::Lifecycle(LR::Failure(f)) if f.code == "supervisor-unavailable");
                 assert!(ok, "{r:?}");
             }
@@ -2133,7 +2196,8 @@ pub(super) mod tests {
         ] {
             let stalled = sc(n, sz, &|_| key.clone());
             refuse(caller);
-            let got = super::read_response(push(Some("b"), small.clone()), false, dl()).unwrap();
+            let peer = push(Some("b"), small.clone());
+            let got = read_response(peer, false, dl(), Instant::now).unwrap();
             assert_eq!(got, CR::Workspace(small.clone()));
             drop(stalled);
             assert!(c.flush_idle());
@@ -2150,7 +2214,7 @@ pub(super) mod tests {
         })
         .unwrap();
         drop(stalled);
-        let reader = thread::spawn(move || super::read_response(p, false, dl()));
+        let reader = thread::spawn(move || read_response(p, false, dl(), Instant::now));
         c.1.drain();
         assert_eq!(reader.join().unwrap().unwrap(), CR::Workspace(snap));
         assert!(c.flush_idle());

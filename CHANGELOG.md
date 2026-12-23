@@ -88,6 +88,8 @@ names the old key and its replacement.
   (`eon-jz815`).
 - `eon update` and `eon doctor` explain that prerelease installations require
   a manual update or a reinstall from a stable release (`eon-fwozj`, `eon-zp14c`).
+- If the supervisor stalls and disconnects partway through a reply before
+  the deadline, Eon reports a read error instead of `reply timed out` (`eon-wdqsj`).
 
 ## v0.2.0 (2026-12-21)
 
