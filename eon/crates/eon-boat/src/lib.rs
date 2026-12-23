@@ -1613,9 +1613,7 @@ fn start_limits(
         .ok_or("unsupported-provider-output")?;
     if active != 0 || !siblings.is_empty() {
         let inventory = client.json(&["list", "--all"])?;
-        let rows = inventory["sandboxes"]
-            .as_array()
-            .ok_or("unsupported-provider-output")?;
+        let rows = complete_inventory(&inventory).ok_or("unsupported-provider-output")?;
         let mut seen = std::collections::BTreeSet::new();
         for row in rows.iter().filter(|row| {
             !matches!(
@@ -2667,6 +2665,40 @@ mod tests {
         serde_json::from_str(include_str!("../tests/fixtures/limits-1.0.105.json")).unwrap()
     }
 
+    fn running_sibling() -> Record {
+        serde_json::from_value(json!({
+            "schema": 1, "run_id": "sibling", "pid": 1, "phase": "running", "where": "boat",
+            "vm_id": "bx_test", "tree": "test", "base": "test", "started": 0, "expires_at": 61,
+            "credentials_absent": true, "machine": "large"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn start_limits_requires_complete_inventory_even_when_active_count_matches() {
+        let siblings = [running_sibling()];
+        let unsupported = || Err("unsupported-provider-output".into());
+        for (page, expected) in [
+            (json!({"hasMore": true}), unsupported()),
+            (json!({}), unsupported()),
+            (json!({"hasMore": false}), Ok(())),
+        ] {
+            let mut limits = paid_limits();
+            limits["activeSandboxes"] = json!(1);
+            let list = json!({"pageInfo": page, "sandboxes": [{
+                "id": "bx_test", "name": "eon-build-sibling", "type": "large", "state": "running"
+            }]});
+            let (_sim, _, _) = sim::scripted(move |_, verb, _| match verb {
+                "limits" => sim::reply(0, limits.to_string()),
+                "list" => sim::reply(0, list.to_string()),
+                _ => panic!("unexpected {verb}"),
+            });
+            let client = Client::cleanup(Machine::Large, CONTROL, false);
+            let result = start_limits(&client, &BoatConfig::default(), &siblings);
+            assert_eq!(result.map(|_| ()), expected, "{page}");
+        }
+    }
+
     #[test]
     fn prepaid_pack_admission_preserves_weighted_budget_and_start_policy() {
         let mut paid = paid_limits();
@@ -2676,12 +2708,7 @@ mod tests {
             |paid: &Value, siblings: &[Record]| budget(paid, &config, Machine::Large, 1, siblings);
         let pack_needed = 2 * (7200 + 3600 + TEARDOWN) - 3599;
         let insufficient = || Err("budget-reserve-or-trial-cap".into());
-        let siblings = [serde_json::from_value(json!({
-            "schema": 1, "run_id": "sibling", "pid": 1, "phase": "running", "where": "boat",
-            "tree": "test", "base": "test", "started": 0, "expires_at": 61,
-            "credentials_absent": true, "machine": "large"
-        }))
-        .unwrap()];
+        let siblings = [running_sibling()];
         for (siblings, needed) in [
             (&[][..], pack_needed),
             (&siblings[..], pack_needed + 2 * (60 + TEARDOWN)),
