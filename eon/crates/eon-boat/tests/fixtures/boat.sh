@@ -28,6 +28,14 @@ if [ -d "$root/pool" ]; then
       fi
       ;;
     limits)
+      # Holds a starter's last allowance read, before it counts active VMs.
+      if [ "${BOAT_TEST_VM_MODE:-}" = limits-hold ]; then
+        echo >> "$root/starter-limits"
+        if [ "$(wc -l < "$root/starter-limits")" = 3 ]; then
+          touch "$root/admitting"
+          while [ ! -e "$root/continue-admission" ]; do sleep 0.05; done
+        fi
+      fi
       for machine in "$root/pool/"*/state; do
         [ -f "$machine" ] || continue
         case "$(cat "$machine")" in running|stopping) active=$((active + 1)) ;; esac
@@ -47,9 +55,10 @@ if [ -d "$root/pool" ]; then
       printf ']}\n'
       exit 0
       ;;
-    info|exec|push|stop|usage|delete|scp)
+    info|exec|push|stop|usage|delete|deletion|scp)
       case "$verb" in
         delete) id=$2 ;;
+        deletion) id=bx_${2#bdop_} ;;
         scp) id=${1%%:*} ;;
         *) id=$1 ;;
       esac
@@ -59,8 +68,21 @@ if [ -d "$root/pool" ]; then
   esac
 else
   [ ! -e "$root/deleted" ] || id=bx_next
+  if [ "$verb" = deletion ]; then id=$(cat "$root/delete-target"); fi
 fi
 mode=$(cat "$root/mode" 2>/dev/null || true)
+deletion_report() {
+  status=$(cat "$root/delete-status" 2>/dev/null || echo completed)
+  operation=$(cat "$root/delete-operation") target=$id
+  case "$status" in
+    lost) exit 1 ;;
+    processing-then-lost) status=processing; echo lost > "$root/delete-status" ;;
+    missing) echo '{}'; exit 0 ;;
+    mismatch) operation=bdop_ffffffffffffffffffffffffffffffff; status=completed ;;
+    wrong-target) target=bx_other; status=completed ;;
+  esac
+  printf '{"operation":{"id":"%s","kind":"sandbox","targetId":"%s","status":"%s"}}\n' "$operation" "$target" "$status"
+}
 case "$verb" in
 env)
   [ "$1" = info ]; [ "$2" = eon-builds ]
@@ -246,7 +268,7 @@ stop)
   if [ "$mode" = stuck-stop ]; then echo stopping > "$root/state"; echo 1000 > "$root/stop-polls";
   else echo stopped > "$root/state"; fi
   rm -f "$root/hold"
-  echo '{"success":true}'
+  printf '{"sandbox":{"id":"%s","state":"%s"}}\n' "$id" "$(cat "$root/state")"
   ;;
 delete)
   [ "$1" = --yes ]; [ "$2" = "$id" ]
@@ -257,10 +279,22 @@ delete)
     exit 1
   fi
   [ ! -e "$root/delete-refused" ] || exit 1
+  [ "$(cat "$root/state" 2>/dev/null || true)" != deleted ] || exit 1
   touch "$root/deleted"
   rm -f "$root/old-command"
   echo deleted > "$root/state"
-  echo '{"success":true}'
+  printf '%s\n' "$id" > "$root/delete-target"
+  case "$id" in
+    bx_test) operation=bdop_00000000000000000000000000000001 ;;
+    bx_next) operation=bdop_00000000000000000000000000000002 ;;
+    *) operation=bdop_${id#bx_} ;;
+  esac
+  printf '%s\n' "$operation" > "$root/delete-operation"
+  deletion_report
+  ;;
+deletion)
+  [ "$1" = status ]; [ "$2" = "$(cat "$root/delete-operation")" ]
+  deletion_report
   ;;
 usage)
   [ ! -e "$root/usage-fails" ] || exit 1

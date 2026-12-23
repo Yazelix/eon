@@ -129,6 +129,10 @@ names the old key and its replacement.
   uncertain` error shows its paths without quotes, a backslash as `\\` and a
   byte that is not UTF-8 as `\xNN`. `--json` output does not change
   (`eon-do2ir`).
+- Experimental Boat routing in `eon agent` now waits for Boat to confirm that a
+  run's VM is deleted. If Boat does not confirm it in time, the run exits 125 and
+  the next runs stay local until it does. `eon agent slot ls --json` shows the
+  open deletion under `deletion` in the run's record (`eon-f676x`, EON-C40).
 
 ## v0.2.0 (2026-12-21)
 

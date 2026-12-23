@@ -2330,6 +2330,103 @@ fn a_budget_loss_after_launch_kills_retires_and_exits_125_without_a_local_run() 
 }
 
 #[test]
+fn boat_deletion_operation_blocks_sibling_recovery_until_completed() {
+    let f = Fixture::parallel_boat();
+    let mut first = f.pool_start("hold");
+    let first_vm = f.pool_attached(&first);
+    let mut second = f.pool_start("hold");
+    let vm = f.pool_attached(&second);
+    let status = vm.join("delete-status");
+    fs::write(&status, "processing-then-lost").unwrap();
+    fs::remove_file(vm.join("hold")).unwrap();
+    assert_eq!(second.wait().code(), Some(125));
+    assert_eq!(
+        fs::read_to_string(vm.join("state")).unwrap().trim(),
+        "deleted"
+    );
+    fs::remove_file(first_vm.join("hold")).unwrap();
+    first.success();
+    let journal = f.root().join("boat/current-2.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&journal).unwrap()).unwrap();
+    let original = read();
+    assert_eq!(original["deletion"]["status"], "processing");
+    // Without a valid newer status, recovery keeps the last known one.
+    for (state, known) in [
+        ("lost", "processing"),
+        ("blocked", "blocked"),
+        ("private-detail", "blocked"),
+        ("processing", "processing"),
+        ("failed", "failed"),
+        ("missing", "failed"),
+        ("mismatch", "failed"),
+        ("wrong-target", "failed"),
+    ] {
+        fs::write(&status, state).unwrap();
+        let out = f.pool_command().output().unwrap();
+        assert!(out.status.success(), "{state}: {out:?}");
+        assert!(f.dir.path().join("local-ran").exists(), "{state}");
+        fs::remove_file(f.dir.path().join("local-ran")).unwrap();
+        assert_eq!(read()["phase"], "cleanup-unknown", "{state}");
+        assert_eq!(read()["run_id"], original["run_id"], "{state}");
+        assert_eq!(
+            read()["deletion"]["id"],
+            original["deletion"]["id"],
+            "{state}"
+        );
+        assert_eq!(read()["deletion"]["status"], known, "{state}");
+        assert_eq!(
+            calls(&f).iter().filter(|c| *c == "new").count(),
+            2,
+            "{state}"
+        );
+    }
+    fs::write(&status, "completed").unwrap();
+    assert!(f.pool_command().output().unwrap().status.success());
+    assert!(!f.dir.path().join("local-ran").exists());
+    assert_eq!(read()["phase"], "stopped");
+    assert_eq!(calls(&f).iter().filter(|c| *c == "new").count(), 3);
+    assert_eq!(calls(&f).iter().filter(|c| *c == "delete").count(), 3);
+}
+
+#[test]
+fn boat_start_stays_local_when_a_sibling_cleanup_turns_unknown_before_new() {
+    let f = Fixture::parallel_boat();
+    let provider = f.dir.path().join("provider");
+    let mut sibling = f.pool_start("hold");
+    let vm = f.pool_attached(&sibling);
+    fs::write(vm.join("delete-status"), "lost").unwrap();
+    let mut starter = f.pool_start("limits-hold");
+    until(|| provider.join("admitting").exists().then_some(()));
+    fs::remove_file(vm.join("hold")).unwrap();
+    assert_eq!(sibling.wait().code(), Some(125));
+    assert_eq!(f.list()["boat"]["phase"], "cleanup-unknown");
+    fs::write(provider.join("continue-admission"), "").unwrap();
+    assert!(starter.wait().success());
+    assert!(starter.stderr().contains("remote-cleanup-unknown"));
+    assert!(f.dir.path().join("local-ran").exists());
+    assert_eq!(calls(&f).iter().filter(|c| *c == "new").count(), 1);
+}
+
+#[test]
+fn boat_lost_delete_response_cannot_be_replaced_by_list_absence() {
+    let f = Fixture::boat_fixture();
+    let provider = f.dir.path().join("provider");
+    fs::write(provider.join("delete-status"), "lost").unwrap();
+    let out = f.pool_command().output().unwrap();
+    assert_eq!(out.status.code(), Some(125));
+    let info_before = calls(&f).iter().filter(|c| *c == "info").count();
+    fs::write(provider.join("delete-status"), "completed").unwrap();
+    let out = f.pool_command().output().unwrap();
+    assert!(out.status.success());
+    assert!(f.dir.path().join("local-ran").exists());
+    assert_eq!(f.list()["boat"]["phase"], "cleanup-unknown");
+    assert_eq!(calls(&f).iter().filter(|c| *c == "new").count(), 1);
+    assert_eq!(calls(&f).iter().filter(|c| *c == "delete").count(), 1);
+    assert_eq!(calls(&f).iter().filter(|c| *c == "stop").count(), 1);
+    assert!(calls(&f).iter().filter(|c| *c == "info").count() > info_before);
+}
+
+#[test]
 fn boat_unconfirmed_deletion_keeps_125_and_both_reasons() {
     // (mode, flag, reason): unknown cleanup exits 125 before any local fallback and
     // keeps the run's own reason beside the cleanup's.
@@ -2390,7 +2487,12 @@ fn review_canceling_reconciliation_of_a_started_vm_returns_promptly() {
     // The stop wait alone is 45 s; a signal ends it at once.
     assert!(signaled.elapsed() < Duration::from_secs(10));
     assert!(!f.dir.path().join("local-ran").exists());
-    assert!(!calls(&f).iter().any(|c| c == "new"));
+    assert!(
+        !calls(&f)
+            .iter()
+            .any(|c| matches!(c.as_str(), "new" | "usage" | "delete"))
+    );
+    assert_eq!(f.list()["boat"]["phase"], "running");
 }
 
 #[test]
@@ -2404,6 +2506,7 @@ fn review_reconciliation_keeps_the_run_duration_and_its_usage() {
     record["duration_seconds"] = 885.into();
     record["usage"] = serde_json::json!({"seconds": 885, "dollars": 0.01, "running": false});
     fs::write(current, serde_json::to_vec(&record).unwrap()).unwrap();
+    fs::write(f.dir.path().join("provider/state"), "stopped").unwrap();
     fs::write(f.dir.path().join("provider/usage-fails"), "").unwrap();
     let out = f
         .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])

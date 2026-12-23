@@ -666,6 +666,14 @@ the kill, copy, stop, usage and delete steps. It is capped at 2 MiB. The Boat
 CLI's stderr during an attach also reaches the terminal, with control
 characters escaped as `\xNN` so it cannot drive the terminal. A cleanup failure leaves a visible record that must
 be reconciled before another remote VM starts.
+`eon agent slot ls --json` shows that record in `holders` with the phase
+`cleanup-unknown` and, once Boat accepted the deletion, its operation `id` and
+last known `status` in `deletion`. Each later start that could run remotely
+asks Boat about it again by itself and runs locally until Boat confirms the
+deletion. If Boat never does, ask Boat's support to finish the operation with
+that `id`; the next start then clears the record. If the record has no
+`deletion` and the VM is gone, Eon cannot confirm the deletion and has no
+command yet that clears the record.
 An unreadable or incompatible Boat journal appears as `boat_error` in JSON
 listing and a reason in text; local holders and waiters remain visible.
 Usage dollars report Boat's metered list cost for the run.

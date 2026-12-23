@@ -65,6 +65,8 @@ pub(crate) struct Record {
     #[serde(rename = "where")]
     location: String,
     pub vm_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deletion: Option<Deletion>,
     command_pid: Option<u64>,
     tree: String,
     base: String,
@@ -93,6 +95,12 @@ pub(crate) struct Record {
     queue_wait_avoided_seconds: Option<u64>,
     #[serde(default)]
     queue_wait_reason: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Deletion {
+    id: String,
+    status: String,
 }
 
 impl Record {
@@ -178,6 +186,9 @@ impl Client {
         }
         let attach = matches!(output, Output::Attach(..));
         let mut command = self.command(json || attach, args);
+        if !creating && self.canceled() {
+            return Err("interrupted".into());
+        }
         #[cfg(test)]
         let mut output = output;
         #[cfg(test)]
@@ -403,13 +414,17 @@ fn pinned_row(client: &Client, image: &Image) -> Result<(), String> {
 fn stop_vm(client: &Client, id: &str) -> Result<(), String> {
     let started = now();
     let requested = client.json(&["stop", id]);
+    let stopped = |info: &Value| {
+        let vm = sandbox(info);
+        vm["id"] == id && matches!(vm["state"].as_str(), Some("stopped" | "archived"))
+    };
+    if requested.as_ref().is_ok_and(stopped) {
+        return Ok(());
+    }
     let wait_until = (started + Duration::from_secs(STOP_WAIT)).min(client.deadline);
     while now() < wait_until && !client.canceled() {
         if let Ok(info) = client.json(&["info", id])
-            && matches!(
-                sandbox(&info)["state"].as_str(),
-                Some("stopped" | "archived")
-            )
+            && stopped(&info)
         {
             return Ok(());
         }
@@ -427,8 +442,73 @@ fn safe_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn delete_vm(client: &Client, id: &str) -> Result<(), String> {
-    let _ = client.json(&["delete", "--yes", id]);
+fn safe_operation_id(id: &str) -> bool {
+    id.strip_prefix("bdop_").is_some_and(|hex| {
+        hex.len() == 32
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
+fn delete_vm(client: &Client, lease: &Lease, record: &mut Record, id: &str) -> Result<(), String> {
+    let unknown = "remote-cleanup-unknown";
+    let mut value = match &record.deletion {
+        Some(op) if safe_operation_id(&op.id) => client.json(&["deletion", "status", &op.id]),
+        Some(_) => return Err(unknown.into()),
+        None => client.json(&["delete", "--yes", id]),
+    }
+    .map_err(|_| unknown)?;
+    // Reserve a full control call for the inventory check after completion.
+    let poll = Client {
+        deadline: client.deadline - Duration::from_secs(CONTROL),
+        ..*client
+    };
+    loop {
+        let op = &value["operation"];
+        let operation_id = op["id"]
+            .as_str()
+            .filter(|id| safe_operation_id(id))
+            .ok_or(unknown)?;
+        if op["kind"] != "sandbox"
+            || op["targetId"] != id
+            || record
+                .deletion
+                .as_ref()
+                .is_some_and(|old| old.id != operation_id)
+        {
+            return Err(unknown.into());
+        }
+        let status = op["status"].as_str().filter(|status| {
+            matches!(
+                *status,
+                "pending" | "processing" | "in-progress" | "blocked" | "failed" | "completed"
+            )
+        });
+        // An unrecognized status never replaces the last known one.
+        if status.is_some() || record.deletion.is_none() {
+            record.deletion = Some(Deletion {
+                id: operation_id.into(),
+                status: status.unwrap_or("unknown").into(),
+            });
+            lease.save(record)?;
+        }
+        if status == Some("completed") {
+            break;
+        }
+        if !client.cleanup
+            || !matches!(status, Some("pending" | "processing" | "in-progress"))
+            || client.canceled()
+            || now() >= poll.deadline
+        {
+            return Err(unknown.into());
+        }
+        pause(Duration::from_secs(1).min(poll.deadline.saturating_duration_since(now())));
+        value = poll
+            .json(&["deletion", "status", operation_id])
+            .map_err(|_| unknown)?;
+    }
+    // Inventory can contradict completion, but absence alone never proves it.
     let list = client.json(&["list", "--all"])?;
     if list["sandboxes"].as_array().is_some_and(|vms| {
         vms.iter().all(|vm| {
@@ -443,29 +523,43 @@ fn delete_vm(client: &Client, id: &str) -> Result<(), String> {
     }
 }
 
-/// Stop for final usage, then delete once: no VM outlives its run, so none can be
-/// resumed. Each step has its own budget, so a slow stop cannot starve the delete.
+/// Stop for final usage, then submit deletion or reconcile its recorded operation.
+/// Each step has its own budget, so a slow stop cannot starve the delete.
 fn retire(
-    machine: Machine,
+    lease: &Lease,
+    record: &mut Record,
     cancelable: bool,
-    (id, started): (&str, u64),
     log: Option<&attach::Evidence>,
-) -> (Option<Value>, Result<(), String>) {
-    let step = |name: &str, seconds, run: &dyn Fn(&Client) -> Result<(), String>| {
-        teardown_step(log, (machine, seconds, cancelable), name, run)
-    };
-    let _ = step("stop", STOP_STEP, &|client| stop_vm(client, id));
-    let usage = std::cell::RefCell::new(None);
-    let _ = step("usage", CONTROL, &|client| {
-        *usage.borrow_mut() = self::usage(client, id, started);
-        usage
-            .borrow()
-            .as_ref()
-            .map(|_| ())
-            .ok_or_else(|| "usage-unavailable".into())
-    });
-    let deleted = step("delete", 2 * CONTROL, &|client| delete_vm(client, id));
-    (usage.into_inner(), deleted)
+) -> Result<(), String> {
+    let id = record.vm_id.clone().ok_or("remote-cleanup-unknown")?;
+    let machine = record.machine;
+    if record.deletion.is_none() {
+        let _ = teardown_step(log, (machine, STOP_STEP, cancelable), "stop", |client| {
+            stop_vm(client, &id)
+        });
+        if cancelable && Signals::caught() != 0 {
+            return Err("interrupted".into());
+        }
+        let _ = teardown_step(log, (machine, CONTROL, cancelable), "usage", |client| {
+            record.usage =
+                Some(self::usage(client, &id, record.started).ok_or("usage-unavailable")?);
+            Ok(())
+        });
+    }
+    if cancelable && Signals::caught() != 0 {
+        return Err("interrupted".into());
+    }
+    // Close admission before submission, including wrapper loss before the response arrives.
+    record.phase = "cleanup-unknown".into();
+    let saved = lease.save(record);
+    let deleted = teardown_step(
+        log,
+        (machine, 2 * CONTROL, cancelable),
+        "delete",
+        |client| delete_vm(client, lease, record, &id),
+    );
+    saved?;
+    deleted
 }
 
 /// One teardown step on a fresh client with its own budget, so a slow step cannot starve
@@ -474,7 +568,7 @@ fn teardown_step(
     log: Option<&attach::Evidence>,
     (machine, seconds, cancelable): (Machine, u64, bool),
     name: &str,
-    run: &dyn Fn(&Client) -> Result<(), String>,
+    run: impl FnOnce(&Client) -> Result<(), String>,
 ) -> Result<(), String> {
     let began = now();
     let result = run(&Client::cleanup(machine, seconds, cancelable));
@@ -580,20 +674,29 @@ fn recover_record(
     if evidence.is_none() {
         published.clone()?;
     }
-    let target = (id.as_str(), old.started);
-    let (usage, retired) = retire(client.machine, !client.cleanup, target, evidence);
-    if usage.is_some() {
-        old.usage = usage;
+    let was_unknown = old.phase == "cleanup-unknown";
+    // Without a recorded operation, retry retirement only while the owned VM is observable.
+    if was_unknown
+        && old.deletion.is_none()
+        && !client.json(&["info", &id]).is_ok_and(|info| {
+            let vm = sandbox(&info);
+            vm["id"] == id && vm["state"].as_str().is_some_and(|state| state != "deleted")
+        })
+    {
+        return Err("remote-cleanup-unknown".into());
+    }
+    let retired = retire(lease, old, !client.cleanup, evidence);
+    if evidence.is_none() && !was_unknown && retired.as_ref().is_err_and(|e| e == "interrupted") {
+        return retired;
     }
     if let Err(cleanup) = &retired {
-        if evidence.is_none() {
-            return retired;
-        }
         old.phase = "cleanup-unknown".into();
-        old.reason = Some(match old.reason.take() {
-            Some(reason) => format!("{reason}; cleanup {cleanup}"),
-            None => cleanup.clone(),
-        });
+        if !was_unknown || old.reason.is_none() {
+            old.reason = Some(match old.reason.take() {
+                Some(reason) => format!("{reason}; cleanup {cleanup}"),
+                None => cleanup.clone(),
+            });
+        }
     } else {
         old.phase = "stopped".into();
         old.reason
@@ -743,6 +846,7 @@ fn run(
         phase: "creating".into(),
         location: "boat".into(),
         vm_id: None,
+        deletion: None,
         command_pid: None,
         tree: source.tree.clone(),
         base: source.base.clone(),
@@ -773,6 +877,16 @@ fn run(
     };
     if qualification_blocked(&lease.root, machine) {
         return fallback("boat-capacity qualification-stale".into());
+    }
+    // A sibling's cleanup can become unknown during the provider calls above.
+    for slot in lease::SLOTS.filter(|slot| *slot != lease.slot) {
+        match lease::record(&lease.root, slot) {
+            Ok(Some(sibling)) if sibling.phase == "cleanup-unknown" => {
+                return fallback("remote-cleanup-unknown".into());
+            }
+            Ok(_) => (),
+            Err(reason) => return fallback(reason),
+        }
     }
     // Include the bounded create call before the provider's VM lifetime.
     record.expires_at =
@@ -998,8 +1112,9 @@ fn run(
     }
     // Each step below has its own budget, so a slow kill cannot cut a copy short.
     let step = |name: &str, args: &[&str]| {
-        let run = |c: &Client| c.success(args);
-        teardown_step(Some(&evidence), (machine, CONTROL, false), name, &run)
+        teardown_step(Some(&evidence), (machine, CONTROL, false), name, |c| {
+            c.success(args)
+        })
     };
     if execution.is_err()
         && let Some(process) = record.command_pid
@@ -1116,8 +1231,7 @@ fn run(
     record.phase = "stopping".into();
     record.duration_seconds = Some(ran);
     let record_saved = lease.save(&record);
-    let (usage, retired) = retire(machine, false, (&id, started), Some(&evidence));
-    record.usage = usage;
+    let retired = retire(&lease, &mut record, false, Some(&evidence));
     if let Ok(after) = Client::cleanup(machine, CONTROL, false).json(&["limits", "--all"]) {
         let before = &allowance_before;
         if billing_policy(before) == Ok(true) && billing_policy(&after) == Ok(true) {
@@ -2777,6 +2891,19 @@ mod tests {
         (file, evidence)
     }
 
+    fn retirement_record(phase: &str) -> (tempfile::TempDir, Lease, Record) {
+        let root = tempfile::tempdir().unwrap();
+        private::directory(&root.path().join("boat"), NOUN).unwrap();
+        let lease = Lease::claim(root.path(), 1).unwrap().unwrap();
+        let record = serde_json::from_value(json!({
+            "schema": 1, "run_id": "11111111111111111111111111111111", "pid": 1,
+            "phase": phase, "where": "boat", "vm_id": "bx_test", "tree": "test",
+            "base": "test", "started": 0, "credentials_absent": true, "machine": "large"
+        }))
+        .unwrap();
+        (root, lease, record)
+    }
+
     #[test]
     fn retirement_bounds_the_stop_wait_and_gives_usage_and_delete_their_own_budgets() {
         // (row, first poll that reports stopped, seconds the stop request and usage and delete
@@ -2787,6 +2914,7 @@ mod tests {
         for (row, stopped_from, (request, slow), stop, usage_at) in [
             ("stuck", usize::MAX, (0, 0), unconfirmed, 45.),
             ("delayed", 3, (0, 0), "stop ok elapsed=2", 2.),
+            ("confirmed", 0, (0, 0), "stop ok elapsed=0", 0.),
             ("slow cleanup", usize::MAX, (0, 10), unconfirmed, 45.),
             ("stop past its budget", usize::MAX, (61, 0), timed_out, 61.),
         ] {
@@ -2803,22 +2931,36 @@ mod tests {
                         slow
                     }));
                     let usage = r#"{"seconds":45,"dollars":0.01,"running":false}"#;
-                    sim::reply(0, if kind == "usage" { usage } else { "{}" })
+                    let deletion = r#"{"operation":{"id":"bdop_00000000000000000000000000000001","kind":"sandbox","targetId":"bx_test","status":"completed"}}"#;
+                    sim::reply(
+                        0,
+                        match kind {
+                            "usage" => usage,
+                            "delete" => deletion,
+                            "stop" if row == "confirmed" => {
+                                r#"{"sandbox":{"id":"bx_test","state":"archived"}}"#
+                            }
+                            _ => "{}",
+                        },
+                    )
                 }
                 "list" => sim::reply(0, r#"{"sandboxes":[]}"#),
                 _ => sim::reply(0, "{}"),
             });
             let (file, log) = evidence();
-            let (usage, deleted) = retire(Machine::Large, false, ("bx_test", 0), Some(&log));
+            let (_root, lease, mut record) = retirement_record("stopping");
+            let deleted = retire(&lease, &mut record, false, Some(&log));
             let log = fs::read_to_string(file.path()).unwrap();
             assert_eq!(deleted, Ok(()), "{row}: {log}");
-            assert_eq!(usage.unwrap()["seconds"], 45, "{row}");
+            assert_eq!(record.usage.unwrap()["seconds"], 45, "{row}");
             assert!(log.contains(stop), "{row}: {log}");
             let ok = |step| log.contains(&format!("{step} ok elapsed={slow}"));
             assert!(ok("usage") && ok("delete"), "{row}: {log}");
             assert_eq!(sim::at(&calls, "delete").len(), 1, "{row}");
             assert_eq!(sim::at(&calls, "usage"), [usage_at], "{row}");
-            if row != "delayed" && request == 0 {
+            if row == "confirmed" {
+                assert!(sim::at(&calls, "info").is_empty());
+            } else if row != "delayed" && request == 0 {
                 // One poll a second for the whole stop wait.
                 let polls: Vec<f64> = (0..45).map(f64::from).collect();
                 assert_eq!(sim::at(&calls, "info"), polls, "{row}");
@@ -2835,6 +2977,48 @@ mod tests {
             (clock.now().as_secs(), sim::at(&calls, "info").len()),
             (20, 20)
         );
+    }
+
+    #[test]
+    fn deletion_polls_within_budget_and_persists_only_valid_evidence() {
+        let valid = "bdop_00000000000000000000000000000001";
+        let vm = "sandbox";
+        let done = "completed";
+        let active = "in-progress";
+        for (kind, id, initial, polled, status, elapsed, polls) in [
+            (vm, valid, "processing", done, Some(done), 1, 1),
+            (vm, valid, "pending", active, Some(active), 30, 29),
+            ("snapshot", valid, done, "", None, 0, 0),
+            (vm, "--invalid", done, "", None, 0, 0),
+            (vm, "bdop_bad", done, "", None, 0, 0),
+            (vm, valid, "private-detail", "", Some("unknown"), 0, 0),
+        ] {
+            let (_sim, clock, calls) = sim::scripted(move |_, verb, _| match verb {
+                "delete" | "deletion" => sim::reply(
+                    0,
+                    json!({"operation": {
+                        "id": id, "kind": kind, "targetId": "bx_test",
+                        "status": if verb == "delete" { initial } else { polled }
+                    }})
+                    .to_string(),
+                ),
+                "list" => sim::reply(0, r#"{"sandboxes":[]}"#),
+                _ => panic!("unexpected {verb}"),
+            });
+            let (root, lease, mut record) = retirement_record("cleanup-unknown");
+            lease.save(&record).unwrap();
+            let client = Client::cleanup(Machine::Large, 2 * CONTROL, false);
+            let result = delete_vm(&client, &lease, &mut record, "bx_test");
+            let saved = lease::record(root.path(), 1).unwrap().unwrap();
+            assert_eq!(saved.deletion.as_ref().map(|op| op.status.as_str()), status);
+            let complete = status == Some(done);
+            let error = (!complete).then_some("remote-cleanup-unknown");
+            assert_eq!(result.err().as_deref(), error);
+            assert_eq!(clock.now().as_secs(), elapsed);
+            assert_eq!(sim::at(&calls, "delete"), [0.]);
+            assert_eq!(sim::at(&calls, "deletion").len(), polls);
+            assert_eq!(sim::at(&calls, "list").len(), usize::from(complete));
+        }
     }
 
     #[test]
