@@ -88,6 +88,8 @@ impl Failure {
     }
 
     /// The control failure with its detail cut to `bound` bytes, keeping `tail()`.
+    /// With `human`, the human detail replaces the detail if there is one, and the text is
+    /// escaped after the cut, so it can be longer than `bound`.
     pub(super) fn bounded(mut self, bound: usize, human: bool) -> ControlFailure {
         if human && let Some(detail) = self.human.take() {
             self.detail = detail;
