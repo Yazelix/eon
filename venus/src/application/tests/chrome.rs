@@ -1576,7 +1576,7 @@ fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
     );
 }
 
-/// A running window, generation g7, with three live terminals and none busy.
+/// A running window, generation G7, with three live terminals and none busy.
 pub(super) fn quit_snapshot() -> Snapshot {
     use eon_workspace_protocol::v52::{BusyTerminals, RunningWindows, WindowEntry, WindowState};
 
@@ -1609,7 +1609,7 @@ pub(super) fn quit_snapshot() -> Snapshot {
                 created_build: Some("g1-00000000000000000000000000000001".into()),
                 active_build: Some("g1-00000000000000000000000000000001".into()),
                 window: None,
-                generation: "g7".into(),
+                generation: GENERATION_G7.into(),
                 name: None,
                 started_at: None,
                 live_terminals: Some(3),
@@ -1701,7 +1701,7 @@ pub(super) fn busy_p1() -> eon_workspace_protocol::v52::BusyTerminals {
 
 fn stop_g7() -> Outgoing {
     Outgoing::Stop {
-        generation: "g7".into(),
+        generation: GENERATION_G7.into(),
     }
 }
 
@@ -2363,15 +2363,13 @@ fn a_worker_failure_notice_names_how_to_reopen_this_window() {
         )
     };
     let default = quit_snapshot();
-    assert_eq!(
-        no_worker_notice(Some(&default)),
-        reopen("eon window attach")
-    );
+    let lifetime = format!("eon window attach w-{GENERATION_G7}");
+    assert_eq!(no_worker_notice(Some(&default)), reopen(&lifetime));
     let mut named = default.clone();
-    named.running.as_mut().unwrap().this.window = Some("0000002a".into());
+    named.running.as_mut().unwrap().this.window = Some("w-0000002a".into());
     assert_eq!(
         no_worker_notice(Some(&named)),
-        reopen("eon window attach 0000002a")
+        reopen("eon window attach w-0000002a")
     );
     // eonbase has no running-windows summary and its own namespace.
     let mut eonbase = default;

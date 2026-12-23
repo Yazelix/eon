@@ -104,12 +104,30 @@ TOCTOU window. If a retry connects to a different peer process, or if a pinned
 retry cannot read the connected peer's identity (for example, on macOS, where
 `LOCAL_PEERPID` fails once the peer closes, a peer that sends an early `Busy`
 and closes at once), Venus drops the stream without sending `Hello`, cancels
-retry, and ends terminally while keeping the last coherent scene. When the
-peer's identity cannot be read, the notice also tells the user to reopen the
+retry, and ends terminally while keeping the last coherent scene. A replacement
+notice keeps the endpoint path and names only this launch mode's recovery, worded
+from the current state each time it shows. In Eon it says to detach the window
+with the detach chord (`Alt+Shift+D`, `Option+Shift+D` on macOS), then run
+`eon window attach ID`. ID is the window's ID, or `w-` and its generation in the
+default namespace. While input is locked, it first says to unlock it with the
+`[keys] input_lock` chord (`Alt+Shift+I` by default). While a configured popup
+takes the detach chord, it says to run `eon window reload ID` in another pane of
+the window instead, because the Window menu can be missing too and Reload needs
+the window's focus. Reload does not work for an install from the Linux archive,
+because it accepts only a Venus in `/nix/store`.
+It never says to close an Eon window, since closing quits its terminals. In
+eonbase, which supervises Venus without a workspace, it says to close the window
+and run `eonbase attach GENERATION`. Venus reads the generation from the
+directory of its Orbit socket, because a bare `eonbase attach` presents the
+invoking build's generation, which differs after an upgrade. Another `eonbase`
+build can attach it only while its EONW version and component graph match,
+because eonbase records no launcher to run the original build. Standalone, the
+notice says to reopen Venus. When the peer's identity cannot be read, the notice
+also tells the user to reopen the
 session to retry. Orbit keeps a connection it turns away during another peer's
-negotiation open after its `Busy`, write side shut, until the client hangs up
-or Orbit's finish bound passes, so on macOS too that client identifies the
-original Orbit and handles its `Busy` as on Linux.
+negotiation open after its `Busy`, write side shut, until the client hangs up or
+Orbit's finish bound passes, so on macOS too that client identifies the original
+Orbit and handles its `Busy` as on Linux.
 Visible panes keep their pin and recovery state across selected/column role
 swaps; when a supervising workspace reports a pane offline, Venus clears the
 pin so a later live attachment can pin its new Orbit process.

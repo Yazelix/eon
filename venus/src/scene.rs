@@ -849,11 +849,7 @@ impl WindowMenuAction {
     #[must_use]
     pub fn peer(window: &eon_workspace_protocol::v52::WindowEntry) -> Self {
         Self::QuitOther {
-            // The full lifetime ID names a default-namespace peer across upgrades.
-            id: window
-                .window
-                .clone()
-                .unwrap_or_else(|| format!("w-{}", window.generation)),
+            id: window.id(),
             generation: window.generation.clone(),
         }
     }

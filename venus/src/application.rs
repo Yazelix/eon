@@ -141,7 +141,9 @@ fn modifier_key(key: PhysicalKey) -> bool {
     )
 }
 
-use eon_workspace_protocol::shortcuts::{Platform as NativePlatform, ReleasedShortcuts};
+use eon_workspace_protocol::shortcuts::{
+    Platform as NativePlatform, ReleasedShortcuts, display_chord,
+};
 const NATIVE_PLATFORM: NativePlatform = NativePlatform::CURRENT;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2426,11 +2428,7 @@ impl Application {
         };
         let state = self.window.as_ref()?;
         let snapshot = self.workspace_model.snapshot()?;
-        let detach = || {
-            (!snapshot.input_locked)
-                .then(|| detach_chord(&snapshot.entries))
-                .flatten()
-        };
+        let detach = || detach_chord(&snapshot.entries).filter(|_| !snapshot.input_locked);
         let (tab, pane) = match &prompt.target {
             PromptTarget::CloseTab { tab, action } => (
                 tab,
@@ -5780,6 +5778,9 @@ impl Application {
                 }
             }
             (_, TransportEvent::Lost(detail)) => self.view_mut(column).model.mark_lost(detail),
+            (_, TransportEvent::Replaced(detail)) => {
+                self.view_mut(column).model.mark_replaced(detail);
+            }
         }
         if retryable_event || self.view_mut(column).model.is_terminal() {
             if column.is_none() {
@@ -6766,12 +6767,50 @@ impl Application {
                 "Orbit uses local-session revision {version}; Venus requires revision {}.",
                 session::VERSION
             ),
-            ConnectionState::Lost { .. } if defer_loss => self.quiet_status(),
+            ConnectionState::Lost { .. } | ConnectionState::Replaced { .. } if defer_loss => {
+                self.quiet_status()
+            }
             ConnectionState::Lost { detail } => format!("Orbit connection lost: {detail}"),
+            ConnectionState::Replaced { detail } => {
+                format!("Orbit connection lost: {detail}. {}", self.way_back())
+            }
             ConnectionState::Exited { code } => {
                 format!("The authoritative Orbit process exited with status {code}.")
             }
         }
+    }
+
+    /// How to reach a terminal again after another process took its endpoint, by launch mode and
+    /// current shortcuts. An Eon window never says to close, since closing quits its terminals.
+    fn way_back(&self) -> String {
+        let snapshot = self.workspace_model.snapshot();
+        if let Some((snapshot, running)) = snapshot.and_then(|s| Some((s, s.running.as_ref()?))) {
+            let id = running.this.id();
+            let Some(chord) = detach_chord(&snapshot.entries) else {
+                // A popup has the chord, and the Window menu can be missing too. Reload needs only
+                // this window's focus.
+                return format!("Run `eon window reload {id}` in another pane of this window.");
+            };
+            let first = if snapshot.input_locked {
+                let lock = &snapshot.input_lock;
+                let key = display_chord(NATIVE_PLATFORM, lock.modifiers, &lock.key);
+                format!("Unlock input ({key}), detach")
+            } else {
+                "Detach".into()
+            };
+            return format!("{first} this window ({chord}), then run `eon window attach {id}`.");
+        }
+        if !self.supervised {
+            return "Reopen Venus to reconnect.".into();
+        }
+        // eonbase's Orbit socket is in its generation's directory. After an upgrade, a bare
+        // attach looks for the new build's generation.
+        let socket = self.terminal.orbit_socket.as_deref();
+        let generation = socket
+            .and_then(|socket| socket.parent()?.file_name()?.to_str())
+            .filter(|name| eon_workspace_protocol::v52::valid_generation(name))
+            .map_or_else(String::new, |generation| format!(" {generation}"));
+        format!("Close this window, then run `eonbase attach{generation}`.")
     }
 
     /// The status when nothing more urgent shows.
@@ -8170,13 +8209,10 @@ fn no_worker_notice(snapshot: Option<&eon_workspace_protocol::v52::Snapshot>) ->
         return FAILED.into();
     };
     // eonbase has no running-windows summary.
-    let reopen = match &snapshot.running {
-        None => "eonbase attach".to_owned(),
-        Some(running) => match &running.this.window {
-            None => "eon window attach".to_owned(),
-            Some(window) => format!("eon window attach {window}"),
-        },
-    };
+    let reopen = snapshot.running.as_ref().map_or_else(
+        || "eonbase attach".into(),
+        |running| format!("eon window attach {}", running.this.id()),
+    );
     format!(
         "{FAILED} Your terminals are safe: close this window, then run `{reopen}` to reopen it."
     )

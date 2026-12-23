@@ -1,4 +1,5 @@
 use super::*;
+use std::io::BufRead;
 
 fn fail(code: FailureCode, detail: &str) -> ServerMessage {
     ServerMessage::Failure(session::Failure {
@@ -239,13 +240,39 @@ impl Drop for Reap {
     }
 }
 
+fn spawn_peer_helper(socket: &std::path::Path, original: bool) -> Reap {
+    let h = "application::tests::retry::replacement_peer_helper";
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", h, "--nocapture", "-q"]);
+    cmd.env("EON_REPLACE_SOCK", socket);
+    if original {
+        cmd.env("EON_PEER_ORIGINAL", "1").stdin(Stdio::piped());
+    }
+    let mut child = Reap(cmd.stdout(Stdio::piped()).spawn().unwrap());
+    let (rtx, ready) = std::sync::mpsc::channel();
+    let out = io::BufReader::new(child.0.stdout.take().unwrap());
+    thread::spawn(move || {
+        for line in out.lines().map_while(std::result::Result::ok) {
+            if line.ends_with("READY") {
+                let _ = rtx.send(());
+            }
+        }
+    });
+    ready.recv_timeout(PEER_TIMEOUT).expect("helper READY");
+    child
+}
+
 fn waking_app(
     sock: impl Into<OsString>,
     sup: bool,
 ) -> (Application, std::sync::mpsc::Receiver<()>) {
     let (tx, wakes) = std::sync::mpsc::channel();
+    let mut args: Vec<OsString> = vec![sock.into()];
     let mode = sup.then(|| OsString::from("stdin-focus-v2"));
-    let args = crate::launch::launch_arguments([sock.into()], mode).unwrap();
+    if sup {
+        args.insert(0, "--workspace".into());
+    }
+    let args = crate::launch::launch_arguments(args, mode).unwrap();
     let sink = EventSink(Arc::new(move |_| tx.send(()).is_ok() || true));
     (Application::new(args, sink), wakes)
 }
@@ -270,7 +297,7 @@ fn send_frame(stream: &mut UnixStream, rev: u64) {
 
 #[test]
 fn retry_distinguishes_same_endpoint_from_replacement() {
-    use std::{fs, io::BufRead, os::unix::fs::*};
+    use std::{fs, os::unix::fs::*};
     let peer = OrbitPeer::new("retry");
     let (mut app, wakes) = waking_app(&peer.socket, false);
     let rev = |a: &Application| a.terminal.model.scene().map(|s| s.revision);
@@ -294,21 +321,7 @@ fn retry_distinguishes_same_endpoint_from_replacement() {
         wait_app(&mut app, &wakes, due);
     }
     fs::remove_file(&peer.socket).unwrap();
-    let h = "application::tests::retry::replacement_peer_helper";
-    let mut cmd = Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--exact", h, "--nocapture", "-q"]);
-    cmd.env("EON_REPLACE_SOCK", &peer.socket);
-    let mut child = Reap(cmd.stdout(Stdio::piped()).spawn().unwrap());
-    let (rtx, ready) = std::sync::mpsc::channel();
-    let out = io::BufReader::new(child.0.stdout.take().unwrap());
-    thread::spawn(move || {
-        for line in out.lines().map_while(std::result::Result::ok) {
-            if line.ends_with("READY") {
-                let _ = rtx.send(());
-            }
-        }
-    });
-    ready.recv_timeout(PEER_TIMEOUT).expect("helper READY");
+    let mut child = spawn_peer_helper(&peer.socket, false);
     app.retry_orbit(app.terminal.orbit_retry.deadline.unwrap());
     let done = |a: &Application| a.terminal.transport.is_none() || rev(a) == Some(3);
     wait_app(&mut app, &wakes, done);
@@ -316,9 +329,112 @@ fn retry_distinguishes_same_endpoint_from_replacement() {
     assert_ne!(status.code(), Some(2), "replacement received Hello");
     assert!(status.success(), "replacement helper failed: {status}");
     let conn = app.terminal.model.connection();
-    assert!(matches!(conn, ConnectionState::Lost { detail } if detail.contains("was replaced")));
+    assert!(matches!(conn, ConnectionState::Replaced { .. }));
     assert_eq!(rev(&app), Some(2));
     assert_eq!(app.terminal.orbit_retry.deadline, None);
+}
+
+#[test]
+fn replacement_after_peer_crash_shows_recovery_notice() {
+    let peer = OrbitPeer::new("crash");
+    let workspace = peer.socket.with_file_name("eon.sock");
+    let endpoint = peer.socket.as_os_str().as_encoded_bytes().to_vec();
+    let mut snap = busy_window_snapshot(endpoint.clone());
+    snap.running.as_mut().unwrap().this.window = Some("w-0a1b2c3d".into());
+    let snap_event = || WorkspaceEvent::Response(WorkspaceResponse::Snapshot(snap.clone()));
+    std::fs::remove_file(&peer.socket).unwrap();
+    let mut original = spawn_peer_helper(&peer.socket, true);
+    let (mut app, wakes) = waking_app(workspace.clone(), true);
+    install_noop_window(&mut app);
+    app.handle_workspace(snap_event());
+    assert_eq!(app.workspace_socket.as_deref(), Some(workspace.as_path()));
+    assert_eq!(app.terminal.active_endpoint, Some(endpoint));
+    let rev = |a: &Application| a.terminal.model.scene().map(|s| s.revision);
+    let current = |a: &Application| a.terminal.model.current_scene().is_some();
+    wait_app(&mut app, &wakes, current);
+    let pin = app.terminal.endpoint_identity;
+    assert_eq!(pin.map(|p| p.0), Some(original.0.id()));
+    original.0.kill().unwrap();
+    original.0.wait().unwrap();
+    let due_at = |a: &Application| a.terminal.orbit_retry.deadline.is_some();
+    wait_app(&mut app, &wakes, due_at);
+    let due = app.terminal.orbit_retry.deadline.unwrap();
+    std::fs::remove_file(&peer.socket).unwrap();
+    let mut replacement = spawn_peer_helper(&peer.socket, false);
+    app.retry_orbit(due);
+    wait_app(&mut app, &wakes, |a| a.terminal.transport.is_none());
+    let exit = replacement.0.wait().unwrap();
+    assert_ne!(exit.code(), Some(2), "replacement received Hello");
+    assert!(exit.success(), "replacement helper failed: {exit}");
+    assert_eq!(app.terminal.endpoint_identity, pin);
+    assert!(app.terminal.transport.is_none() && app.terminal.orbit_retry.deadline.is_none());
+    assert_eq!(rev(&app), Some(1));
+    assert!(!current(&app));
+    assert!(!app.send(ClientMessage::ReturnToLive));
+    let want = format!(
+        "Orbit connection lost: Orbit endpoint at {} was replaced. Detach this window ({}), then \
+         run `eon window attach w-0a1b2c3d`.",
+        peer.socket.display(),
+        detach_chord(&[]).unwrap()
+    );
+    assert_eq!(app.status(), want);
+    app.handle_workspace(snap_event());
+    assert!(app.terminal.transport.is_none() && app.terminal.orbit_retry.deadline.is_none());
+    assert_eq!(app.status(), want);
+}
+
+#[test]
+fn replacement_notice_names_only_this_launch_mode_recovery() {
+    let replaced = |args: &[&str], mode| {
+        let mut app = test_app(args, mode);
+        app.handle_transport(TransportEvent::Replaced("R".into()));
+        app
+    };
+    let step = |app: &Application| app.status().replace("Orbit connection lost: R. ", "");
+    let supervised = Some("stdin-focus-v2");
+    assert_eq!(step(&replaced(&["o"], None)), "Reopen Venus to reconnect.");
+    // eonbase supervises Venus but hands it the Orbit socket, never a workspace.
+    let socket = format!("/r/generations/{GENERATION_G7}/orbit.sock");
+    let known = format!("Close this window, then run `eonbase attach {GENERATION_G7}`.");
+    assert_eq!(step(&replaced(&[&socket], supervised)), known);
+    let unknown = "Close this window, then run `eonbase attach`.";
+    assert_eq!(step(&replaced(&["/r/x/o"], supervised)), unknown);
+    // The default namespace has no window ID, so its generation names the window. The step
+    // follows the shortcuts that work now, not those at the refusal.
+    let mut app = test_app(&["--workspace", "w"], supervised);
+    install_noop_window(&mut app);
+    let mut snap = busy_window_snapshot(vec![]);
+    let id = format!("w-{GENERATION_G7}");
+    let chord = detach_chord(&[]).unwrap();
+    let detach = format!("Detach this window ({chord}), then run `eon window attach {id}`.");
+    // The unlock key is the live setting, here Alt+Shift+P.
+    snap.input_lock.key = "KeyP".into();
+    let unlock = detach.replace(
+        "Detach",
+        &format!("Unlock input ({}), detach", chord.replace('D', "P")),
+    );
+    let reload = format!("Run `eon window reload {id}` in another pane of this window.");
+    let event = |s: &Snapshot| WorkspaceEvent::Response(WorkspaceResponse::Snapshot(s.clone()));
+    app.handle_workspace(event(&snap));
+    app.handle_transport(TransportEvent::Replaced("R".into()));
+    let mut check = |snap: &Snapshot, want: &str| {
+        app.native_requests.redraw = false;
+        app.handle_workspace(event(snap));
+        assert!(app.native_requests.redraw);
+        assert_eq!(step(&app), want);
+    };
+    snap.input_locked = true;
+    check(&snap, &unlock);
+    snap.input_locked = false;
+    check(&snap, &detach);
+    show_test_popup(&mut snap);
+    snap.tabs[0].selected_popup = None;
+    if let PopupKey::Bound(shortcut) = &mut snap.entries[1].shortcut {
+        shortcut.key = "KeyD".into();
+    }
+    check(&snap, &reload);
+    snap.input_locked = true;
+    check(&snap, &reload);
 }
 
 #[test]
@@ -328,7 +444,11 @@ fn replacement_peer_helper() {
         listener.set_nonblocking(true).unwrap();
         println!("READY");
         let mut stream = OrbitPeer::accept_stream(&listener);
-        if stream.read(&mut [0u8; 4]).unwrap() > 0 {
+        if std::env::var("EON_PEER_ORIGINAL").is_ok() {
+            assert_eq!(OrbitPeer::read(&stream), ClientMessage::Hello);
+            send_frame(&mut stream, 1);
+            let _ = io::stdin().read(&mut [0u8; 1]);
+        } else if stream.read(&mut [0u8; 4]).unwrap() > 0 {
             send_frame(&mut stream, 3);
             std::process::exit(2);
         }

@@ -793,6 +793,16 @@ pub struct WindowEntry {
     pub state: WindowState,
 }
 
+impl WindowEntry {
+    /// The ID that `eon window` commands take. The default namespace has none, so the
+    /// generation names its lifetime, also across upgrades.
+    #[must_use]
+    pub fn id(&self) -> String {
+        let window = self.window.clone();
+        window.unwrap_or_else(|| format!("w-{}", self.generation))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunningWindows {
     pub this: WindowEntry,

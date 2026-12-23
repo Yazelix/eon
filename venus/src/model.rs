@@ -31,6 +31,7 @@ pub enum ConnectionState {
     Busy,
     Incompatible { version: u16 },
     Lost { detail: String },
+    Replaced { detail: String },
     Exited { code: i32 },
 }
 
@@ -952,6 +953,7 @@ impl SessionModel {
             ConnectionState::Busy
                 | ConnectionState::Incompatible { .. }
                 | ConnectionState::Lost { .. }
+                | ConnectionState::Replaced { .. }
                 | ConnectionState::Exited { .. }
         )
     }
@@ -1143,22 +1145,25 @@ impl SessionModel {
     }
 
     pub fn mark_incompatible(&mut self, version: u16) {
-        if self.is_terminal() {
-            return;
-        }
-        self.connection = ConnectionState::Incompatible { version };
-        self.scroll_preview = None;
-        self.notices.clear();
-        self.resources = Resources::default();
+        self.end(ConnectionState::Incompatible { version });
     }
 
     pub fn mark_lost(&mut self, detail: impl Into<String>) {
+        let detail = bounded(detail.into());
+        self.end(ConnectionState::Lost { detail });
+    }
+
+    /// Another process took the endpoint. The way back depends on the window, which words it.
+    pub fn mark_replaced(&mut self, detail: impl Into<String>) {
+        let detail = bounded(detail.into());
+        self.end(ConnectionState::Replaced { detail });
+    }
+
+    fn end(&mut self, connection: ConnectionState) {
         if self.is_terminal() {
             return;
         }
-        self.connection = ConnectionState::Lost {
-            detail: bounded(detail.into()),
-        };
+        self.connection = connection;
         self.scroll_preview = None;
         self.notices.clear();
         self.resources = Resources::default();

@@ -25,10 +25,14 @@ pub(crate) struct PeerIdentity(pub(crate) u32, pub(crate) u64);
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransportEvent {
     Server(ServerMessage),
-    Incompatible { version: u16 },
+    Incompatible {
+        version: u16,
+    },
     InvalidInput(String),
     RetryableLoss(String),
     Lost(String),
+    /// Another process owns the pinned endpoint: terminal, as `Lost` is.
+    Replaced(String),
 }
 
 /// A semantic event could not enter the bounded transport queue.
@@ -1369,6 +1373,7 @@ impl EventQueue {
             &event,
             TransportEvent::RetryableLoss(_)
                 | TransportEvent::Lost(_)
+                | TransportEvent::Replaced(_)
                 | TransportEvent::Incompatible { .. }
                 | TransportEvent::Server(ServerMessage::Busy | ServerMessage::Exited { .. })
         );
@@ -1476,7 +1481,7 @@ fn connect_verified<S>(
             "Cannot verify Orbit peer at {path}: {e}; reopen the session to retry"
         ))
     };
-    let replaced = || TransportEvent::Lost(format!("Orbit endpoint at {path} was replaced"));
+    let replaced = || TransportEvent::Replaced(format!("Orbit endpoint at {path} was replaced"));
     let mut stream = connect().map_err(err)?;
     let pid = match peer_pid(&stream) {
         Ok(pid) => pid,
@@ -2266,7 +2271,12 @@ pub(crate) mod tests {
         let ok = |e| run(e, Ok(42), Ok(Some(pi(100))), None).unwrap().1;
         assert_eq!((ok(None), ok(Some(pin))), (pin, pin));
         let r = connect_verified(p, Some(pin), || Ok(()), |_| Ok(99), |_| panic!(), |_| None);
-        assert!(matches!(r, Err(TransportEvent::Lost(d)) if d.contains("was replaced")));
+        let recycled = run(Some(pin), Ok(42), Ok(Some(pi(200))), None);
+        for r in [r, recycled] {
+            assert!(
+                matches!(r, Err(TransportEvent::Replaced(d)) if d.ends_with("o.sock was replaced"))
+            );
+        }
         let nc = || Err(ErrorKind::NotConnected.into());
         let (perm, inv) = (
             Err(ErrorKind::PermissionDenied.into()),
@@ -2274,14 +2284,6 @@ pub(crate) mod tests {
         );
         let (unv, next) = ("Cannot verify Orbit peer", "reopen the session to retry");
         let failures: Vec<_> = [
-            (
-                "recycled-pid",
-                Ok(42),
-                Ok(Some(pi(200))),
-                None,
-                "was replaced",
-                "",
-            ),
             ("reaped-start", Ok(42), Ok(None), None, unv, next),
             ("zero-start", Ok(42), Ok(Some(pi(0))), None, unv, next),
             ("stat-error", Ok(42), inv, None, unv, next),

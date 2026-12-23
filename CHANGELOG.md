@@ -143,6 +143,13 @@ names the old key and its replacement.
   literal backslashes as `\\` and non-UTF-8 bytes as `\xNN`. Registry errors
   and the `reason:` line of `set-aside` are no longer cut at 1,024 bytes there.
   JSON is unchanged (`eon-zd6co`, `eon-8l5vi`).
+- When another process has taken a crashed Orbit's endpoint, Venus still refuses
+  it, and the notice now names the way back. In Eon that is the detach shortcut
+  and `eon window attach ID`, after the unlock shortcut while input is locked.
+  When a popup uses the detach shortcut, it is `eon window reload ID` in another
+  pane. In eonbase it is `eonbase attach GENERATION`, and standalone it is
+  reopening Venus. The notice for a window that could not start its link to Eon
+  names the window's ID in the default namespace too (`eon-fwwc6`).
 
 ## v0.2.0 (2026-12-21)
 
