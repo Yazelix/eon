@@ -205,12 +205,15 @@ The JSON form returns `holders` and `waiters` arrays. Each waiter has a
 `slots` array with its current eligibility. An empty array means quiet policy
 is holding the waiter. The queue, holder records and `log.jsonl` live under
 `slots/` beside `state_file`. The log records queue, grant and exit times.
-`slot ls` reads `/proc/locks` and matches locks to files by device and inode.
-This works on ext4. Filesystems that report different device numbers through
-the two interfaces can omit locks from the listing. Listing works with
-read-only state and exits 1 if the lock table cannot be read. Run it from the
-host PID namespace to see locks across sandboxed agents. Slot locks stay with the rota wrapper and close on exec. A descendant that
-outlives the command cannot retain a slot lock.
+For holders, `slot ls` reads `/proc/locks` and matches locks to files by device
+and inode. This works on ext4. Filesystems that report different device numbers
+through the two interfaces can omit holders from the listing. Run it from the
+host PID namespace to see holders across sandboxed agents. For waiters in
+rota's own queue, it tests the lock on each ticket directly with a shared,
+non-blocking lock, so neither limit applies to them. Listing works with
+read-only state and exits 1 if the lock table cannot be read. Slot locks stay
+with the rota wrapper and close on exec. A descendant that outlives the command
+cannot retain a slot lock.
 
 Fleet/experimental quiet-slot scheduling lives under `slot quiet` (Linux-only,
 hidden from user `--help`; chosen inside `eon-agent` over external Python/shell
