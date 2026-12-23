@@ -117,6 +117,12 @@ pub fn run(options: &Options) -> Result<u8, String> {
             return Err(format!("the setup's writer exited {status}"));
         }
     }
+    let actual = grid();
+    if let Some(path) = &options.grid_report
+        && actual != Some((options.rows, options.cols))
+    {
+        publish(path, &format!("{actual:?}"))?;
+    }
     publish(&options.dir.join("ready"), &std::process::id().to_string())?;
     let start = Instant::now();
     wait_for_go(
@@ -191,15 +197,15 @@ pub(crate) fn wait_for_go(
     mut sample: impl FnMut() -> Option<(u16, u16)>,
     mut wait: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
-    let (go, mut published) = (dir.join("go"), Some(expected));
+    let (go, mut published) = (dir.join("go"), None);
     loop {
         let ready = go.exists();
         let actual = sample();
         if let Some(path) = grid_report
-            && actual != published
+            && published != Some(actual)
         {
             publish(path, &format!("{actual:?}"))?;
-            published = actual;
+            published = Some(actual);
         }
         if ready {
             let Some(path) = grid_report else {

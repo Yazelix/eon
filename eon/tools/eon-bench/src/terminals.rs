@@ -2104,6 +2104,29 @@ mod tests {
         assert_eq!(err, Err("e".into()));
     }
     #[test]
+    fn wait_for_go_republishes_the_grid_after_a_return_to_expected() {
+        let dir = &tempdir().0;
+        let report = dir.join("grid");
+        child::publish(&report, "Some((22, 81))").unwrap();
+        child::publish(&dir.join("go"), "").unwrap();
+        child::wait_for_go(dir, (24, 80), Some(&report), || Some((24, 80)), || Ok(())).unwrap();
+        assert_eq!(fs::read_to_string(&report).unwrap(), "Some((24, 80))");
+        assert_eq!(
+            fs::read_to_string(dir.join("grid.go")).unwrap(),
+            "Some((24, 80))"
+        );
+    }
+    #[test]
+    fn wait_for_go_publishes_a_missing_grid_sample() {
+        let dir = &tempdir().0;
+        let report = dir.join("grid");
+        child::publish(&report, "Some((22, 81))").unwrap();
+        child::publish(&dir.join("go"), "").unwrap();
+        let err = child::wait_for_go(dir, (22, 81), Some(&report), || None, || Err("e".into()));
+        assert_eq!(err, Err("e".into()));
+        assert_eq!(fs::read_to_string(&report).unwrap(), "None");
+    }
+    #[test]
     fn startup_withdrawn_go_every_admission_fails_before_the_deadline() {
         let dir = &tempdir().0;
         child::publish(&dir.join("ready"), "1").unwrap();
