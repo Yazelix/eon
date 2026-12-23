@@ -148,16 +148,21 @@ fn prompt_marks_drop_in_stream_order() {
 fn foreground_returns_drop_once() {
     let directory = TempDir::new();
     let job = Gate::new(&directory, "job");
-    let back = Gate::new(&directory, "back");
+    let back_first = Gate::new(&directory, "back-first");
+    let back_second = Gate::new(&directory, "back-second");
     let (server, mut lease) = managed(
         &directory,
         "set -m\n\
          printf '\\033]7501;state=working:app=make:id=w\\007'\n\
          cat \"$ORBIT_JOB\" > /dev/null\n\
-         read -r _ < \"$ORBIT_BACK\"\n\
+         read -r _ < \"$ORBIT_BACK_FIRST\"\n\
          printf '\\033]7501;state=working:id=v\\007'\n\
-         read -r _ < \"$ORBIT_BACK\"\n",
-        &[("ORBIT_JOB", job.path()), ("ORBIT_BACK", back.path())],
+         read -r _ < \"$ORBIT_BACK_SECOND\"\n",
+        &[
+            ("ORBIT_JOB", job.path()),
+            ("ORBIT_BACK_FIRST", back_first.path()),
+            ("ORBIT_BACK_SECOND", back_second.path()),
+        ],
     );
     // A request samples the job's group: the record stays.
     until_leads(server.child, false);
@@ -177,7 +182,7 @@ fn foreground_returns_drop_once() {
     assert_eq!(returned.update, before.update + 1, "the drop is an update");
     assert_eq!(returned.foreground, Foreground::Child, "{returned:?}");
 
-    back.release();
+    back_first.release();
     until_reported(&mut lease, "v");
     sleep(0.1);
     let again = status(&mut lease);
@@ -298,7 +303,9 @@ impl Drop for Leftovers {
 /// Only the Linux run renames a process to a name that is not UTF-8.
 fn background_processes_count() {
     let directory = TempDir::new();
-    let gate = Gate::new(&directory, "gate");
+    let gate_first = Gate::new(&directory, "gate-first");
+    let gate_second = Gate::new(&directory, "gate-second");
+    let gate_third = Gate::new(&directory, "gate-third");
     let apart = Gate::new(&directory, "apart");
     let rename = if cfg!(target_os = "linux") {
         "printf \"bg\\347\\267\" > /proc/$$/comm\n"
@@ -310,15 +317,15 @@ fn background_processes_count() {
         "agent.sh",
         &format!(
             "#!{}\n\
-             read -r _ < \"$ORBIT_GATE\"\n\
+             read -r _ < \"$ORBIT_GATE_FIRST\"\n\
              \"$BASH\" -c 'echo $$ > \"$ORBIT_DIR/in\"; exec sleep 60' &\n\
              set -m\n\
              \"$BASH\" -c 'echo $$ > \"$ORBIT_DIR/stopped\"; kill -STOP $$; exec sleep 60' &\n\
              \"$BASH\" -c '{rename}echo $$ > \"$ORBIT_DIR/first\"; read -r _ < \"$ORBIT_APART\"' &\n\
-             read -r _ < \"$ORBIT_GATE\"\n\
+             read -r _ < \"$ORBIT_GATE_SECOND\"\n\
              \"$BASH\" -c 'echo $$ > \"$ORBIT_DIR/second\"; read -r _ < \"$ORBIT_APART\"' &\n\
              printf '\\033]7501;state=done\\007'\n\
-             read -r _ < \"$ORBIT_GATE\"\n",
+             read -r _ < \"$ORBIT_GATE_THIRD\"\n",
             bash().display()
         ),
     );
@@ -328,7 +335,9 @@ fn background_processes_count() {
          \"$BASH\" -c 'echo $$ > \"$ORBIT_DIR/job\"; exec sleep 60' &\n\
          \"$ORBIT_AGENT\"\n",
         &[
-            ("ORBIT_GATE", gate.path()),
+            ("ORBIT_GATE_FIRST", gate_first.path()),
+            ("ORBIT_GATE_SECOND", gate_second.path()),
+            ("ORBIT_GATE_THIRD", gate_third.path()),
             ("ORBIT_APART", apart.path()),
             ("ORBIT_DIR", &directory),
             ("ORBIT_AGENT", &agent),
@@ -336,7 +345,7 @@ fn background_processes_count() {
     );
     let mut leftovers = Leftovers(vec![grandchild(&directory, "job")]);
     until_leads(server.child, false);
-    gate.release();
+    gate_first.release();
     for name in ["in", "stopped", "first"] {
         leftovers.0.push(grandchild(&directory, name));
     }
@@ -361,7 +370,7 @@ fn background_processes_count() {
         "{unrecorded:?}"
     );
 
-    gate.release();
+    gate_second.release();
     let recorded = until_reported(&mut lease, "");
     let second = grandchild(&directory, "second");
     leftovers.0.push(second);
