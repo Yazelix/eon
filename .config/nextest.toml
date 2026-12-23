@@ -90,12 +90,6 @@ flaky-result = "pass" # eon-6sben
 
 [[profile.default.overrides]]
 platform = 'cfg(target_os = "linux")'
-filter = 'package(=rota-cli) & binary(=launch) & test(=process_cap_follows_account_directory_and_executable_symlinks)'
-retries = 1
-flaky-result = "pass" # eon-fvmha
-
-[[profile.default.overrides]]
-platform = 'cfg(target_os = "linux")'
 filter = '''package(=eon-runtime) & (test(=attention::tests::the_poller_reads_a_real_foreground)
     | test(=attention::tests::agent_helpers_do_not_hide_background_jobs))'''
 retries = 1
