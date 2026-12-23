@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 #![cfg(target_os = "linux")]
 
+#[path = "common/exec_wait.rs"]
+mod exec_wait;
+
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -177,33 +180,13 @@ fn on_path(name: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("{name} missing from test PATH"))
 }
 
-/// Waits until `child` runs `executable` with its arguments and environment
-/// in place. `spawn` returns as soon as the kernel releases the parent during
-/// exec, before the new image's argv and environment are set up; until then
-/// /proc shows an empty cmdline and environ, so a cap scan cannot match it.
+/// Waits until `child` runs `executable` with its arguments and environment in place.
 fn wait_for_exec(child: &mut Child, executable: &Path) {
-    let process = PathBuf::from(format!("/proc/{}", child.id()));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let exe = fs::read_link(process.join("exe")).ok();
-        let cmdline = fs::read(process.join("cmdline")).unwrap_or_default();
-        let environ = fs::read(process.join("environ")).unwrap_or_default();
-        if exec_finished(exe.as_deref(), executable, &cmdline, &environ) {
-            return;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!(
-                "child {} did not finish exec into {} within 10s: exe {exe:?}, cmdline {:?}, environ {} bytes",
-                child.id(),
-                executable.display(),
-                String::from_utf8_lossy(&cmdline),
-                environ.len(),
-            );
-        }
-        thread::sleep(Duration::from_millis(1));
-    }
+    exec_wait::wait_until_exec(
+        child,
+        || {},
+        |exe, cmdline, environ| exec_finished(exe, executable, cmdline, environ),
+    );
 }
 
 /// The kernel publishes argv and the environment separately, so exec is finished only once

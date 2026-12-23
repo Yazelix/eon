@@ -15,6 +15,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "common/exec_wait.rs"]
+mod exec_wait;
+
 struct Root {
     _dir: tempfile::TempDir,
     path: PathBuf,
@@ -634,7 +637,7 @@ fn a_post_prepare_cap_hold_names_the_capped_backend() {
         let unchecked =
             backend("unchecked", "['implement']", &reader, "", "") + &run_table("unchecked");
         root.config(&(chosen + &unchecked));
-        let command = root
+        let mut command = root
             .command(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -646,6 +649,15 @@ fn a_post_prepare_cap_hold_names_the_capped_backend() {
             .env("ROTA_TEST_CAP", root.path.join("cap"))
             .spawn()
             .unwrap();
+        let want = format!("ROTA_TEST_CAP={}", root.path.join("cap").display());
+        let cleanup = || {
+            let _ = fs::write(root.path.join("go"), "");
+            let _ = command.wait();
+        };
+        exec_wait::wait_until_exec(&mut occupant, cleanup, |_, cmdline, environ| {
+            cmdline.starts_with(b"sleep\0")
+                && environ.split(|b| *b == 0).any(|e| e == want.as_bytes())
+        });
         fs::write(root.path.join("go"), "").unwrap();
         let result = command.wait_with_output();
         occupant.kill().unwrap();
