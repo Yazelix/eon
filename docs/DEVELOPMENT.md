@@ -844,10 +844,10 @@ the default 800% CPU quota and 8-thread cap, raise the existing wrapper knobs
 instead of requesting a quiet window. Pass `HEAVY_LOCAL=1` so `heavy.sh` runs
 the job locally under `heavy-local.sh` instead of routing it off-host, and set
 `HEAVY_CPU_QUOTA=<n>%` to set the job scope's `CPUQuota`. Pass
-`--test-threads <n>` directly to `eon-test`, whose sandbox strips `NEXTEST_*`
-and forwards `RUST*`, so `RUST_TEST_THREADS=<n>` reaches only `cargo test` and
-doctests, while `NEXTEST_TEST_THREADS=<n>` applies only to direct
-`cargo nextest` runs outside `eon-test`. For example,
+`--test-threads <n>` directly to `eon-test` to override nextest's thread count.
+Both Linux and macOS forward `NEXTEST_TEST_THREADS` when it is a positive
+integer or `num-cpus`, and silently ignore other values. They forward
+`RUST_TEST_THREADS=<n>` for `cargo test` and doctests. For example,
 `HEAVY_LOCAL=1 HEAVY_CPU_QUOTA=1600% RUST_TEST_THREADS=16 heavy.sh nix develop -c eon-test -p <package> --test-threads 16`
 runs locally at a 1600% CPU quota with nextest and doctests capped at 16
 threads. All existing memory caps (`MemoryMax`, `MemorySwapMax=0`,

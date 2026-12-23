@@ -1,6 +1,6 @@
 # `eon-test`: runs the Rust test suites so they cannot reach a live Eon
 # session, with only the toolchain variables of the calling `nix develop`
-# shell, plus the variables that point Orbit's tests at a server.
+# shell, plus test controls and the variables that point Orbit's tests at a server.
 #
 # On Linux the suites run inside bubblewrap, with private PID, network and
 # /dev, and empty /tmp and /run that hide the session's Wayland, D-Bus and Eon
@@ -28,6 +28,14 @@ let
       environment+=(${envPrefix}"$target/debug/eon-orbit")
     fi
   '';
+  nextestThreads = entry: ''
+    if [[ ''${NEXTEST_TEST_THREADS:-} =~ ^(\+?[0-9]*[1-9][0-9]*|num-cpus)$ ]]; then
+      environment+=(${entry})
+    fi
+  '';
+  linuxNextestThreads = nextestThreads ''--setenv NEXTEST_TEST_THREADS "$NEXTEST_TEST_THREADS"'';
+  macosNextestThreads = nextestThreads ''"NEXTEST_TEST_THREADS=$NEXTEST_TEST_THREADS"'';
+  platformNextestThreads = if pkgs.stdenv.isLinux then linuxNextestThreads else macosNextestThreads;
   tests = runner: installer: ''
     cq=(--cargo-quiet); sl=(); doc=(-q)
     if [ "''${EON_TEST_VERBOSE:-0}" = 1 ]; then cq=(); sl=(--status-level pass); doc=(); fi
@@ -148,6 +156,7 @@ let
           ;;
       esac
     done < <(env -0)
+    ${macosNextestThreads}
 
     isolated() {
       env -i "''${environment[@]}" "$@"
@@ -287,6 +296,7 @@ let
           ;;
       esac
     done < <(env -0)
+    ${linuxNextestThreads}
 
     probe_mounts=()
     sandbox() {
@@ -369,8 +379,56 @@ let
     set -euo pipefail
     grep -qF "${testTools.cargoNextest}/bin/cargo-nextest nextest run" "${eonTestBin}/bin/eon-test"
     grep -qF "${testTools.cargoNextest}/bin/cargo-nextest nextest list" "${eonTestBin}/bin/eon-test"
+    check_wrapper() {
+      local name=$1 file=$2 want=$3 after_env
+      after_env=$(awk '
+        $0 == "done < <(env -0)" { found = 1; next }
+        found && ($0 == "sandbox() {" || $0 == "isolated() {") { exit }
+        found { print }
+      ' "$file")
+      case $'\n'$after_env$'\n' in
+        *$'\n'"$want"*) ;;
+        *) echo "FAIL [wrapper/$name]: missing NEXTEST_TEST_THREADS forwarding after env -0 loop" >&2; exit 1 ;;
+      esac
+    }
+    check_wrapper built "${eonTestBin}/bin/eon-test" ${pkgs.lib.escapeShellArg platformNextestThreads}
+    # Linux checks the macOS wrapper's text too, because CI only evaluates this check on macOS.
+    check_wrapper macos ${pkgs.writeText "eon-test-macos" macos} ${pkgs.lib.escapeShellArg macosNextestThreads}
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
+    check_threads() (
+      local mode=$1 got="$work/threads.got" want="$work/threads.want"
+      shift
+      local -a environment=()
+      case $mode in
+        linux)
+          ${linuxNextestThreads}
+          ;;
+        macos)
+          ${macosNextestThreads}
+          ;;
+      esac
+      [ "''${#environment[@]}" -eq "$#" ] || { echo "FAIL [threads/$mode]: count ''${#environment[@]} != $#" >&2; exit 1; }
+      if [ "$#" -gt 0 ]; then
+        printf '%s\0' "''${environment[@]}" > "$got"
+        printf '%s\0' "$@" > "$want"
+        cmp "$want" "$got" || { echo "FAIL [threads/$mode]: argv mismatch" >&2; exit 1; }
+      fi
+    )
+    for mode in linux macos; do
+      unset NEXTEST_TEST_THREADS
+      check_threads "$mode"
+      for value in 2 10 01 +2 num-cpus; do
+        if [ "$mode" = linux ]; then
+          NEXTEST_TEST_THREADS=$value check_threads "$mode" --setenv NEXTEST_TEST_THREADS "$value"
+        else
+          NEXTEST_TEST_THREADS=$value check_threads "$mode" "NEXTEST_TEST_THREADS=$value"
+        fi
+      done
+      for value in 0 00 +0 + -2 abc "" "2 3" $'2\n3'; do
+        NEXTEST_TEST_THREADS=$value check_threads "$mode"
+      done
+    done
     export HOME="$work/home" CARGO_TARGET_DIR="$work/target"
     mkdir -p "$HOME" "$work/fixture/src"
     cat > "$work/fixture/Cargo.toml" <<'TOML'
@@ -446,6 +504,12 @@ let
     }
     run_row fail_mid 100 3 --stress-count 3 -E 'test(=tests::fail_first)'
     run_row all_pass 0 3 --stress-count 3 -E 'test(=tests::all_pass)'
+    # The pinned nextest reads the variable: it accepts these forms and refuses a malformed one.
+    for value in 01 +2 num-cpus; do
+      NEXTEST_TEST_THREADS=$value run_row "threads_$value" 0 1 -E 'test(=tests::all_pass)'
+    done
+    NEXTEST_TEST_THREADS=abc run_row threads_abc 2 0 -E 'test(=tests::all_pass)'
+    grep -F "'abc'" "$work/err" | grep -F -- --test-threads || { echo "FAIL [threads_abc]: no usage error for the value" >&2; cat "$work/err" >&2; exit 1; }
     touch "$out"
   '';
 in
