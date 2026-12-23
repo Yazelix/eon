@@ -126,6 +126,7 @@ impl GpuUse {
                 Path::new("/sys/bus/pci/devices"),
                 &cache,
                 interval,
+                &mut gpu_boot_time,
                 &mut query_gpu,
             )
         }
@@ -141,6 +142,7 @@ impl GpuUse {
         pci: &Path,
         cache: &Path,
         interval: Duration,
+        now: &mut impl FnMut() -> Duration,
         query: &mut impl FnMut(&str) -> Option<(u64, String)>,
     ) -> std::io::Result<Option<Self>> {
         use std::io::Read;
@@ -176,20 +178,15 @@ impl GpuUse {
             },
         );
         let mut last = Vec::new();
-        let ready = gate.as_mut().is_some_and(|file| {
-            // shortcut: wall-clock corrections can shorten one cooldown; use boot time if this affects sleep.
-            let ready = file.metadata().ok().is_some_and(|metadata| {
-                metadata.len() == 0
-                    || metadata
-                        .modified()
-                        .ok()
-                        .and_then(|time| time.elapsed().ok())
-                        .is_some_and(|age| age >= wait)
-            });
-            let _ = file.take(257).read_to_end(&mut last);
-            ready
-        });
-        let last = serde_json::from_slice::<serde_json::Value>(&last).ok();
+        let gate_read = gate
+            .as_mut()
+            .is_some_and(|file| file.take(257).read_to_end(&mut last).is_ok());
+        let last = serde_json::from_slice::<serde_json::Value>(&last)
+            .ok()
+            .filter(|value| value["version"] == 1);
+        let boot = now();
+        let ready = gate_read && gpu_gate_ready(last.as_ref(), wait, boot);
+        let boot_ns = u64::try_from(boot.as_nanos()).unwrap_or(u64::MAX);
         let start = last
             .as_ref()
             .and_then(|value| value["last_gpu"].as_str())
@@ -247,7 +244,7 @@ impl GpuUse {
                             if ready && selected.as_ref() == Some(bdf) {
                                 percent = None;
                                 let pending = serde_json::json!({"version":1,"pci_bus_id":bdf,"device_id":device_id,"name":name,"percent":null});
-                                let marker = serde_json::json!({"version":1,"last_gpu":bdf});
+                                let marker = serde_json::json!({"version":1,"last_gpu":bdf,"boot_ns":boot_ns});
                                 if gpu_cache_store(file, &pending).is_some()
                                     && gate.as_mut().is_some_and(|gate| gpu_cache_store(gate, &marker).is_some())
                                     // Vendor initialization can touch peers: guard every NVIDIA device.
@@ -262,6 +259,9 @@ impl GpuUse {
                                         percent = Some(use_percent);
                                         name = Some(measured_name);
                                     }
+                                    let boot_ns =
+                                        u64::try_from(now().as_nanos()).unwrap_or(u64::MAX);
+                                    let marker = serde_json::json!({"version":1,"last_gpu":bdf,"boot_ns":boot_ns});
                                     let value = serde_json::json!({"version":1,"pci_bus_id":bdf,"device_id":device_id,"name":name,"percent":percent});
                                     if gpu_cache_store(file, &value).is_none()
                                         || !gate.as_mut().is_some_and(|gate| {
@@ -340,6 +340,24 @@ impl GpuUse {
             devices,
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn gpu_boot_time() -> Duration {
+    let time = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    Duration::new(
+        u64::try_from(time.tv_sec).unwrap_or(0),
+        u32::try_from(time.tv_nsec).unwrap_or(0),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn gpu_gate_ready(gate: Option<&serde_json::Value>, wait: Duration, boot: Duration) -> bool {
+    let Some(stamp) = gate.and_then(|gate| gate["boot_ns"].as_u64()) else {
+        return true;
+    };
+    let stamp = Duration::from_nanos(stamp);
+    stamp > boot || boot - stamp >= wait
 }
 
 #[cfg(target_os = "linux")]
@@ -1440,14 +1458,22 @@ mod tests {
                 std::fs::write(p.join(file), value).unwrap();
             }
         }
-        fn read(&self, query: &mut impl FnMut(&str) -> Option<(u64, String)>) -> Option<GpuUse> {
+        fn read_at(
+            &self,
+            now: &mut impl FnMut() -> Duration,
+            query: &mut impl FnMut(&str) -> Option<(u64, String)>,
+        ) -> Option<GpuUse> {
             GpuUse::read_in(
                 &self.0.join("pci"),
                 &self.0.join("cache"),
                 Duration::from_secs(5),
+                now,
                 query,
             )
             .unwrap()
+        }
+        fn read(&self, query: &mut impl FnMut(&str) -> Option<(u64, String)>) -> Option<GpuUse> {
+            self.read_at(&mut || Duration::ZERO, query)
         }
     }
 
@@ -1487,18 +1513,12 @@ mod tests {
         let f = GpuFixture::new("identity");
         f.device("0000:01:00.0", "active");
         f.device("0000:02:00.0", "active");
-        f.read(&mut |bdf| Some((0, format!("GPU {bdf}")))).unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(f.0.join("cache/query.lock"))
-            .unwrap()
-            .set_times(
-                std::fs::FileTimes::new()
-                    .set_modified(std::time::SystemTime::now() - Duration::from_secs(6)),
-            )
-            .unwrap();
+        f.read_at(&mut || Duration::from_secs(100), &mut |bdf| {
+            Some((0, format!("GPU {bdf}")))
+        })
+        .unwrap();
         let shown = f
-            .read(&mut |bdf| {
+            .read_at(&mut || Duration::from_secs(106), &mut |bdf| {
                 Some((
                     if bdf == "0000:01:00.0" { 0 } else { 78 },
                     format!("GPU {bdf}"),
@@ -1509,12 +1529,16 @@ mod tests {
         assert!(shown.tooltip.contains("GPU 0000:01:00.0"));
         assert!(shown.tooltip.contains("GPU 0000:02:00.0"));
         assert_eq!(
-            f.read(&mut |_| panic!("another window bypassed cooldown")),
+            f.read_at(&mut || Duration::from_secs(110), &mut |_| panic!(
+                "another window bypassed cooldown"
+            )),
             Some(shown)
         );
         std::fs::write(f.0.join("pci/0000:01:00.0/device"), "0x9999").unwrap();
         let replaced = f
-            .read(&mut |_| panic!("replacement bypassed cooldown"))
+            .read_at(&mut || Duration::from_secs(110), &mut |_| {
+                panic!("replacement bypassed cooldown")
+            })
             .unwrap();
         assert_eq!(replaced.devices[0].name, None);
         assert_eq!(replaced.devices[0].percent, None);
@@ -1522,7 +1546,11 @@ mod tests {
         f.device("0000:01:00.0", "suspended");
         f.device("0000:02:00.0", "suspended");
         assert_eq!(
-            f.read(&mut |_| panic!("queried asleep")).unwrap().percent,
+            f.read_at(&mut || Duration::from_secs(110), &mut |_| panic!(
+                "queried asleep"
+            ))
+            .unwrap()
+            .percent,
             0
         );
     }
@@ -1603,8 +1631,12 @@ mod tests {
         assert_busy();
         drop(held);
 
+        let mut clock = || {
+            assert_busy();
+            Duration::ZERO
+        };
         let shown = f
-            .read(&mut |_| {
+            .read_at(&mut clock, &mut |_| {
                 assert_busy();
                 Some((37, "NVIDIA".into()))
             })
@@ -1626,7 +1658,7 @@ mod tests {
         .unwrap();
         let mut calls = Vec::new();
         let first = f
-            .read(&mut |bdf| {
+            .read_at(&mut || Duration::from_secs(100), &mut |bdf| {
                 calls.push(bdf.to_owned());
                 Some((37, bdf.into()))
             })
@@ -1637,39 +1669,24 @@ mod tests {
             "a second cold adapter must not bypass vendor cooldown"
         );
         assert_eq!(first.percent, 37);
-        let lock = std::fs::OpenOptions::new()
-            .write(true)
-            .open(f.0.join("cache/query.lock"))
-            .unwrap();
-        lock.set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(6)),
-        )
-        .unwrap();
-        f.read(&mut |_| panic!("queried before the largest peer delay elapsed"))
-            .unwrap();
-        lock.set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(14)),
-        )
+        f.read_at(&mut || Duration::from_secs(106), &mut |_| {
+            panic!("queried before the largest peer delay elapsed")
+        })
         .unwrap();
         let second = f
-            .read(&mut |bdf| {
+            .read_at(&mut || Duration::from_secs(114), &mut |bdf| {
                 calls.push(bdf.to_owned());
                 Some((78, bdf.into()))
             })
             .unwrap();
         assert_eq!(calls, ["0000:01:00.0", "0000:02:00.0"]);
         assert_eq!(second.percent, 78);
-        f.read(&mut |_| panic!("another window bypassed global cooldown"))
-            .unwrap();
-        lock.set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(14)),
-        )
+        f.read_at(&mut || Duration::from_secs(120), &mut |_| {
+            panic!("another window bypassed global cooldown")
+        })
         .unwrap();
         let failed = f
-            .read(&mut |bdf| {
+            .read_at(&mut || Duration::from_secs(128), &mut |bdf| {
                 assert_eq!(bdf, "0000:01:00.0");
                 None
             })
@@ -1678,8 +1695,75 @@ mod tests {
             failed.percent, 78,
             "failed adapter must not erase its peer's last valid sample"
         );
-        f.read(&mut |_| panic!("failed query did not consume global cooldown"))
-            .unwrap();
+        f.read_at(&mut || Duration::from_secs(130), &mut |_| {
+            panic!("failed query did not consume global cooldown")
+        })
+        .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gpu_cooldown_uses_boot_clock_over_wall_clock_and_reboots() {
+        use std::{fs::FileTimes, time::SystemTime};
+        let f = GpuFixture::new("boot-clock");
+        f.device("0000:01:00.0", "active");
+        let read = |boot, percent| {
+            let query = &mut |_: &str| Some((percent, "NVIDIA".into()));
+            f.read_at(&mut || boot, query).unwrap().percent
+        };
+        let start = Duration::from_secs(100);
+        assert_eq!(read(start, 37), 37);
+        let gate = f.0.join("cache/query.lock");
+        let set_gate = |raw: &str, modified: SystemTime| {
+            std::fs::write(&gate, raw).unwrap();
+            let file = std::fs::File::options().write(true).open(&gate).unwrap();
+            file.set_times(FileTimes::new().set_modified(modified))
+                .unwrap();
+        };
+        let stamped = r#"{"version":1,"last_gpu":"0000:01:00.0","boot_ns":100000000000}"#;
+        let (now, hour) = (SystemTime::now(), Duration::from_secs(3600));
+        for modified in [now - hour, now + hour] {
+            set_gate(stamped, modified);
+            let shown = read(Duration::from_nanos(104_999_999_999), 99);
+            assert_eq!(shown, 37, "queried before the exact wait");
+        }
+        for (raw, boot, percent) in [
+            (stamped, 105, 78),
+            (stamped, 99, 64),
+            (r#"{"version":1,"last_gpu":"0000:01:00.0"}"#, 101, 51),
+            (r#"{"version":1,"boot_ns":"bad"}"#, 101, 52),
+            (r#"{"version":2,"boot_ns":100000000000}"#, 101, 53),
+            ("not json", 101, 54),
+        ] {
+            // A file time in the future, as after a wall-clock step back, never blocks.
+            set_gate(raw, now + hour);
+            assert_eq!(read(Duration::from_secs(boot), percent), percent, "{raw}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gpu_query_completion_starts_success_and_failure_cooldown() {
+        use std::cell::Cell;
+        for succeeded in [true, false] {
+            let f = GpuFixture::new(&format!("slow-{succeeded}"));
+            let bdf = "0000:01:00.0";
+            f.device(bdf, "active");
+            let clock = Cell::new(Duration::from_secs(100));
+            let first = f.read_at(&mut || clock.get(), &mut |_| {
+                clock.set(clock.get() + Duration::from_secs(1));
+                succeeded.then_some((42, "NVIDIA".into()))
+            });
+            assert_eq!(first.is_some(), succeeded);
+            clock.set(Duration::from_secs(105));
+            let waiting = f.read_at(&mut || clock.get(), &mut |_| {
+                panic!("cooldown started before query completion")
+            });
+            assert_eq!(waiting.map(|gpu| gpu.percent), succeeded.then_some(42));
+            clock.set(Duration::from_secs(106));
+            let second = f.read_at(&mut || clock.get(), &mut |_| Some((55, "NVIDIA".into())));
+            assert_eq!(second.unwrap().percent, 55);
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -1711,7 +1795,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn gpu_queries_stop_extending_idle_after_foreign_load_stops() {
-        use std::{cell::Cell, fs::FileTimes, time::SystemTime};
+        use std::cell::Cell;
         let f = GpuFixture::new("idle");
         let bdf = "0000:01:00.0";
         f.device(bdf, "active");
@@ -1728,20 +1812,17 @@ mod tests {
             calls.set(calls.get() + 1);
             Some((23, "NVIDIA".into()))
         };
-        let read = |query: &mut dyn FnMut(&str) -> Option<(u64, String)>| {
+        let read = |boot: Duration, query: &mut dyn FnMut(&str) -> Option<(u64, String)>| {
             GpuUse::read_in(
                 &f.0.join("pci"),
                 &f.0.join("cache"),
                 Duration::from_secs(1),
+                &mut || boot,
                 &mut |bdf| query(bdf),
             )
             .unwrap()
         };
-        read(&mut query).unwrap();
-        let cache = std::fs::OpenOptions::new()
-            .write(true)
-            .open(f.0.join("cache/query.lock"))
-            .unwrap();
+        read(Duration::from_secs(0), &mut query).unwrap();
         // Fake driver: each vendor touch restarts a four-second idle timer.
         for second in 1..=9 {
             now.set(second);
@@ -1752,14 +1833,7 @@ mod tests {
                 "unreadable",
             )
             .unwrap();
-            cache
-                .set_times(
-                    FileTimes::new().set_modified(
-                        SystemTime::now() - Duration::from_secs(second - touched.get()),
-                    ),
-                )
-                .unwrap();
-            let shown = read(&mut query).unwrap();
+            let shown = read(Duration::from_secs(second), &mut query).unwrap();
             if asleep {
                 assert_eq!(shown.devices[0].status, GpuStatus::Suspended);
             }
@@ -1815,6 +1889,7 @@ mod tests {
             &f.0.join("pci"),
             &f.0.join("cache"),
             Duration::from_secs(5),
+            &mut || Duration::from_secs(0),
             &mut |_| panic!("overlapped another window's driver query"),
         );
         assert_eq!(busy.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);

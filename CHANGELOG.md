@@ -108,6 +108,10 @@ names the old key and its replacement.
 - When `eon agent` falls back to rota's configuration, it now ignores an empty
   or relative `HOME` instead of looking for `.config/rota/config.toml` under the
   current directory (`eon-bhnoj`).
+- On Linux, a change of the system clock no longer disturbs the opt-in NVIDIA
+  GPU chip. Before, a clock set back could leave the old percentage on the chip
+  until the clock caught up, and a clock set forward could start the next
+  reading too early (`eon-0nn1p.18`).
 
 ## v0.2.0 (2026-12-21)
 
