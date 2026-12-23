@@ -1421,7 +1421,7 @@ mod tests {
     use orbit_protocol::management::{
         ClientMessage, ServerMessage, TerminationReason, encode_server_message,
     };
-    use rustix::process::{Pid, Signal, kill_process};
+    use rustix::process::Pid;
     use std::io::Write;
     use std::{slice, thread};
 
@@ -3657,30 +3657,6 @@ mod tests {
         );
     }
 
-    #[derive(Default)]
-    struct PollerSessions {
-        sessions: Vec<RunningSession>,
-    }
-
-    impl PollerSessions {
-        fn pause(&mut self, index: usize) -> Pid {
-            let pid = Pid::from_raw(sessions::tests::orbit_pid(&self.sessions[index])).unwrap();
-            kill_process(pid, Signal::STOP).unwrap();
-            pid
-        }
-    }
-
-    impl Drop for PollerSessions {
-        fn drop(&mut self) {
-            self.sessions.iter_mut().for_each(sessions::tests::resume);
-            let end = sessions::stop_managed_sessions(&mut self.sessions, Duration::from_secs(5));
-            if let Err(error) = end {
-                assert!(std::thread::panicking(), "{error}");
-                eprintln!("cannot stop test Orbits: {error}");
-            }
-        }
-    }
-
     #[test]
     fn unwinding_reaps_a_stopped_orbit_and_its_child() {
         use crate::test_support::{wait_for, wait_until};
@@ -3688,7 +3664,7 @@ mod tests {
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
         let root = TempDir::new();
-        let mut guard = PollerSessions::default();
+        let mut guard = sessions::tests::OrbitSessions::default();
         guard.sessions.push(sessions::tests::leased_orbit(
             &root,
             "echo $$ > child.pid; exec sleep 30",
@@ -3720,7 +3696,7 @@ mod tests {
     #[test]
     fn the_poller_reads_real_orbit_terminals_without_waiting_on_a_silent_one() {
         let roots = [TempDir::new(), TempDir::new()];
-        let mut guard = PollerSessions::default();
+        let mut guard = sessions::tests::OrbitSessions::default();
         for root in &roots {
             guard.sessions.push(sessions::tests::leased_orbit(
                 root,

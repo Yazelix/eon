@@ -5049,6 +5049,30 @@ pub(crate) mod tests {
         leased_orbit_at(root, 1, script, Duration::from_secs(5))
     }
 
+    #[derive(Default)]
+    pub(crate) struct OrbitSessions {
+        pub(crate) sessions: Vec<RunningSession>,
+    }
+
+    impl OrbitSessions {
+        pub(crate) fn pause(&mut self, index: usize) -> Pid {
+            let pid = Pid::from_raw(orbit_pid(&self.sessions[index])).unwrap();
+            kill_process(pid, Signal::STOP).unwrap();
+            pid
+        }
+    }
+
+    impl Drop for OrbitSessions {
+        fn drop(&mut self) {
+            self.sessions.iter_mut().for_each(resume);
+            let end = stop_managed_sessions(&mut self.sessions, Duration::from_secs(5));
+            if let Err(error) = end {
+                assert!(thread::panicking(), "{error}");
+                eprintln!("cannot stop test Orbits: {error}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn lease_diagnostics(session: &RunningSession) -> String {
         let request = session.request.as_ref().map(|request| {
@@ -6636,14 +6660,14 @@ pub(crate) mod tests {
     #[test]
     fn a_silent_terminal_delays_only_its_own_stop() {
         let roots = [TempDir::new(), TempDir::new()];
-        let mut sessions = roots
-            .iter()
-            .map(|root| leased_orbit(root, "exec sleep 30"))
-            .collect::<Vec<_>>();
-        let silent = orbit_pid(&sessions[0]);
-        kill_process(Pid::from_raw(silent).unwrap(), Signal::STOP).unwrap();
+        let mut guard = OrbitSessions::default();
+        for root in &roots {
+            guard.sessions.push(leased_orbit(root, "exec sleep 30"));
+        }
+        guard.pause(0);
+        let sessions = &mut guard.sessions;
         assert!(super::send_program_status(&mut sessions[0], Instant::now()).unwrap());
-        assert!(stop_managed_sessions(&mut sessions, Duration::from_secs(1)).is_err());
+        assert!(stop_managed_sessions(sessions, Duration::from_secs(1)).is_err());
         assert!(
             sessions[1].is_finished(),
             "the silent terminal blocked another's Stop"
@@ -6651,7 +6675,7 @@ pub(crate) mod tests {
         assert!(!sessions[0].is_finished());
 
         // Its lease survived the missed reply and still stops it.
-        kill_process(Pid::from_raw(silent).unwrap(), Signal::CONT).unwrap();
+        resume(&mut sessions[0]);
         assert_eq!(
             stop_managed_sessions(&mut sessions[..1], Duration::from_secs(5)).unwrap(),
             ["terminal-1"]
