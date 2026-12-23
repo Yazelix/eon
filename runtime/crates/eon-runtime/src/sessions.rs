@@ -5842,6 +5842,13 @@ pub(crate) mod tests {
         session.child.as_ref().unwrap().id() as i32
     }
 
+    /// Continues an Orbit, unless it is reaped: another process can then have its id.
+    pub(crate) fn resume(session: &mut RunningSession) {
+        if let Some(Ok(None)) = session.child.as_mut().map(Child::try_wait) {
+            let _ = kill_process(Pid::from_raw(orbit_pid(session)).unwrap(), Signal::CONT);
+        }
+    }
+
     /// Requests program status and reads the reply as the poller does.
     fn poll(session: &mut RunningSession) -> management::ProgramStatus {
         let deadline = Instant::now() + Duration::from_secs(2);

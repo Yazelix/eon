@@ -3657,20 +3657,78 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
+    struct PollerSessions {
+        sessions: Vec<RunningSession>,
+    }
+
+    impl PollerSessions {
+        fn pause(&mut self, index: usize) -> Pid {
+            let pid = Pid::from_raw(sessions::tests::orbit_pid(&self.sessions[index])).unwrap();
+            kill_process(pid, Signal::STOP).unwrap();
+            pid
+        }
+    }
+
+    impl Drop for PollerSessions {
+        fn drop(&mut self) {
+            self.sessions.iter_mut().for_each(sessions::tests::resume);
+            let end = sessions::stop_managed_sessions(&mut self.sessions, Duration::from_secs(5));
+            if let Err(error) = end {
+                assert!(std::thread::panicking(), "{error}");
+                eprintln!("cannot stop test Orbits: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn unwinding_reaps_a_stopped_orbit_and_its_child() {
+        use crate::test_support::{wait_for, wait_until};
+        use rustix::process::{WaitId, WaitIdOptions, test_kill_process, waitid};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let root = TempDir::new();
+        let mut guard = PollerSessions::default();
+        guard.sessions.push(sessions::tests::leased_orbit(
+            &root,
+            "echo $$ > child.pid; exec sleep 30",
+        ));
+        let timeout = Duration::from_secs(5);
+        let child = wait_for("terminal child PID", timeout, || {
+            let pid = std::fs::read_to_string(root.join("child.pid")).ok()?;
+            Pid::from_raw(pid.trim().parse().ok()?)
+        });
+        test_kill_process(child).unwrap();
+        let orbit = guard.pause(0);
+        wait_until("Orbit stopped", timeout, || {
+            let flags = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG;
+            waitid(WaitId::Pid(orbit), flags)
+                .unwrap()
+                .is_some_and(|status| status.stopped())
+        });
+        catch_unwind(AssertUnwindSafe(|| {
+            let _guard = guard;
+            panic!("poller failed");
+        }))
+        .unwrap_err();
+        for pid in [orbit, child] {
+            let gone = test_kill_process(pid);
+            assert_eq!(gone, Err(rustix::io::Errno::SRCH), "{pid:?}");
+        }
+    }
+
     #[test]
     fn the_poller_reads_real_orbit_terminals_without_waiting_on_a_silent_one() {
         let roots = [TempDir::new(), TempDir::new()];
-        let mut sessions: Vec<_> = roots
-            .iter()
-            .map(|root| {
-                crate::sessions::tests::leased_orbit(
-                    root,
-                    "printf '\\033]7501;state=working:app=claude-code\\007'; sleep 4; \
-                     printf '\\033]7501;state=done:app=claude-code\\007'; exec sleep 30",
-                )
-            })
-            .collect();
-        sessions[1].id = "terminal-2".into();
+        let mut guard = PollerSessions::default();
+        for root in &roots {
+            guard.sessions.push(sessions::tests::leased_orbit(
+                root,
+                "printf '\\033]7501;state=working:app=claude-code\\007'; sleep 4; \
+                 printf '\\033]7501;state=done:app=claude-code\\007'; exec sleep 30",
+            ));
+        }
+        guard.sessions[1].id = "terminal-2".into();
         let (targets, _) = targets(&[snapshot(
             "t",
             vec![tab("t", &["terminal-1", "terminal-2"], &[], None)],
@@ -3678,18 +3736,18 @@ mod tests {
         let mut attention = Attention::new(true);
         let current =
             |attention: &Attention, session| state(attention, &targets, session, Instant::now());
-        poll_until(&mut attention, &targets, &mut sessions, |attention| {
+        poll_until(&mut attention, &targets, &mut guard.sessions, |attention| {
             ["terminal-1", "terminal-2"].map(|session| current(attention, session))
                 == [Some(State::Working); 2]
         });
 
         // A silent peer only goes stale, keeping its state, while the other
         // is still polled at no more than 2 Hz.
-        let silent = crate::sessions::tests::orbit_pid(&sessions[1]);
-        kill_process(Pid::from_raw(silent).unwrap(), Signal::STOP).unwrap();
+        guard.pause(1);
+        let sessions = &mut guard.sessions;
         let start = Instant::now();
         let mut replies = Vec::new();
-        poll_until(&mut attention, &targets, &mut sessions, |attention| {
+        poll_until(&mut attention, &targets, sessions, |attention| {
             let replied = attention
                 .terminals
                 .iter()
@@ -3717,7 +3775,7 @@ mod tests {
         assert!(silent_shown.stale);
         assert_eq!(silent_shown.state, State::Working);
         assert!(!attention.shown(&targets[0], now).unwrap().stale);
-        poll_until(&mut attention, &targets, &mut sessions, |attention| {
+        poll_until(&mut attention, &targets, sessions, |attention| {
             current(attention, "terminal-1") == Some(State::Finished)
         });
         let shown = attention.shown(&targets[0], Instant::now()).unwrap();
@@ -3732,19 +3790,19 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(current(&attention, "terminal-1"), Some(State::Finished));
-        attention.retain(&targets, &sessions);
+        attention.retain(&targets, sessions);
         assert_eq!(current(&attention, "terminal-1"), None);
-        poll_until(&mut attention, &targets, &mut sessions, |attention| {
+        poll_until(&mut attention, &targets, sessions, |attention| {
             current(attention, "terminal-1") == Some(State::Finished)
         });
 
         // Ended runs and removed targets drop theirs.
-        kill_process(Pid::from_raw(silent).unwrap(), Signal::CONT).unwrap();
+        crate::sessions::tests::resume(&mut sessions[1]);
         crate::sessions::stop_managed_sessions(&mut sessions[..1], Duration::from_secs(5)).unwrap();
-        attention.retain(&targets, &sessions);
+        attention.retain(&targets, sessions);
         assert_eq!(current(&attention, "terminal-1"), None);
         assert_eq!(current(&attention, "terminal-2"), Some(State::Working));
-        attention.retain(&[], &sessions);
+        attention.retain(&[], sessions);
         assert_eq!(current(&attention, "terminal-2"), None);
         crate::sessions::stop_managed_sessions(&mut sessions[1..], Duration::from_secs(5)).unwrap();
     }
