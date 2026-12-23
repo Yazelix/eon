@@ -56,6 +56,8 @@ pub(super) enum EndpointFailureKind {
     Incompatible,
     InvalidAction,
     Unreachable,
+    /// This process may not connect, so nothing is known about the window.
+    Denied,
     Corrupt,
 }
 
@@ -236,31 +238,7 @@ pub(super) fn connect_control(socket: &Path) -> Result<UnixStream, EndpointFailu
         ));
     }
 
-    let stream = connect_unix_stream(socket).map_err(|error| {
-        let kind = match error.kind() {
-            std::io::ErrorKind::NotFound => EndpointFailureKind::Dead,
-            std::io::ErrorKind::TimedOut => EndpointFailureKind::Unreachable,
-            // A live stream socket that fails a connect is starting (before
-            // listen(2)) or busy (a full accept queue: macOS refuses, Linux
-            // fails fast with TimedOut).
-            _ if matches!(
-                probe_stream_socket(socket),
-                Ok(StreamSocketProbe::LiveStream)
-            ) =>
-            {
-                EndpointFailureKind::Unreachable
-            }
-            std::io::ErrorKind::ConnectionRefused => EndpointFailureKind::Dead,
-            _ => EndpointFailureKind::Corrupt,
-        };
-        EndpointFailure::new(
-            kind,
-            format!(
-                "cannot connect to supervisor at {}: {error}",
-                socket.display()
-            ),
-        )
-    })?;
+    let stream = connect_unix_stream(socket).map_err(|error| connect_failure(socket, &error))?;
     bound_io(&stream, stream.set_read_timeout(Some(CONTROL_TIMEOUT)))
         .and_then(|()| bound_io(&stream, stream.set_write_timeout(Some(CONTROL_TIMEOUT))))
         .map_err(|error| {
@@ -272,6 +250,44 @@ pub(super) fn connect_control(socket: &Path) -> Result<UnixStream, EndpointFailu
     // Darwin AF_UNIX defaults to 8 KiB; size to TURN_WRITE_BUDGET for large replies.
     let _ = rustix::net::sockopt::set_socket_recv_buffer_size(&stream, TURN_WRITE_BUDGET);
     Ok(stream)
+}
+
+pub(super) fn connect_failure(socket: &Path, error: &std::io::Error) -> EndpointFailure {
+    let kind = match error.kind() {
+        std::io::ErrorKind::NotFound => EndpointFailureKind::Dead,
+        std::io::ErrorKind::TimedOut => EndpointFailureKind::Unreachable,
+        std::io::ErrorKind::PermissionDenied => EndpointFailureKind::Denied,
+        // A live stream socket that fails a connect is starting (before
+        // listen(2)) or busy (a full accept queue: macOS refuses, Linux
+        // fails fast with TimedOut).
+        _ if matches!(
+            probe_stream_socket(socket),
+            Ok(StreamSocketProbe::LiveStream)
+        ) =>
+        {
+            EndpointFailureKind::Unreachable
+        }
+        std::io::ErrorKind::ConnectionRefused => EndpointFailureKind::Dead,
+        _ => EndpointFailureKind::Corrupt,
+    };
+    let path = socket.display();
+    let detail = match kind {
+        EndpointFailureKind::Denied => format!(
+            "this process may not open the Eon socket at {path}. A sandbox probably blocks it. \
+             The window may still be running. This request was not sent."
+        ),
+        _ => format!("cannot connect to supervisor at {path}: {error}"),
+    };
+    EndpointFailure::new(kind, detail)
+}
+
+/// What to do next. None after a denied connect: no other `eon` may connect either.
+pub(super) fn advice(kind: EndpointFailureKind, outside: bool) -> &'static str {
+    match kind {
+        EndpointFailureKind::Denied => "",
+        _ if outside => "; run `eon window ls` to inspect running windows",
+        _ => "; use the terminal's own `eon` from its PATH",
+    }
 }
 
 pub(super) fn send_action_on(

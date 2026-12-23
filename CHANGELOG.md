@@ -10,6 +10,11 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- When the system denies `eon` the Eon socket, the error now says `this process
+  may not open the Eon socket at PATH. A sandbox probably blocks it. The window
+  may still be running. This request was not sent.` Before, it said `cannot
+  connect to supervisor` and advised using another `eon`. The code
+  `supervisor-unavailable` and exit status 4 stay (`eon-eon-agent-lr8sx.49`).
 - EON-C32 becomes Partially proved on x86_64 Linux: installed proof of changed
   CPU temperature thresholds, of the critical temperature level, of the opt-in
   NVIDIA GPU chip, and of the level dots and red critical outline on a recorded

@@ -1057,7 +1057,9 @@ fn failed_generation(
     let state = match error.kind {
         EndpointFailureKind::Dead => "dead",
         EndpointFailureKind::Incompatible => "incompatible",
-        EndpointFailureKind::InvalidAction | EndpointFailureKind::Corrupt => "corrupt",
+        EndpointFailureKind::InvalidAction
+        | EndpointFailureKind::Denied
+        | EndpointFailureKind::Corrupt => "corrupt",
         EndpointFailureKind::Unreachable | EndpointFailureKind::Starting => "unreachable",
     };
     GenerationRecord {

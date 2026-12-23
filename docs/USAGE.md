@@ -1916,6 +1916,15 @@ Claude Code with `sandbox.network.allowAllUnixSockets = true` allow this; both
 tools' default sandbox modes block it. `[agents] terminal_access` is not a
 security boundary.
 
+When the system denies the connection, `eon` says `this process may not open the
+Eon socket at PATH. A sandbox probably blocks it. The window may still be
+running. This request was not sent.` Session, tab, pane and popup commands
+normally give `supervisor-unavailable` (exit 4). `eon window ls` still exits 0
+and shows the window as `no (corrupt)`, or as `"state":"corrupt"` with `--json`;
+here that means only that `eon` could not ask it. Another `eon` in the same
+sandbox gets the same answer. Work that does not need Eon can go on. Report the
+denial to whoever runs the agent.
+
 **Codex's shared daemon.** By default the Codex TUI runs its commands through a
 shared background server, which keeps the environment of the terminal that
 started it. Its `eon` commands then carry that terminal's `EON_TERMINAL`, or

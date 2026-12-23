@@ -339,12 +339,11 @@ pub(crate) fn resolve_or_route_window_generation(
             window: window.clone(),
         })
     };
-    let unavailable = |id: &str, detail: String| {
-        unavail(format!(
-            "Eon window {}: {detail}; use the terminal's own `eon` from its PATH",
-            label(id)
-        ))
+    let failed = |id: &str, error: EndpointFailure| {
+        let tail = crate::control::advice(error.kind, false);
+        unavail(format!("Eon window {}: {}{tail}", label(id), error.detail))
     };
+    let unavailable = |id: &str, detail: String| failed(id, corrupt(detail));
     let code = |r, w| if reload { r } else { w };
     let refused = |id: &str, error: EndpointFailure| {
         if error.kind == Incompatible
@@ -372,7 +371,7 @@ pub(crate) fn resolve_or_route_window_generation(
         let tail = match routed {
             Some(why) => format!("; {why}"),
             None if reload => String::new(),
-            None => "; use the terminal's own `eon` from its PATH".into(),
+            None => crate::control::advice(error.kind, false).into(),
         };
         let k = if reload && error.kind == Dead {
             "stale-target"
@@ -470,12 +469,8 @@ pub(crate) fn resolve_or_route_window_generation(
                     }
                     Ok(resolved)
                 }
-                Failed {
-                    id,
-                    error,
-                    sole: true,
-                } => Err(refused(&id, error)),
-                Failed { id, error, .. } => Err(unavailable(&id, error.detail)),
+                Failed { id, error, sole } if sole => Err(refused(&id, error)),
+                Failed { id, error, .. } => Err(failed(&id, error)),
                 Stale(origin) => Err(failure(
                     "unknown-caller",
                     stale_caller(caller, origin.map(|(id, live)| (label(&id), live))),
@@ -486,7 +481,7 @@ pub(crate) fn resolve_or_route_window_generation(
     let resolved = selected(generation)?;
     if let Some(caller) = caller
         && !validates_caller(&resolved.socket, caller, deadline)
-            .map_err(|error| unavailable(&resolved.generation, error.detail))?
+            .map_err(|error| failed(&resolved.generation, error))?
     {
         return Err(failure(
             "unknown-caller",

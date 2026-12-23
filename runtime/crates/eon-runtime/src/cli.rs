@@ -2713,28 +2713,13 @@ fn stdin_holds_data() -> bool {
 
 /// A supervisor that stopped answering, in window `window` (its full ID).
 fn unreachable_supervisor(error: EndpointFailure, window: &str) -> Failure {
-    let dead = error.kind == EndpointFailureKind::Dead;
-    if env::var_os(TERMINAL_VARIABLE).is_none() {
-        let code = if dead {
-            "missing-supervisor"
-        } else {
-            "supervisor-unavailable"
-        };
-        return failure(
-            code,
-            format!(
-                "Eon window {window}: {}; run `eon window ls` to inspect running windows",
-                error.detail
-            ),
-        );
-    }
-    failure(
-        "supervisor-unavailable",
-        format!(
-            "Eon window {window}: {}; use the terminal's own `eon` from its PATH",
-            error.detail
-        ),
-    )
+    let outside = env::var_os(TERMINAL_VARIABLE).is_none();
+    let code = match error.kind {
+        EndpointFailureKind::Dead if outside => "missing-supervisor",
+        _ => "supervisor-unavailable",
+    };
+    let tail = super::control::advice(error.kind, outside);
+    failure(code, format!("Eon window {window}: {}{tail}", error.detail))
 }
 
 /// How a question, cancel note or refusal names a tab or pane close's target,
@@ -4607,6 +4592,7 @@ mod tests {
             let error = unreachable_supervisor(EndpointFailure::new(kind, detail), "8644");
             assert!(error.detail.contains("Eon window 8644") && error.detail.contains(detail));
             assert!(error.detail.contains("eon window ls"), "{}", error.detail);
+            assert!(crate::control::advice(kind, false).contains("terminal's own `eon`"));
             assert!(!error.detail.contains("run `eon`"), "{}", error.detail);
             assert_eq!(
                 error.code,
@@ -4616,6 +4602,28 @@ mod tests {
                     "supervisor-unavailable"
                 }
             );
+        }
+    }
+
+    #[test]
+    fn a_denied_connect_blames_the_sandbox_and_suggests_no_other_eon() {
+        let root = crate::test_support::TempDir::new();
+        let socket = root.join("eon.sock");
+        // A live socket answers the probe, which must not hide the denial.
+        let _live = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        for errno in [libc::EPERM, libc::EACCES] {
+            let error = std::io::Error::from_raw_os_error(errno);
+            let denied = crate::control::connect_failure(&socket, &error);
+            let advice = [true, false].map(|out| crate::control::advice(denied.kind, out));
+            assert_eq!(advice, ["", ""], "outside and inside a terminal");
+            let shown = unreachable_supervisor(denied, "8644");
+            assert_eq!(shown.code, "supervisor-unavailable");
+            let expected = format!(
+                "Eon window 8644: this process may not open the Eon socket at {}. A sandbox \
+                 probably blocks it. The window may still be running. This request was not sent.",
+                socket.display()
+            );
+            assert_eq!(shown.detail, expected);
         }
     }
 
