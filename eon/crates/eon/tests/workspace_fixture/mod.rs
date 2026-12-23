@@ -46,7 +46,19 @@ pub(super) fn managed_orbit_executable(path: &Path) {
     executable(
         path,
         format!(
-            "#!/bin/sh\nEON_TEST_MANAGED_ORBIT=1 EON_TEST_SANDBOX=1 exec '{}' --exact managed_orbit_helper --nocapture -- \"$@\"\n",
+            r#"#!/bin/sh
+unset EON_TEST_ORBIT_ARGC
+if (LC_ALL=C; case "$*" in *[![:print:]]*) exit 0 ;; esac; exit 1); then
+    i=0
+    for a do
+        export "EON_TEST_ORBIT_ARG_$i=$a"
+        i=$((i + 1))
+    done
+    export EON_TEST_ORBIT_ARGC=$i
+    set --
+fi
+EON_TEST_MANAGED_ORBIT=1 EON_TEST_SANDBOX=1 exec '{}' --exact managed_orbit_helper --nocapture -- "$@"
+"#,
             helper.display()
         ),
     );

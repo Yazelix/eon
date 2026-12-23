@@ -3626,7 +3626,13 @@ fn managed_orbit_helper() {
     if std::env::var_os("EON_TEST_MANAGED_ORBIT").is_none() {
         return;
     }
-    let arguments = std::env::args_os().collect::<Vec<_>>();
+    // libtest needs UTF-8 argv, so non-printable arguments travel through the environment.
+    let arguments: Vec<_> = match std::env::var_os("EON_TEST_ORBIT_ARGC") {
+        Some(count) => (0..count.to_str().unwrap().parse().unwrap())
+            .map(|index| std::env::var_os(format!("EON_TEST_ORBIT_ARG_{index}")).unwrap())
+            .collect(),
+        None => std::env::args_os().collect(),
+    };
     let serve = arguments
         .iter()
         .position(|argument| argument == OsStr::new("serve"))
@@ -4231,6 +4237,46 @@ fn managed_orbit_helper() {
         }
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn managed_orbit_helper_accepts_non_utf8_arguments() {
+    let root = temporary_directory();
+    let orbit = root.join("orbit");
+    managed_orbit_executable(&orbit);
+    let presentation = root.join("orbit.sock");
+    let record = artifact_path(&presentation, ".record");
+    fs::write(&record, "").unwrap();
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    let received = root.join("received");
+    let done = root.join("child-done");
+    let stop = root.join("stop");
+    let mut helper = ManagedChild(
+        Command::new(&orbit)
+            .arg("serve")
+            .arg(&presentation)
+            .args(["--management-v11", "terminal-1", "run-1", "component-1"])
+            .args(["--", "sh", "-c"])
+            .arg(
+                r#"printf '%s' "$1" > "$EON_TEST_CHILD_ARG"; printf done > "$EON_TEST_CHILD_DONE"; while [ ! -e "$EON_TEST_STOP" ]; do sleep 0.01; done"#,
+            )
+            .arg("sh")
+            .arg(OsStr::from_bytes(b"/tmp/raw-\xff"))
+            .env("EON_TEST_RUN_CHILD", "1")
+            .env("EON_TEST_CHILD_ARG", &received)
+            .env("EON_TEST_CHILD_DONE", &done)
+            .env("EON_TEST_STOP", &stop)
+            .process_group(0)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    live_identity(&presentation);
+    wait_for(&done);
+    assert_eq!(fs::read(&received).unwrap(), b"/tmp/raw-\xff");
+    fs::write(&stop, "").unwrap();
+    wait_for_successful_exit(&mut helper.0);
+    fs::remove_dir_all(root).unwrap();
 }
 
 fn live_identity(endpoint: &Path) -> LiveIdentity {
