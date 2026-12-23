@@ -9,7 +9,13 @@ use std::{
 const CONTRACTS: &str = "orbit/docs/CONTRACTS.md";
 const CRATES: &str = "orbit/docs/CRATES.md";
 const BEADS: &str = ".beads/issues.jsonl";
-const CONTRACT_STATUSES: &[&str] = &["Planned", "Partially proved", "Proved", "Retired"];
+const CONTRACT_STATUSES: &[&str] = &[
+    "Planned",
+    "Candidate",
+    "Partially proved",
+    "Proved",
+    "Retired",
+];
 const DECISION_STATUSES: &[&str] = &["Selected", "Planned", "Candidate", "Deferred"];
 
 #[derive(Debug, Deserialize)]
@@ -654,6 +660,33 @@ mod tests {
                 .join("\n")
                 .contains("unknown contract reference ORB-C9")
         );
+    }
+
+    #[test]
+    fn candidate_contract_status_is_accepted_and_unknown_status_is_not() {
+        let repository = TestRepository::new();
+        let contracts = fs::read_to_string(repository.root.join(CONTRACTS))
+            .expect("read fixture")
+            .replacen(COMMIT, "pending", 1)
+            .replacen("canonical contract test", "", 1);
+        let invalid = format!("{CONTRACTS}: ORB-C1 has invalid contract status Unknown");
+        let missing_proof =
+            format!("{CONTRACTS}: Proved ORB-C1 requires a full proof commit or its owning Bead");
+        let missing_evidence =
+            format!("{CONTRACTS}: Proved ORB-C1 requires a named check or evidence");
+        for (status, expected) in [
+            ("Candidate", vec![]),
+            ("Unknown", vec![invalid]),
+            ("Proved", vec![missing_proof, missing_evidence]),
+        ] {
+            let line = format!("**Status:** {status}");
+            repository.write(
+                CONTRACTS,
+                &contracts.replacen("**Status:** Proved", &line, 1),
+            );
+
+            assert_eq!(repository.errors(), expected, "{status}");
+        }
     }
 
     #[test]
