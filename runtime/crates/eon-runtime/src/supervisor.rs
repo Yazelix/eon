@@ -11955,23 +11955,21 @@ mod tests {
     #[test]
     fn a_close_waits_for_unreconciled_ends_within_one_shared_bound() {
         let roots = (0..3).map(|_| TempDir::new()).collect::<Vec<_>>();
-        let mut sessions = roots
-            .iter()
-            .map(|root| leased_orbit(root, "exec sleep 30"))
-            .collect::<Vec<_>>();
-        for (number, session) in sessions.iter_mut().enumerate() {
-            session.id = format!("terminal-{}", number + 1);
+        let mut guard = sessions::tests::OrbitSessions::default();
+        for (number, root) in roots.iter().enumerate() {
+            guard.sessions.push(leased_orbit(root, "exec sleep 30"));
+            guard.sessions[number].id = format!("terminal-{}", number + 1);
         }
         let log = DiagnosticLog::open_in(Ok(roots[0].join("logs")), "g1-test", "eon");
         // Two runs whose cleanup never completes: each could hold the close
         // for the whole bound by itself.
-        sessions::tests::stall(&sessions[0]);
-        sessions::tests::stall(&sessions[2]);
+        guard.stall(0);
+        guard.stall(2);
+        let sessions = &mut guard.sessions;
         let ids = ["terminal-1", "terminal-2", "terminal-3"].map(String::from);
 
         let started = Instant::now();
-        let (ended, errors) =
-            stop_owned_sessions(&mut sessions, &ids, &log, SESSION_CLEANUP_TIMEOUT);
+        let (ended, errors) = stop_owned_sessions(sessions, &ids, &log, SESSION_CLEANUP_TIMEOUT);
         let elapsed = started.elapsed();
         assert!(
             elapsed < SESSION_CLEANUP_TIMEOUT + Duration::from_millis(1500),
@@ -11988,9 +11986,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["terminal-1", "terminal-3"]
         );
-        for session in &mut sessions {
-            sessions::tests::end_stalled(session);
-        }
     }
 
     #[test]

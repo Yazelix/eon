@@ -3663,31 +3663,35 @@ mod tests {
         use rustix::process::{WaitId, WaitIdOptions, test_kill_process, waitid};
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
-        let root = TempDir::new();
+        let roots = [TempDir::new(), TempDir::new()];
         let mut guard = sessions::tests::OrbitSessions::default();
-        guard.sessions.push(sessions::tests::leased_orbit(
-            &root,
-            "echo $$ > child.pid; exec sleep 30",
-        ));
+        let mut pids = Vec::new();
         let timeout = Duration::from_secs(5);
-        let child = wait_for("terminal child PID", timeout, || {
-            let pid = std::fs::read_to_string(root.join("child.pid")).ok()?;
-            Pid::from_raw(pid.trim().parse().ok()?)
-        });
-        test_kill_process(child).unwrap();
-        let orbit = guard.pause(0);
-        wait_until("Orbit stopped", timeout, || {
-            let flags = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG;
-            waitid(WaitId::Pid(orbit), flags)
-                .unwrap()
-                .is_some_and(|status| status.stopped())
-        });
+        for (index, root) in roots.iter().enumerate() {
+            guard.sessions.push(sessions::tests::leased_orbit(
+                root,
+                "echo $$ > child.pid; exec sleep 30",
+            ));
+            let child = wait_for("terminal child PID", timeout, || {
+                let pid = std::fs::read_to_string(root.join("child.pid")).ok()?;
+                Pid::from_raw(pid.trim().parse().ok()?)
+            });
+            test_kill_process(child).unwrap();
+            let orbit = guard.stall(index);
+            wait_until("Orbit stopped", timeout, || {
+                let flags = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG;
+                waitid(WaitId::Pid(orbit), flags)
+                    .unwrap()
+                    .is_some_and(|status| status.stopped())
+            });
+            pids.extend([orbit, child]);
+        }
         catch_unwind(AssertUnwindSafe(|| {
             let _guard = guard;
             panic!("poller failed");
         }))
         .unwrap_err();
-        for pid in [orbit, child] {
+        for pid in pids {
             let gone = test_kill_process(pid);
             assert_eq!(gone, Err(rustix::io::Errno::SRCH), "{pid:?}");
         }

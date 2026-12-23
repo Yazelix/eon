@@ -5060,11 +5060,20 @@ pub(crate) mod tests {
             kill_process(pid, Signal::STOP).unwrap();
             pid
         }
+
+        /// Leaves a run that looks ended but cannot be reconciled: its Orbit is
+        /// stopped with its record Live, and its lease reads end of file.
+        pub(crate) fn stall(&mut self, index: usize) -> Pid {
+            let pid = self.pause(index);
+            close_lease(&self.sessions[index]);
+            pid
+        }
     }
 
     impl Drop for OrbitSessions {
         fn drop(&mut self) {
             self.sessions.iter_mut().for_each(resume);
+            // A stalled lease can still send Stop, and the tombstone ends its run.
             let end = stop_managed_sessions(&mut self.sessions, Duration::from_secs(5));
             if let Err(error) = end {
                 assert!(thread::panicking(), "{error}");
@@ -5790,21 +5799,6 @@ pub(crate) mod tests {
     /// The run record of a leased Orbit this test started.
     pub(crate) fn record(session: &RunningSession) -> &Path {
         &session.record
-    }
-
-    /// Leaves a run that looks ended but cannot be reconciled: its Orbit is
-    /// stopped with its record Live, and its lease reads end of file.
-    pub(crate) fn stall(session: &RunningSession) {
-        kill_process(Pid::from_raw(orbit_pid(session)).unwrap(), Signal::STOP).unwrap();
-        session.lease.shutdown(std::net::Shutdown::Read).unwrap();
-    }
-
-    /// Ends a stalled run's Orbit, which stops its terminal (ORB-C12).
-    pub(crate) fn end_stalled(session: &mut RunningSession) {
-        let orbit = orbit_pid(session);
-        kill_process(Pid::from_raw(orbit).unwrap(), Signal::TERM).unwrap();
-        kill_process(Pid::from_raw(orbit).unwrap(), Signal::CONT).unwrap();
-        session.child.as_mut().unwrap().wait().unwrap();
     }
 
     /// Keeps `status` as the answer a terminal access drained for the
