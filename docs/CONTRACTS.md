@@ -2071,6 +2071,10 @@ names its socket. CLI JSON names a session `session` and a terminal
   Typed target proof remains open.
   Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by `eon-9ef7p.2`: the INTERNAL list excepts ORB-C19's standalone Orbit
   interfaces.
+  Amended on 2026-12-22 (Claude default approved by Lucca 2026-12-22, other words approved by eon-desk 2026-12-22) by `eon-agent-popup-resume-p681`: the
+  built-in Agent command for Claude is `claude`, in place of `claude --resume`,
+  and the rules for a directory with no earlier session and for a command that
+  ends.
 - **Consumer:** One local CLI or approved composition controlling a live Eon
   supervisor.
 - **Trigger:** The client submits one versioned session or supervisor-lifecycle
@@ -2840,9 +2844,13 @@ names its socket. CLI JSON names a session `session` and a terminal
   build's `eon agent launch --popup`, under EON-C40, in the popup's launch
   directory and exact terminal context. On Linux without a configuration
   source and on macOS, a new Agent `auto` popup runs the first command with
-  an executable on the terminal PATH in the order `claude --resume`,
+  an executable on the terminal PATH in the order `claude`,
   `codex resume --no-daemon`, `agy --continue`, `opencode --continue`, `grok`,
-  `pi`. A managed refusal or invalid or unreadable configuration never retries
+  `pi`. In a directory with no earlier session, once the agent is signed in
+  and the directory is trusted, a built-in command opens a new session, or a
+  picker whose Esc opens one. One popup start runs one built-in command: when
+  it ends, whatever its status, Eon starts no other command in its place. A
+  managed refusal or invalid or unreadable configuration never retries
   through this built-in path.
   Venus never chooses a backend.
   EON-C40's optional `popup_backend` setting pins managed Agent popup
@@ -8955,9 +8963,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   keep-alive Agent terminal does not select or admit again.
 
   Popup mode uses optional backend `popup_command` argv. Without that
-  field, a configured high command whose executable basename is `codex`,
-  `claude`, `grok`, `opencode` or `pi` uses that executable with,
-  respectively, `resume --no-daemon`, `--resume`, or no extra arguments.
+  field, a configured high command whose executable basename is `codex` uses
+  that executable with `resume --no-daemon`, and one whose basename is
+  `claude`, `grok`, `opencode` or `pi` uses it with no extra arguments.
   No empty prompt argument is passed. Other executables need explicit
   `popup_command` and are unavailable in popup mode without one; ordinary
   launch is unchanged. Explicit popup argv retains its declared environment
@@ -9079,6 +9087,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     clauses, including clause 5's semver promise and its golden `rota --help`,
     govern the `rota-cli` crate alone. These tiers neither narrow nor widen
     them, and `rota --help` gains no status line.
+
+  Amended on 2026-12-22 (approved by Lucca 2026-12-22) by `eon-agent-popup-resume-p681`: popup mode
+  without `popup_command` starts Claude with no extra arguments, in place of
+  `--resume`.
 - **Consumer:** A person or local agent choosing and starting a coding-agent
   CLI, inspecting availability or tracking an attempt, with workspace effects
   governed by C10.

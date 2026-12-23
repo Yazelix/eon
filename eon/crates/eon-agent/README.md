@@ -32,7 +32,7 @@ first available one, so later backends show `not checked`.
 `launch --popup` shares that admission but takes no prompt file. It uses an
 optional backend `popup_command` argv (whole `{cwd}` substitution, no `{prompt}`)
 or the configured high executable with its built-in popup arguments: Codex
-`resume --no-daemon`, Claude `--resume`, Grok/OpenCode/Pi no extra arguments.
+`resume --no-daemon`, Claude/Grok/OpenCode/Pi no extra arguments.
 Other executable basenames need `popup_command` to be eligible in popup mode.
 Ordinary launch still uses its level command and requires a prompt file.
 For a real popup-mode failure with terminal stdin and stderr, the diagnostic

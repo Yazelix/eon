@@ -233,7 +233,7 @@ pub(crate) fn inputs(launch: Result<eon_runtime::LaunchInputs, String>) -> Input
             editor_kind: eon_runtime::EditorKind::Auto,
             editor_open_in: eon_runtime::EditorOpenIn::Popup,
             agent_commands: &[
-                &["claude", "--resume"],
+                &["claude"],
                 // Codex's shared daemon would run this terminal's eon commands as another terminal.
                 &["codex", "resume", "--no-daemon"],
                 &["agy", "--continue"],
@@ -374,7 +374,7 @@ mod tests {
     #[test]
     fn agent_popup_defaults_use_resume_order() {
         let expected: &[&[&str]] = &[
-            &["claude", "--resume"],
+            &["claude"],
             &["codex", "resume", "--no-daemon"],
             &["agy", "--continue"],
             &["opencode", "--continue"],

@@ -221,7 +221,7 @@ to every backend object (a string, or a byte array for a non-UTF-8 path).
 Other output and record formats are unchanged.
 
 `eon agent launch --popup [--only BACKEND] [--dry-run]` uses implement/high
-admission and popup resume commands, with no prompt-file operand. Ordinary
+admission and popup commands, with no prompt-file operand. Ordinary
 launch still requires its prompt file. Each backend may set an optional
 `popup_command = ["my-agent", "--resume"]` alongside `name`, `roles` and
 `guard`. Its argv must have a nonempty executable, contain no NUL, `{prompt}`,
@@ -315,8 +315,8 @@ Its guards, account checks, quota and caps still apply. Eon does not search
 or merge histories across stores or change accounts after admission.
 
 When `popup_command` is absent, the configured high command's executable
-basename selects its popup argv: `codex` adds `resume --no-daemon`, `claude`
-adds `--resume`, and `grok`, `opencode` and `pi` add nothing. The executable
+basename selects its popup argv: `codex` adds `resume --no-daemon`, and
+`claude`, `grok`, `opencode` and `pi` add nothing. The executable
 path itself is retained. Other executables are unavailable in popup mode
 until given `popup_command`; normal launch remains available. Popup mode
 does not copy high-command model or permission flags into these defaults.
@@ -1699,10 +1699,14 @@ supervisor build's `eon agent launch --popup` in the popup's own terminal and
 tab launch directory. Source precedence is the same as [agent commands](#agent-commands).
 An invalid or unreadable source, or a managed refusal, never retries through
 the built-ins. On Linux without a source and on macOS, `auto` runs the first
-command with an executable on the terminal PATH in the order `claude --resume`,
+command with an executable on the terminal PATH in the order `claude`,
 `codex resume --no-daemon`, `agy --continue`, `opencode --continue`, `grok`,
-`pi`. Each provider handles first-run and resume behavior. To choose a command
-directly, set `[popups.agent] command` to its argv. Showing a live Agent reuses
+`pi`. Each provider handles first-run and resume behavior. Claude starts a new
+session; type `/resume` in it to open an earlier one. To choose a command
+directly, set `[popups.agent] command` to its argv, for example
+`["claude", "--resume"]` for Claude's session picker. A window reads its popup
+commands when its supervisor starts, and `eon window reload` keeps them, so
+open a new window to use an edited command. Showing a live Agent reuses
 its terminal without another choice. The built-in Codex popup disables its
 shared daemon so its `eon` commands act for the popup's own terminal (see
 [Codex's shared daemon](USAGE.md#sending-to-a-terminal)).

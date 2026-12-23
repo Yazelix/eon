@@ -40,7 +40,7 @@ fn popup_dry_run_composes_resume_without_a_prompt_argument() {
     let root = tempfile::tempdir().unwrap();
     for (program, command) in [
         ("codex", "codex resume --no-daemon"),
-        ("claude", "claude --resume"),
+        ("claude", "claude"),
         ("grok", "grok"),
         ("opencode", "opencode"),
         ("pi", "pi"),
@@ -221,7 +221,7 @@ fn popup_pin_keeps_the_main_resume_store_and_ordinary_order() {
     assert!(dry.status.success(), "{dry:?}");
     let dry_text = String::from_utf8(dry.stdout).unwrap();
     assert!(dry_text.starts_with("pick: main\ncommand: env -u CLAUDE_CONFIG_DIR "));
-    assert!(dry_text.ends_with("/claude --resume\n"));
+    assert!(dry_text.ends_with("/claude\n"));
     assert!(!root.join("state").exists());
     assert!(!root.join("decisions").exists());
     assert!(!root.join("main-prepared").exists());
@@ -232,7 +232,7 @@ fn popup_pin_keeps_the_main_resume_store_and_ordinary_order() {
     assert_eq!(
         String::from_utf8(popup.stdout).unwrap(),
         format!(
-            "pick: main\nargv=--resume\nstore={}/.claude\nsynthetic session\n",
+            "pick: main\nargv=\nstore={}/.claude\nsynthetic session\n",
             root.display()
         )
     );

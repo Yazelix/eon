@@ -10,6 +10,12 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- The Agent popup starts Claude Code in a new session instead of its
+  `claude --resume` picker, which was empty in a folder with no history and
+  closed the popup on Esc. Type `/resume` in Claude to open an earlier session.
+  To keep the picker, set `[popups.agent] command = ["claude", "--resume"]`, or
+  `popup_command` in agent.toml. Open windows keep the old command
+  (`eon-agent-popup-resume-p681`).
 - Corrected advice about logging out: detaching with Alt+Shift+D, or logging
   out of GNOME or COSMIC, does not guarantee that your terminals outlive the
   logout. Eon does not stop them, but your system may. Save your work first.

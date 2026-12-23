@@ -179,7 +179,7 @@ receipt fields and run lifecycle. Use `eon agent` in place of `rota`.
 Diagnostic text, session/unit names and ROTA_* variables keep rota's spellings.
 
 On Linux with an agent configuration file, the Agent popup uses
-`eon agent launch --popup`: the same admission and order, with popup resume
+`eon agent launch --popup`: the same admission and order, with popup
 commands and no prompt argument, in its own terminal and tab directory.
 Optional `popup_backend` in agent.toml pins it to the configured backend
 owning the desired resume store; omission keeps dynamic selection. For

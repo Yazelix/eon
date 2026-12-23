@@ -354,7 +354,7 @@ allow_unknown_quota = true
 [agents.backends.commands]
 medium = ["claude", "{prompt}"]
 high = ["claude", "{prompt}"]
-popup = ["claude", "--resume"]
+popup = ["claude"]
 [agents.backends.quota]
 source = "claude"
 [agents.backends.limits.implement.min_remaining]

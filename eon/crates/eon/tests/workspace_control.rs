@@ -16597,9 +16597,15 @@ fn check_agent_auto_popup(primary: bool, relative_in_tab: Option<bool>, pin: boo
         .unwrap();
     let lines = wait_for_lines(&launched, 1);
     let context = lines[0].split('|').collect::<Vec<_>>();
+    // The built-in command has no arguments, the configured popup_command has one.
+    let (count, arguments) = if relative_in_tab == Some(false) {
+        ("0", "")
+    } else {
+        ("1", "--resume")
+    };
     assert_eq!(
         &context[..3],
-        &["1", "--resume", window.home.to_str().unwrap()]
+        &[count, arguments, window.home.to_str().unwrap()]
     );
     if relative_in_tab == Some(false) {
         assert!(
