@@ -7425,4 +7425,64 @@ mod tests {
         let help = command_help_text(&[OsString::from("keys")], false).unwrap();
         assert!(help.contains("keys [--json]"), "{help}");
     }
+
+    /// `quota_facts_json` keeps dead generations on every platform while default lookup removes them.
+    #[test]
+    fn quota_facts_json_is_read_only() {
+        if let Ok(mode) = env::var("EON_TEST_QUOTA_RO") {
+            let inputs = crate::fixtures::inputs();
+            let limit = Instant::now() + Duration::from_secs(5);
+            match mode.as_str() {
+                "session" => _ = resolve_workspace(&inputs, WorkspaceTarget::default(), None),
+                want => assert!(quota_facts_json(&inputs, limit).unwrap().contains(want)),
+            }
+            return;
+        }
+        use crate::generation::tests::{bind_private_socket, private_generation_dir};
+        use std::os::unix::{fs::MetadataExt, net::UnixStream};
+        use std::{collections::BTreeMap, fs};
+        let root = crate::test_support::TempDir::private();
+        let id = "g1-00000000000000000000000000000158";
+        let dead = private_generation_dir(&root, id);
+        drop(bind_private_socket(&dead.join("eon.sock")));
+        crate::test_support::wait_until("dead socket", Duration::from_secs(5), || {
+            UnixStream::connect(dead.join("eon.sock")).is_err()
+        });
+        let record = crate::generation::Identity::initial(id, id, Some("/bin/false".into()));
+        record.publish(&dead).unwrap();
+        record.project_launcher(&dead).unwrap();
+        let tree = || {
+            let (mut out, mut stack) = (BTreeMap::new(), vec![root.to_path_buf()]);
+            while let Some(p) = stack.pop() {
+                let m = fs::symlink_metadata(&p).unwrap();
+                if m.is_dir() {
+                    stack.extend(fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
+                }
+                let link = m.is_symlink().then(|| fs::read_link(&p).unwrap());
+                let data = m.is_file().then(|| fs::read(&p).unwrap());
+                let times = [m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()];
+                out.insert(p, (m.mode(), m.uid(), m.size(), times, link, data));
+            }
+            out
+        };
+        let before = tree();
+        for (mode, caller) in [
+            ("no calling Eon terminal", None),
+            ("no running Eon window", Some("terminal-1.run-1")),
+            ("session", None),
+        ] {
+            let mut cmd = Command::new(env::current_exe().unwrap());
+            cmd.args(["--exact", "cli::tests::quota_facts_json_is_read_only"]);
+            cmd.env_clear().env("EON_TEST_SANDBOX", "1");
+            cmd.envs([("HOME", &*root), ("EON_RUNTIME_DIR", &*root)]);
+            cmd.env("EON_TEST_QUOTA_RO", mode);
+            cmd.envs(caller.map(|id| ("EON_TERMINAL", id)));
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(dead.exists(), mode != "session");
+            if mode != "session" {
+                assert_eq!(tree(), before);
+            }
+        }
+    }
 }

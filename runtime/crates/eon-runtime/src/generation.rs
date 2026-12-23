@@ -1847,7 +1847,7 @@ pub(super) fn stop_generations(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn local_minute_keeps_numeric_timezone_layouts() {
         for (zone, milliseconds, expected, timestamp) in [
@@ -2058,7 +2058,7 @@ mod tests {
         }
     }
 
-    fn private_generation_dir(base: &TempDir, id: &str) -> std::path::PathBuf {
+    pub(crate) fn private_generation_dir(base: &TempDir, id: &str) -> std::path::PathBuf {
         let dir = generation_directory(base, id);
         fs::create_dir_all(&dir).unwrap();
         for p in [base.join("generations"), dir.clone()] {
@@ -2067,7 +2067,7 @@ mod tests {
         dir
     }
 
-    fn bind_private_socket(path: &Path) -> UnixListener {
+    pub(crate) fn bind_private_socket(path: &Path) -> UnixListener {
         let listener = UnixListener::bind(path).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
         listener

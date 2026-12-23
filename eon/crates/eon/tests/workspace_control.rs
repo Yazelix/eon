@@ -30571,10 +30571,22 @@ fn native_quota_selects_window_for_a_caller_and_store_without_one() {
     snapshot.claude_quota_failure = None;
     let (done, server) =
         native_quota_window(&runtime, &id, snapshot, Duration::ZERO, Duration::ZERO, 1);
+    let dead = format!("g1-{:032x}", 157);
+    let dead_dir = generation_parent(&runtime).join(&dead);
+    drop(generation_listener(&runtime, &dead));
+    let wait = Instant::now() + Duration::from_secs(5);
+    while UnixStream::connect(dead_dir.join("eon.sock")).is_ok() {
+        assert!(Instant::now() < wait);
+        thread::sleep(Duration::from_millis(1));
+    }
+    let bin = Path::new("/bin/false");
+    record_window_identity(&runtime, &dead, OTHER_BUILD, OTHER_BUILD, Some(bin));
+    symlink(bin, dead_dir.join("eon")).unwrap();
     write_native_quota_backends(&root, 5);
     stored_quota_reading(&state, "codex", now - 20, 80);
     stored_quota_reading(&state, "claude", now - 20, 70);
     stored_claude_schedule(&state, None);
+    let before = (tree_state(&runtime), tree_state(&state));
     let with_caller = native_quota_status(&runtime, &state, Some("terminal-1.run-1"));
     let callerless = native_quota_status(&runtime, &state, None);
     let prompt = root.join("prompt");
@@ -30594,8 +30606,11 @@ fn native_quota_selects_window_for_a_caller_and_store_without_one() {
         None,
         b"",
     );
+    assert_eq!((tree_state(&runtime), tree_state(&state)), before);
+    let session = routed_eon(&runtime, &state, &["session", "--json"], None, None, b"");
     done.store(true, Ordering::SeqCst);
     server.join().unwrap();
+    assert!(session.status.success() && !dead_dir.exists());
     assert_eq!(
         with_caller[0]["implement"],
         "quota limit on account codex: 300m/0 left 10% (min_remaining >= 20%)",
