@@ -30,6 +30,8 @@ use serde_json::{Value, json};
 use crate::platform::{self, INTERRUPTED, Signals};
 
 mod direct;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use direct::tests::check_receipts;
 
 const REPOSITORY: &str = "https://github.com/eonterm/eon";
 const API: &str = "https://api.github.com/repos/eonterm/eon";
@@ -312,6 +314,7 @@ pub(crate) struct LocalInstallation {
     pub proved: bool,
     pub variant_mismatch: bool,
     pub reason: Option<&'static str>,
+    pub next_step: Option<String>,
     pub error: Option<String>,
 }
 
@@ -322,6 +325,10 @@ impl From<Report> for LocalInstallation {
             proved: report.proved,
             variant_mismatch: report.variant_mismatch,
             reason: report.capability.reason,
+            // EON-C1 excludes paths. Nix guidance embeds the profile and entry.
+            next_step: report.capability.next_step.filter(|_| {
+                report.prefix.is_some() && report.capability.reason == Some("provenance-invalid")
+            }),
             error: report.error.map(|error| error.message),
         }
     }
@@ -2788,13 +2795,17 @@ mod tests {
         UNIX_EPOCH + Duration::from_secs(time)
     }
 
-    fn edge_listing(product: &Path, original: &str) -> Result<Vec<u8>, Trouble> {
-        let locked = format!("github:eonterm/eon/{OLD}?narHash=sha256-x");
+    fn edge_listing(product: &Path, original: &str, attribute: &str) -> Result<Vec<u8>, Trouble> {
+        let locked = if attribute == ATTRIBUTE {
+            format!("github:eonterm/eon/{OLD}?narHash=sha256-x")
+        } else {
+            format!("github:eonterm/eon/{OLD}")
+        };
         listing(&[(
             "eon",
             Some(original),
             Some(&locked),
-            Some(ATTRIBUTE),
+            Some(attribute),
             product,
         )])
     }
@@ -2807,7 +2818,7 @@ mod tests {
         let fake = Fake {
             listings: HashMap::from([(
                 profile.clone(),
-                edge_listing(&product, "github:eonterm/eon/edge"),
+                edge_listing(&product, "github:eonterm/eon/edge", ATTRIBUTE),
             )]),
             ..Fake::default()
         };
@@ -3510,6 +3521,7 @@ mod tests {
                     (!variant_mismatch).then_some(OLD)
                 );
                 assert_eq!(fake.requests.borrow().len(), usize::from(!variant_mismatch));
+                assert!(LocalInstallation::from(report).next_step.is_none());
             }
         }
     }
@@ -3552,74 +3564,37 @@ mod tests {
     }
 
     #[test]
-    fn pinned_no_helix_guidance_retains_the_package() {
-        for original in [
-            "github:eonterm/eon/v0.1.21".to_owned(),
-            format!("github:eonterm/eon/{OLD}"),
-        ] {
-            let tree = Tree::new();
-            let attribute = "packages.x86_64-linux.no-helix";
-            let text = receipt(Some(OLD), BUILD)
-                .unwrap()
-                .replace(ATTRIBUTE, attribute);
-            let product = tree.package("eon", Some(text));
-            let profile = tree.home_profile(&product);
-            let locked = format!("github:eonterm/eon/{OLD}");
-            let fake = Fake {
-                listings: HashMap::from([(
-                    profile.clone(),
-                    listing(&[(
-                        "eon",
-                        Some(&original),
-                        Some(&locked),
-                        Some(attribute),
-                        &product,
-                    )]),
-                )]),
-                ..Fake::default()
-            };
-            let places = tree.places(&profile.join("bin/eon"));
-            let report = check(None, invoked(), &places, &fake, at(0));
-            assert_eq!(report.capability.reason, Some("pinned-install"));
-            assert!(
-                report
-                    .capability
-                    .next_step
-                    .unwrap()
-                    .ends_with("github:eonterm/eon/main#no-helix")
-            );
-            assert_eq!(report.availability, unknown(Some("pinned")));
-            assert!(fake.requests.borrow().is_empty());
-        }
-    }
-
-    #[test]
     fn a_pinned_entry_stays_pinned_and_checks_nothing_remote() {
-        for (original, policy) in [
-            ("github:eonterm/eon/v0.1.21", "tag"),
-            (&*format!("github:eonterm/eon/{OLD}"), "commit"),
-        ] {
-            let tree = Tree::new();
-            let (places, mut fake) = edge_install(&tree, receipt(Some(OLD), BUILD));
-            let product = tree.0.join("store/eon");
-            fake.listings = HashMap::from([(
-                tree.0.join("home/.nix-profile"),
-                edge_listing(&product, original),
-            )]);
-            let report = check(None, invoked(), &places, &fake, at(0));
-            assert_eq!(report.status(), 0);
-            assert_eq!(report.source.as_ref().unwrap().policy, policy);
-            assert_eq!(report.capability.reason, Some("pinned-install"));
-            assert!(
-                report
-                    .capability
-                    .next_step
-                    .as_deref()
+        let locked = format!("github:eonterm/eon/{OLD}");
+        for (original, policy) in [("github:eonterm/eon/v0.1.21", "tag"), (&locked, "commit")] {
+            for (attribute, suffix) in [
+                (ATTRIBUTE, ""),
+                ("packages.x86_64-linux.no-helix", "#no-helix"),
+            ] {
+                let tree = Tree::new();
+                let text = receipt(Some(OLD), BUILD)
                     .unwrap()
-                    .contains("github:eonterm/eon/main")
-            );
-            assert_eq!(report.availability, unknown(Some("pinned")));
-            assert!(fake.requests.borrow().is_empty());
+                    .replace(ATTRIBUTE, attribute);
+                let product = tree.package("eon", Some(text));
+                let profile = tree.home_profile(&product);
+                let fake = Fake {
+                    listings: HashMap::from([(
+                        profile.clone(),
+                        edge_listing(&product, original, attribute),
+                    )]),
+                    ..Fake::default()
+                };
+                let places = tree.places(&profile.join("bin/eon"));
+                let report = check(None, invoked(), &places, &fake, at(0));
+                assert_eq!(report.status(), 0);
+                assert_eq!(report.source.as_ref().unwrap().policy, policy);
+                assert_eq!(report.capability.reason, Some("pinned-install"));
+                let guidance = report.capability.next_step.as_deref().unwrap();
+                assert!(guidance.ends_with(&format!("github:eonterm/eon/main{suffix}")));
+                assert_eq!(report.availability, unknown(Some("pinned")));
+                assert!(LocalInstallation::from(report).next_step.is_none());
+                assert!(fake.requests.borrow().is_empty());
+            }
         }
     }
 

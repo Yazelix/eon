@@ -765,7 +765,7 @@ fn refresh(report: &mut Report, host: &dyn Host) {
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{BUILD, Fake, Tree, at, invoked};
     use super::*;
     use std::{
@@ -1175,8 +1175,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn invalid_and_prerelease_archives_fail_provenance_before_discovery() {
+    pub(crate) fn check_receipts(check: fn(LocalInstallation, &str)) {
         let tree = Tree::new();
         let (prefix, places) = payload(&tree);
         let source = prefix.join("versions").join(HASH).join(".eon-source");
@@ -1199,6 +1198,7 @@ mod tests {
             assert_eq!(report.availability.reason, Some("provenance-invalid"));
             assert_eq!(report.capability.reason, Some("provenance-invalid"));
             assert_eq!(report.capability.next_step.as_deref(), Some(expected));
+            check(report.into(), expected);
         }
     }
 

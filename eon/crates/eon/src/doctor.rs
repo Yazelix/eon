@@ -42,7 +42,7 @@ struct Check {
     id: &'static str,
     status: Status,
     message: String,
-    fix: Option<&'static str>,
+    fix: Option<String>,
 }
 
 impl Check {
@@ -55,21 +55,19 @@ impl Check {
         }
     }
 
-    fn warn(id: &'static str, message: impl Into<String>, fix: &'static str) -> Self {
+    fn warn(id: &'static str, message: impl Into<String>, fix: &str) -> Self {
         Self {
-            id,
             status: Status::Warn,
-            message: message.into(),
-            fix: Some(fix),
+            fix: Some(fix.into()),
+            ..Self::pass(id, message)
         }
     }
 
-    fn fail(id: &'static str, message: impl Into<String>, fix: &'static str) -> Self {
+    fn fail(id: &'static str, message: impl Into<String>, fix: &str) -> Self {
         Self {
-            id,
             status: Status::Fail,
-            message: message.into(),
-            fix: Some(fix),
+            fix: Some(fix.into()),
+            ..Self::pass(id, message)
         }
     }
 }
@@ -130,7 +128,7 @@ impl Diagnostics {
                 check.message
             )
             .unwrap();
-            if let Some(fix) = check.fix {
+            if let Some(fix) = &check.fix {
                 writeln!(text, "  Fix  {fix}").unwrap();
             }
         }
@@ -280,7 +278,7 @@ fn nvidia_gpu_check(mut check: Check, icd: &serde_json::Value) -> Check {
     ));
     if state == "fallback" {
         check.status = Status::Warn;
-        check.fix = Some(match reason {
+        let fix = match reason {
             "driver_version_mismatch" | "driver_changed" => {
                 "Reboot after the NVIDIA driver update or restore matching host driver libraries."
             }
@@ -296,7 +294,8 @@ fn nvidia_gpu_check(mut check: Check, icd: &serde_json::Value) -> Check {
                 "Check the host NVIDIA driver, then remove the failure-* marker for this driver under ${XDG_CACHE_HOME:-$HOME/.cache}/eon/nvidia-icd/ and retry Eon."
             }
             _ => "Check the host NVIDIA driver and cache, then retry Eon.",
-        });
+        };
+        check.fix = Some(fix.into());
     }
     check
 }
@@ -335,6 +334,9 @@ fn install_check(
         _ => "Unknown install route",
     };
     if broken_provenance(installation) {
+        if let Some(fix) = &installation.next_step {
+            return Check::fail(id, format!("Cannot update this installation. {build}"), fix);
+        }
         return Check::fail(
             id,
             format!("{route} has invalid provenance. {build}"),
@@ -655,6 +657,9 @@ fn update_check(route: &LocalUpdate) -> Check {
             configured,
         } => {
             if *configured && (installation.error.is_some() || broken_provenance(installation)) {
+                if let Some(fix) = &installation.next_step {
+                    return Check::fail(id, "Eon cannot update the configured target.", fix);
+                }
                 return Check::fail(
                     id,
                     "The configured update target is unreadable or has invalid provenance.",
@@ -680,7 +685,7 @@ fn update_check(route: &LocalUpdate) -> Check {
                 _ => Check::warn(
                     id,
                     "Could not verify an update route ready for package maintenance.",
-                    target_fix,
+                    installation.next_step.as_deref().unwrap_or(target_fix),
                 ),
             }
         }
@@ -691,6 +696,55 @@ fn update_check(route: &LocalUpdate) -> Check {
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn invalid_and_prerelease_archives_fail_provenance_before_discovery() {
+        update::check_receipts(|installation, expected| {
+            let install = install_check(&installation, &CallerBuild::Outside, None);
+            let update = |configured| {
+                update_check(&LocalUpdate::Target {
+                    installation: installation.clone(),
+                    configured,
+                })
+            };
+            for check in [install, update(true)] {
+                assert_eq!(check.fix.as_deref(), Some(expected));
+                assert_eq!(check.status.label(), "FAIL");
+                assert!(!check.message.contains("invalid provenance"));
+            }
+            let implicit = update(false);
+            assert_eq!(implicit.status.label(), "WARN");
+            assert_eq!(implicit.fix.as_deref(), Some(expected));
+        });
+    }
+
+    #[test]
+    fn nix_provenance_failures_keep_their_fixes() {
+        for reason in ["source-unverified", "pinned-install", "provenance-invalid"] {
+            let installation = LocalInstallation {
+                kind: "nix-profile",
+                variant_mismatch: reason == "source-unverified",
+                reason: Some(reason),
+                proved: false,
+                next_step: None,
+                error: None,
+            };
+            let install = install_check(&installation, &CallerBuild::Outside, None);
+            let update = update_check(&LocalUpdate::Target {
+                installation,
+                configured: true,
+            });
+            let verify = "Verify or reinstall the package through the original installation route.";
+            let target = "Check the [updates] target in config.toml and verify that installation through its owner.";
+            let message = "Nix profile has invalid provenance. No calling window outside Eon.";
+            let failure = "The configured update target is unreadable or has invalid provenance.";
+            assert_eq!(install.message, message);
+            assert_eq!(update.message, failure);
+            assert_eq!(install.fix.as_deref(), Some(verify));
+            assert_eq!(update.fix.as_deref(), Some(target));
+        }
+    }
 
     #[test]
     fn cached_patchelf_refusal_names_marker_to_clear() {

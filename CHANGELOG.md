@@ -86,8 +86,8 @@ names the old key and its replacement.
 - `eon agent` no longer sometimes reports `cannot inspect matching process
   environment` when an agent counted by a backend `cap` exits during the check
   (`eon-jz815`).
-- `eon update` explains that prerelease installations require a manual update
-  or a reinstall from a stable release (`eon-fwozj`).
+- `eon update` and `eon doctor` explain that prerelease installations require
+  a manual update or a reinstall from a stable release (`eon-fwozj`, `eon-zp14c`).
 
 ## v0.2.0 (2026-12-21)
 
