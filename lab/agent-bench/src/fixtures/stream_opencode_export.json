@@ -1,0 +1,153 @@
+{
+  "note": "recorded against an invented server, no model",
+  "info": {
+    "id": "ses_0001",
+    "projectID": "invented",
+    "model": {
+      "id": "invented-1",
+      "providerID": "fake",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 1450,
+      "output": 95,
+      "reasoning": 40,
+      "cache": {
+        "read": 1300,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1800000000000,
+      "updated": 1800000004591,
+      "busy": 1800000000488,
+      "idle": 1800000004597
+    },
+    "title": "Harbour question",
+    "location": {
+      "directory": "work"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_0003",
+      "time": {
+        "created": 1800000000504
+      },
+      "text": "CASE-ok Which colour is the lighthouse in harbour.txt?",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_0001",
+      "time": {
+        "created": 1800000000533,
+        "firstToken": 1800000001754,
+        "streamed": 1800000002553,
+        "completed": 1800000002566
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "invented-1",
+        "providerID": "fake",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The file has the answer.",
+          "native": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1800000001757,
+            "completed": 1800000002547
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_invented_1",
+          "name": "read",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "harbour.txt"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Read file harbour.txt, lines 1-1\n1: The lighthouse at the harbour is green."
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1800000002147,
+            "ran": 1800000002551,
+            "completed": 1800000002564
+          }
+        }
+      ],
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+        "input": 1000,
+        "output": 60,
+        "reasoning": 30,
+        "cache": {
+          "read": 200,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_0002",
+      "time": {
+        "created": 1800000002581,
+        "firstToken": 1800000003788,
+        "streamed": 1800000004589,
+        "completed": 1800000004591
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "invented-1",
+        "providerID": "fake",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "The lighthouse is green."
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 400,
+        "output": 30,
+        "reasoning": 10,
+        "cache": {
+          "read": 1100,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_0004",
+      "time": {
+        "created": 1800000004597
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

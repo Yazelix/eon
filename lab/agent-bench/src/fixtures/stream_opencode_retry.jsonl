@@ -1,0 +1,5 @@
+{"type":"note","text":"recorded against an invented server, no model"}
+{"type":"step_start","timestamp":1800000000796,"sessionID":"ses_0001","part":{"id":"prt_0001","sessionID":"ses_0001","messageID":"msg_0001","type":"step-start"}}
+{"type":"retry","timestamp":1800000000801,"sessionID":"ses_0001","messageID":"msg_0001","attempt":2,"nextRetryAt":1800000002810,"error":{"type":"provider.rate-limit","message":"invented rate limit","status":429,"response":{"body":"{\"error\": {\"message\": \"invented rate limit\", \"type\": \"invented\", \"code\": 429}}"},"retryAfterMs":2000}}
+{"type":"text","timestamp":1800000004831,"sessionID":"ses_0001","part":{"id":"prt_0002","sessionID":"ses_0001","messageID":"msg_0001","type":"text","text":"The lighthouse is green.","time":{"start":1800000004035,"end":1800000004831}}}
+{"type":"step_finish","timestamp":1800000004834,"sessionID":"ses_0001","part":{"id":"prt_0003","sessionID":"ses_0001","messageID":"msg_0001","type":"step-finish","reason":"stop","cost":0,"tokens":{"input":400,"output":30,"reasoning":10,"cache":{"read":1100,"write":0}}}}

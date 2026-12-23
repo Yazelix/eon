@@ -16,8 +16,8 @@
 //! - [`gate`]: pre-start run gates (machine load/memory, bench-wide builder cap, lane run caps,
 //!   pool floors, per-account stagger, rate-limit cooldown/retry/lead notices, hold-never-spill
 //!   queuing, slot-confirmed wall caps) and before/after usage readings.
-//! - [`stream`]: incremental NDJSON stream parsers for Claude Code, Codex CLI, and `agy` into
-//!   one run-event model, plus cross-resume usage accounting.
+//! - [`stream`]: incremental NDJSON stream parsers for Claude Code, Codex CLI, `agy` and OpenCode
+//!   into one run-event model, plus cross-resume usage accounting.
 //! - [`store`]: a directory holding each record as its canonical bytes under its own hash
 //!   (`configs/`, `judges/`, `tasks/`), the append-only `results.jsonl` and `grades.jsonl`, and
 //!   pooling declarations (`pooling/`). See [`rows`] and [`pooling`].

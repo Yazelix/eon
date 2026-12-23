@@ -18,7 +18,7 @@ reports remain portable across Linux and `aarch64-darwin`.
 `agent-bench` and its companion crates implement the hashed record store,
 trial and lanes JSON schemas (`agent-bench trial check`), pre-start run gates
 and usage readings (`lab/agent-bench/src/gate.rs`), stream parsers for
-Claude Code, Codex CLI, and `agy` (`lab/agent-bench/src/stream.rs`),
+Claude Code, Codex CLI, `agy` and OpenCode (`lab/agent-bench/src/stream.rs`),
 synthetic workspaces, warm task environments, fingerprint needles, and the
 Linux jail today; later Bench v2 beads add the unified trial runner,
 cost-beside-quality reporting, and the reviewer eval rework:
@@ -622,6 +622,48 @@ Accounting and presentation rules:
 - **Reporting hygiene:** results go to the lead and are shared with the sibling
   project's lead. Account names and local paths are never tracked, and beads
   hold no account names or quota numbers.
+
+## Times and replies in the program output
+
+A slow provider is not a slow model, so waiting time has to be known apart from
+working time. The programs tell different parts of it. A time that is unknown
+here stays `null` in a row. It is never guessed.
+
+| Program (version checked) | Time on a line | Request sent | First piece of the reply | Retries and limit pauses |
+| --- | --- | --- | --- | --- |
+| Claude Code (2.1.354) | Assistant lines can carry `timestamp`, when that block was finished. Its documentation says not to order by it, so the parser does not use it | Unknown per request. The final `result` can give it for the first request of the turn | Only with partial messages on: arrival of `message_start`. Otherwise unknown | `system/api_retry` with the delay, and `rate_limit_event`. The parser counts both as unknown events |
+| Codex CLI (0.179.0) | None | Unknown | Unknown, because items arrive whole. The first item is an upper limit | An `error` line without a time |
+| `agy` (1.6.1) | None. A finished step and the result have a duration | Unknown | Arrival of the first `text_delta`. Thinking before it is not shown | No event is documented |
+| OpenCode (2.5.0) | `timestamp` on every line | In the export | In the export | A `retry` line with its time and the time of the next try. The export keeps only the times of the last try |
+
+`StreamParser::feed_line_at` takes the arrival time of a line and returns the
+time of its events with a mark: `reported` when the program printed it on the
+line (today only OpenCode), else `arrival`.
+
+**No reply at all.** `StreamParser::replied` says no only when the program itself
+reported a failure and its output shows no part of a reply. A stream that was cut
+off, was stopped or went silent says yes, because Codex CLI, `agy` and Claude Code
+print nothing while the model thinks. Such a run is never VOID by itself. For the
+same reason a "no" can hide a thought: when one of these three reports a failure
+in the middle of a thought that it never printed, nothing shows the reply.
+
+**OpenCode.** The parser reads `opencode run --format json --thinking`. Without
+`--thinking`, a request that fails while the model thinks looks like no reply.
+The final text is the text of the last step. The printed lines name no model and
+leave out the tokens of title, compaction and subagent requests, so their total
+is always partial. A cut-off run also has no final event.
+`opencode session export ID`, run in the same home afterwards, gives the rest
+(`parse_opencode_export`): the total with title and compaction requests, the
+model, and for each request when it was sent, when the first piece came and when
+the reply ended. Record its total or the one of the stream, not both. The export
+total is partial too when the session did not succeed, a request has no token
+numbers, or a subagent ran, because a subagent has a session of its own. Two
+gaps stay invisible in it: a title request without token numbers, and tokens
+that a failed try used before a retry. The model is the one OpenCode chose. A
+provider that answers with another model name leaves no trace in either output.
+
+The OpenCode fixtures were recorded against an invented server, no model. They are
+no trial and no score.
 
 ## Validation
 

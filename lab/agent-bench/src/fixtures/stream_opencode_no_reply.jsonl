@@ -1,0 +1,3 @@
+{"type":"note","text":"recorded against an invented server, no model"}
+{"type":"step_start","timestamp":1800000000608,"sessionID":"ses_0001","part":{"id":"prt_0001","sessionID":"ses_0001","messageID":"msg_0001","type":"step-start"}}
+{"type":"error","timestamp":1800000000630,"sessionID":"ses_0001","error":{"type":"provider.invalid-request","message":"invented refusal","status":400,"response":{"body":"{\"error\": {\"message\": \"invented refusal\", \"type\": \"invented\", \"code\": 400}}"}}}

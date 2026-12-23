@@ -1,8 +1,9 @@
-//! Stream parsers for Claude Code, Codex CLI, and `agy` into one run-event model.
+//! Stream parsers for Claude Code, Codex CLI, `agy` and OpenCode into one run-event model.
 //!
 //! Supported NDJSON stdout streams: `claude --output-format stream-json --verbose`
 //! ([`Harness::ClaudeCode`]), `codex exec --json` / `codex exec resume <id> --json`
-//! ([`Harness::Codex`]), and `agy --output-format stream-json` ([`Harness::Agy`]).
+//! ([`Harness::Codex`]), `agy --output-format stream-json` ([`Harness::Agy`]), and
+//! `opencode run --format json --thinking` ([`Harness::OpenCode`]).
 //! Unknown event kinds, subtypes, and item/step types are skipped and counted in `unknown_events`;
 //! malformed JSON or corrupt typed fields return an error.
 //!
@@ -37,6 +38,10 @@
 //!   accumulate any nonzero checkpoint usage once into `cumulative_usage` without emitting a
 //!   parent `Step`, so subsequent steps and EOF-before-`result` partial totals include compaction
 //!   cost. Resumed `--conversation` invocations report per-invocation usage, so [`RunUsage`] adds.
+//! - **OpenCode:** The printed lines name no model and no request time, and they leave out the
+//!   tokens of title, compaction and subagent requests, so their total is always
+//!   [`UsageAccounting::Partial`]. [`parse_opencode_export`] reads the rest from the stored session.
+//!   A step with `stop` and no tool call ends a run. A cut-off run has no [`StreamEvent::Final`].
 
 use crate::{Error, Result, fail};
 use serde::{Deserialize, Serialize};
@@ -53,12 +58,14 @@ pub enum Harness {
     ClaudeCode,
     Codex,
     Agy,
+    #[serde(rename = "opencode")]
+    OpenCode,
 }
 
 impl Harness {
     /// Whether this harness's stream reports per-step parent context occupancy.
     pub const fn reports_context_tokens(self) -> bool {
-        matches!(self, Self::ClaudeCode | Self::Agy)
+        matches!(self, Self::ClaudeCode | Self::Agy | Self::OpenCode)
     }
 
     /// Whether this harness's stream emits an observable compaction signal.
@@ -159,6 +166,10 @@ pub enum StreamEvent {
     Denied {
         action_kind: String,
     },
+    /// A failed request is sent again, not before `until_ms` (Unix time).
+    Retry {
+        until_ms: Option<u64>,
+    },
     Final {
         text: String,
         status: FinalStatus,
@@ -169,11 +180,29 @@ pub enum StreamEvent {
     },
 }
 
+/// Who measured an [`EventTime`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeSource {
+    /// The program printed it on the line.
+    Reported,
+    /// The caller saw the line at this time.
+    Arrival,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventTime {
+    pub unix_ms: u64,
+    pub source: TimeSource,
+}
+
 /// Batch result of [`parse_reader`] and [`parse_str`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedStream {
     pub events: Vec<StreamEvent>,
     pub unknown_events: u64,
+    /// See [`StreamParser::replied`].
+    pub replied: bool,
 }
 
 /// Accumulates run-level token cost across initial, resumed, and handed-off invocations.
@@ -205,7 +234,8 @@ impl RunUsage {
     ///   reports a cumulative session snapshot keyed by `session_id`, whereas
     ///   [`UsageAccounting::Partial`] fallbacks (`result.usage` or assistant steps) are
     ///   per-invocation totals added distinctly while advancing the session's accounted floor.
-    /// - [`Harness::Agy`] — resumed invocations report per-invocation usage and are added.
+    /// - [`Harness::Agy`], [`Harness::OpenCode`] — resumed invocations report per-invocation usage
+    ///   and are added. For OpenCode use this or [`Self::record_export`], not both.
     pub fn record_invocation(
         &mut self,
         harness: Harness,
@@ -217,7 +247,9 @@ impl RunUsage {
             self.accounting = UsageAccounting::Partial;
         }
         match (harness, accounting) {
-            (Harness::Agy, _) => self.total = self.total.saturating_add(usage),
+            (Harness::Agy | Harness::OpenCode, _) => {
+                self.total = self.total.saturating_add(usage);
+            }
             (Harness::ClaudeCode, UsageAccounting::Partial) => {
                 self.total = self.total.saturating_add(usage);
                 if let Some(id) = session_id.filter(|id| !id.is_empty()) {
@@ -229,6 +261,14 @@ impl RunUsage {
                 self.record_snapshot(harness, session_id, usage);
             }
         }
+    }
+
+    /// Incorporates an export. Its usage is the whole session so far, also when it is partial.
+    pub fn record_export(&mut self, export: &OpenCodeExport) {
+        if export.accounting == UsageAccounting::Partial {
+            self.accounting = UsageAccounting::Partial;
+        }
+        self.record_snapshot(Harness::OpenCode, Some(&export.session_id), export.usage);
     }
 
     fn record_snapshot(&mut self, harness: Harness, session_id: Option<&str>, usage: TokenUsage) {
@@ -301,6 +341,19 @@ struct ParserState {
     codex_saw_error: bool,
     codex_usage_degraded: bool,
     codex_last_turn_missing_usage: bool,
+    replied: bool,
+    failed: bool,
+    reported_ms: Option<u64>,
+    opencode_step: OpenCodeStep,
+    opencode_error: Option<FinalStatus>,
+}
+
+/// What the current OpenCode step has printed.
+#[derive(Clone, Debug, Default)]
+struct OpenCodeStep {
+    text: String,
+    called_tool: bool,
+    done: bool,
 }
 
 /// Stateful incremental NDJSON parser for one harness invocation stream.
@@ -328,6 +381,28 @@ impl StreamParser {
         self.s.cumulative_usage
     }
 
+    /// `false` only when the program itself reported a failure and nothing shows a reply. A cut-off
+    /// or silent stream says `true`. Ask after [`Self::finish`].
+    pub const fn replied(&self) -> bool {
+        self.s.replied || !self.s.failed
+    }
+
+    /// Like [`Self::feed_line`], with the time of the line: the one the program printed on it,
+    /// else `arrival_ms`.
+    pub fn feed_line_at(
+        &mut self,
+        line: &str,
+        arrival_ms: u64,
+    ) -> Result<(EventTime, Vec<StreamEvent>)> {
+        self.s.reported_ms = None;
+        let events = self.feed_line(line)?;
+        let (unix_ms, source) = match self.s.reported_ms {
+            Some(ms) => (ms, TimeSource::Reported),
+            None => (arrival_ms, TimeSource::Arrival),
+        };
+        Ok((EventTime { unix_ms, source }, events))
+    }
+
     /// Parses one NDJSON line, updating state and returning any emitted events.
     pub fn feed_line(&mut self, line: &str) -> Result<Vec<StreamEvent>> {
         if self.s.finished {
@@ -349,6 +424,7 @@ impl StreamParser {
             Harness::ClaudeCode => self.parse_claude(obj, line_no, &mut out)?,
             Harness::Codex => self.parse_codex(obj, line_no, &mut out)?,
             Harness::Agy => self.parse_agy(obj, line_no, &mut out)?,
+            Harness::OpenCode => self.parse_opencode(obj, line_no, &mut out)?,
         }
         Ok(out)
     }
@@ -360,8 +436,15 @@ impl StreamParser {
         }
         self.s.finished = true;
         let mut out = Vec::new();
+        let step = std::mem::take(&mut self.s.opencode_step);
+        let done = step.done.then_some(FinalStatus::Success);
+        if let Some(status) = self.s.opencode_error.or(done) {
+            let text = step.text;
+            self.s.failed = status == FinalStatus::Error;
+            out.push(StreamEvent::Final { text, status });
+        }
         match self.harness {
-            Harness::ClaudeCode | Harness::Agy => {
+            Harness::ClaudeCode | Harness::Agy | Harness::OpenCode => {
                 if !self.s.emitted_usage_total && self.s.saw_usage {
                     self.emit_usage(self.s.cumulative_usage, UsageAccounting::Partial, &mut out);
                 }
@@ -382,6 +465,7 @@ impl StreamParser {
                     _ => (None, UsageAccounting::Partial),
                 };
                 if let Some(status) = status {
+                    self.s.failed = self.s.codex_turn == CodexTurn::Failed;
                     out.push(StreamEvent::Final {
                         text: self.s.codex_last_text.take().unwrap_or_default(),
                         status,
@@ -414,6 +498,7 @@ impl StreamParser {
     }
 
     fn add_usage(&mut self, delta: TokenUsage) {
+        self.s.replied |= delta.output.max(delta.reasoning) > 0;
         self.s.cumulative_usage = self.s.cumulative_usage.saturating_add(delta);
         self.s.saw_usage = true;
     }
@@ -452,6 +537,7 @@ impl StreamParser {
                     None
                 };
                 self.emit_session(session_id, out);
+                self.s.replied |= obj.get("error").is_none_or(Value::is_null);
                 let Some((msg_id, step)) = parsed else {
                     return Ok(());
                 };
@@ -476,8 +562,10 @@ impl StreamParser {
                     parse_denied(obj, "permission_denials", &["tool_name", "action"], line)?;
                 let text = opt_str(obj, "result", line)?.unwrap_or_default().to_owned();
                 let is_err = opt_bool(obj, "is_error", line)?.unwrap_or(false);
+                let end = opt_str(obj, "terminal_reason", line)?.unwrap_or_default();
                 let status = match opt_str(obj, "subtype", line)? {
                     Some("error_max_turns") => FinalStatus::MaxTurns,
+                    _ if end.starts_with("aborted") => FinalStatus::Canceled,
                     _ if is_err => FinalStatus::Error,
                     None | Some("success") => FinalStatus::Success,
                     Some(_) => FinalStatus::Error,
@@ -510,6 +598,10 @@ impl StreamParser {
                         usage_total = Some((usage, UsageAccounting::Partial));
                     }
                 }
+                // `modelUsage` can hold earlier invocations, `usage` holds this one only.
+                let output = obj.get("usage").and_then(|u| u["output_tokens"].as_u64());
+                self.s.replied |= output > Some(0);
+                self.s.failed = status == FinalStatus::Error;
                 self.emit_session(session_id, out);
                 out.extend(denied);
                 out.push(StreamEvent::Final { text, status });
@@ -519,7 +611,9 @@ impl StreamParser {
                     self.emit_usage(self.s.cumulative_usage, UsageAccounting::Partial, out);
                 }
             }
-            "user" | "stream_event" => {}
+            // Printed only while a reply comes in.
+            "stream_event" => self.s.replied = true,
+            "user" => {}
             _ => self.s.unknown_events += 1,
         }
         Ok(())
@@ -530,6 +624,8 @@ impl StreamParser {
             self.s.unknown_events += 1;
             return Ok(());
         };
+        let item_type = obj.get("item").and_then(|item| item["type"].as_str());
+        self.s.replied |= item_type.is_some_and(|name| name != "error");
         match kind {
             "thread.started" => {
                 let id = opt_str(obj, "thread_id", line)?;
@@ -572,6 +668,7 @@ impl StreamParser {
                 let snap = opt_obj(obj, "usage", line)?
                     .map(|usage_obj| parse_usage(usage_obj, CODEX_KEYS, true, line))
                     .transpose()?;
+                self.s.replied = true;
                 self.s.codex_turn = CodexTurn::Completed;
                 self.s.codex_saw_error = false;
                 if let Some(snap) = snap {
@@ -631,7 +728,9 @@ impl StreamParser {
                     }
                     _ => None,
                 };
+                let delta = opt_str(su, "text_delta", line)?;
                 self.emit_session(id, out);
+                self.s.replied |= delta.is_some_and(|text| !text.is_empty());
                 match step_type {
                     Some("agent_response") => {
                         if let Some(step) = parsed_usage
@@ -656,7 +755,8 @@ impl StreamParser {
                             }
                         }
                     }
-                    Some("user_input" | "tool" | "subagent" | "system_message" | "finish") => {}
+                    Some("tool" | "subagent") => self.s.replied = true,
+                    Some("user_input" | "system_message" | "finish") => {}
                     _ => self.s.unknown_events += 1,
                 }
             }
@@ -672,7 +772,7 @@ impl StreamParser {
                     None => FinalStatus::Success,
                     Some(raw) => match raw.to_ascii_uppercase().as_str() {
                         "SUCCESS" => FinalStatus::Success,
-                        "CANCELED" | "CANCELLED" => FinalStatus::Canceled,
+                        "CANCELED" | "CANCELLED" | "INTERRUPTED" => FinalStatus::Canceled,
                         "MAX_TURNS" => FinalStatus::MaxTurns,
                         _ => FinalStatus::Error,
                     },
@@ -680,10 +780,13 @@ impl StreamParser {
                 let usage = opt_obj(res, "usage", line)?
                     .map(|usage_obj| parse_usage(usage_obj, AGY_KEYS, false, line))
                     .transpose()?;
+                self.s.replied |= !text.is_empty() || !denied.is_empty();
+                self.s.failed = status == FinalStatus::Error;
                 self.emit_session(id, out);
                 out.extend(denied);
                 out.push(StreamEvent::Final { text, status });
                 if let Some(usage) = usage {
+                    self.s.replied |= usage.output.max(usage.reasoning) > 0;
                     self.emit_usage(usage, UsageAccounting::Authoritative, out);
                 } else if self.s.saw_usage {
                     self.emit_usage(self.s.cumulative_usage, UsageAccounting::Partial, out);
@@ -693,6 +796,142 @@ impl StreamParser {
         }
         Ok(())
     }
+
+    fn parse_opencode(
+        &mut self,
+        obj: &JsonObj,
+        line: u64,
+        out: &mut Vec<StreamEvent>,
+    ) -> Result<()> {
+        let kind = opt_str(obj, "type", line)?;
+        let session_id = opt_str(obj, "sessionID", line)?;
+        self.s.reported_ms = opt_u64(obj, "timestamp", line)?;
+        match kind {
+            Some("step_start") => {
+                self.emit_session(session_id, out);
+                self.s.opencode_step = OpenCodeStep::default();
+            }
+            Some("text") => {
+                let text = opt_str(req_obj(obj, "part", line)?, "text", line)?.unwrap_or_default();
+                self.emit_session(session_id, out);
+                self.s.replied = true;
+                if !self.s.opencode_step.text.is_empty() {
+                    self.s.opencode_step.text.push('\n');
+                }
+                self.s.opencode_step.text.push_str(text);
+            }
+            Some("reasoning") => self.s.replied = true,
+            Some("tool_use") => {
+                self.s.replied = true;
+                self.s.opencode_step.called_tool = true;
+            }
+            Some("step_finish") => {
+                let part = req_obj(obj, "part", line)?;
+                let usage = parse_opencode_tokens(req_obj(part, "tokens", line)?, line)?;
+                let stop = opt_str(part, "reason", line)? == Some("stop");
+                self.emit_session(session_id, out);
+                self.s.opencode_step.done = stop && !self.s.opencode_step.called_tool;
+                self.add_usage(usage);
+                out.push(StreamEvent::Step {
+                    context_tokens: Some(usage.context_tokens()),
+                    cumulative_usage: self.s.cumulative_usage,
+                });
+            }
+            Some("retry") => out.push(StreamEvent::Retry {
+                until_ms: opt_u64(obj, "nextRetryAt", line)?,
+            }),
+            // The run goes on after its background jobs.
+            Some("background_wait") => self.s.opencode_step.done = false,
+            // Always the last line of a run.
+            Some("error") => {
+                let error = opt_str(req_obj(obj, "error", line)?, "type", line)?;
+                self.emit_session(session_id, out);
+                self.s.opencode_error = Some(match error {
+                    Some("aborted") => FinalStatus::Canceled,
+                    _ => FinalStatus::Error,
+                });
+            }
+            _ => self.s.unknown_events += 1,
+        }
+        Ok(())
+    }
+}
+
+/// Times of one model request. After a retry they are those of the last attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestTimes {
+    pub sent_ms: Option<u64>,
+    pub first_reply_ms: Option<u64>,
+    pub reply_end_ms: Option<u64>,
+}
+
+/// What `opencode session export` knows beyond the printed lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenCodeExport {
+    pub session_id: String,
+    /// `provider/model` of each request, without repeats. OpenCode chose it, the provider did not
+    /// confirm it: the name that the server answered with is not stored.
+    pub chosen_models: Vec<String>,
+    /// The whole session so far, with title and compaction requests. Partial when the session did
+    /// not succeed, a request has no usage, or a subagent ran, whose tokens are in its own session.
+    pub usage: TokenUsage,
+    pub accounting: UsageAccounting,
+    pub requests: Vec<RequestTimes>,
+}
+
+/// Parses the JSON that `opencode session export <id>` prints.
+pub fn parse_opencode_export(json: &str) -> Result<OpenCodeExport> {
+    let root: Value =
+        serde_json::from_str(json).map_err(|error| Error(format!("OpenCode export: {error}")))?;
+    let (Some(info), Some(messages)) = (root["info"].as_object(), root["messages"].as_array())
+    else {
+        fail!("OpenCode export: `info` and `messages` are required");
+    };
+    let mut whole = opt_str(info, "outcome", 1)? == Some("succeeded");
+    let (mut chosen_models, mut requests) = (Vec::new(), Vec::new());
+    for message in messages.iter().filter(|m| m["type"] == "assistant") {
+        let (model, time) = (&message["model"], &message["time"]);
+        if let (Some(provider), Some(id)) = (model["providerID"].as_str(), model["id"].as_str()) {
+            let name = format!("{provider}/{id}");
+            if !chosen_models.contains(&name) {
+                chosen_models.push(name);
+            }
+        }
+        let tokens = message["tokens"].as_object();
+        let usage = tokens.map(|t| parse_opencode_tokens(t, 1)).transpose()?;
+        let content = message["content"].as_array();
+        whole &= usage.is_some_and(|usage| !usage.is_zero())
+            && content.is_some_and(|parts| parts.iter().all(|part| part["name"] != "subagent"));
+        requests.push(RequestTimes {
+            sent_ms: time["created"].as_u64(),
+            first_reply_ms: time["firstToken"].as_u64(),
+            reply_end_ms: time["streamed"].as_u64(),
+        });
+    }
+    Ok(OpenCodeExport {
+        session_id: opt_str(info, "id", 1)?.unwrap_or_default().to_owned(),
+        chosen_models,
+        usage: parse_opencode_tokens(req_obj(info, "tokens", 1)?, 1)?,
+        accounting: if whole && !requests.is_empty() {
+            UsageAccounting::Authoritative
+        } else {
+            UsageAccounting::Partial
+        },
+        requests,
+    })
+}
+
+/// OpenCode's `tokens` object. Its buckets do not overlap.
+fn parse_opencode_tokens(obj: &JsonObj, line: u64) -> Result<TokenUsage> {
+    let cache = req_obj(obj, "cache", line)?;
+    let count = |obj: &JsonObj, key| Ok::<_, Error>(opt_u64(obj, key, line)?.unwrap_or(0));
+    Ok(TokenUsage {
+        input: count(obj, "input")?,
+        output: count(obj, "output")?,
+        cache_read: count(cache, "read")?,
+        cache_write: count(cache, "write")?,
+        reasoning: count(obj, "reasoning")?,
+    })
 }
 
 /// Streams a complete NDJSON transcript from `reader` using one reused line buffer.
@@ -711,6 +950,7 @@ pub fn parse_reader<R: BufRead>(harness: Harness, mut reader: R) -> Result<Parse
     Ok(ParsedStream {
         events,
         unknown_events: parser.unknown_events(),
+        replied: parser.replied(),
     })
 }
 
@@ -872,6 +1112,7 @@ mod tests {
         FinalStatus::{Canceled, MaxTurns, Success},
         Harness::*,
         StreamEvent::*,
+        TimeSource::*,
         UsageAccounting::*,
         *,
     };
@@ -884,6 +1125,10 @@ mod tests {
     const AGY_COMP_FIX: &str = include_str!("fixtures/stream_agy_compaction.jsonl");
     const AGY_CP_EOF_FIX: &str = include_str!("fixtures/stream_agy_checkpoint_eof.jsonl");
     const AGY_EARLY_FIX: &str = include_str!("fixtures/stream_agy_early_stop.jsonl");
+    const OPENCODE_FIX: &str = include_str!("fixtures/stream_opencode.jsonl");
+    const OPENCODE_RETRY_FIX: &str = include_str!("fixtures/stream_opencode_retry.jsonl");
+    const OPENCODE_NO_REPLY_FIX: &str = include_str!("fixtures/stream_opencode_no_reply.jsonl");
+    const OPENCODE_EXPORT: &str = include_str!("fixtures/stream_opencode_export.json");
 
     fn u(input: u64, output: u64, cache_read: u64, cache_write: u64, reasoning: u64) -> TokenUsage {
         TokenUsage {
@@ -1472,6 +1717,166 @@ mod tests {
     }
 
     #[test]
+    fn opencode_recording_gives_steps_text_and_a_partial_total() {
+        let expected = [
+            sess("ses_0001"),
+            step(Some(1_200), u(1_000, 60, 200, 0, 30)),
+            step(Some(1_500), u(1_400, 90, 1_300, 0, 40)),
+            fin("The lighthouse is green.", Success),
+            // The title request (50 input, 5 output) is only in the export.
+            tot(u(1_400, 90, 1_300, 0, 40), Partial),
+        ];
+        check(OpenCode, OPENCODE_FIX, 1, &expected);
+        let until_ms = Some(1_800_000_002_810);
+        let expected = [
+            sess("ses_0001"),
+            Retry { until_ms },
+            step(Some(1_500), u(400, 30, 1_100, 0, 10)),
+            fin("The lighthouse is green.", Success),
+            tot(u(400, 30, 1_100, 0, 10), Partial),
+        ];
+        check(OpenCode, OPENCODE_RETRY_FIX, 1, &expected);
+        // The answer is the text of the last step only. An abort is a cancel.
+        let aborted = r#"{"type":"text","part":{"text":"I wait."}}
+{"type":"step_finish","part":{"reason":"stop","tokens":{"output":5,"cache":{}}}}
+{"type":"background_wait","jobs":[]}
+{"type":"step_start"}
+{"type":"text","part":{"text":"Green"}}
+{"type":"error","error":{"type":"aborted","message":"Session interrupted: user"}}"#;
+        let parsed = parse_str(OpenCode, aborted).unwrap();
+        assert_eq!(parsed.events[1], fin("Green", Canceled));
+    }
+
+    #[test]
+    fn opencode_cut_off_stream_has_no_final_and_stays_partial() {
+        let lines: Vec<&str> = OPENCODE_FIX.lines().collect();
+        let mut cuts: Vec<Vec<&str>> = (0..lines.len()).map(|end| lines[..end].to_vec()).collect();
+        // Cut after `stop`, when the run had already gone on.
+        for next in [lines[1], r#"{"type":"background_wait","jobs":[]}"#] {
+            cuts.push([lines.as_slice(), &[next]].concat());
+        }
+        let too_long = OPENCODE_FIX.replace(r#""stop""#, r#""length""#);
+        cuts.push(too_long.lines().collect());
+        for cut in cuts {
+            let parsed = parse_str(OpenCode, &cut.join("\n")).unwrap();
+            assert!(!parsed.events.iter().any(|e| matches!(e, Final { .. })));
+            assert!(parsed.replied);
+            let mut run = RunUsage::new();
+            run.record_stream(OpenCode, &parsed);
+            assert_eq!(run.accounting(), Partial);
+        }
+    }
+
+    #[test]
+    fn opencode_export_gives_exact_total_model_and_request_times() {
+        let export = parse_opencode_export(OPENCODE_EXPORT).unwrap();
+        assert_eq!(export.session_id, "ses_0001");
+        assert_eq!(export.chosen_models, ["fake/invented-1"]);
+        assert_eq!(export.usage, u(1_450, 95, 1_300, 0, 40));
+        let times = export.requests.iter();
+        let times = times.map(|r| [r.sent_ms, r.first_reply_ms, r.reply_end_ms]);
+        let expected = [[533, 1_754, 2_553], [2_581, 3_788, 4_589]];
+        let expected = expected.map(|r| r.map(|ms| Some(1_800_000_000_000 + ms)));
+        assert!(times.eq(expected));
+        let edited = |edit: fn(&mut Value)| {
+            let mut value: Value = serde_json::from_str(OPENCODE_EXPORT).unwrap();
+            edit(&mut value);
+            parse_opencode_export(&value.to_string()).unwrap()
+        };
+        for partial in [
+            edited(|v| v["info"]["outcome"] = "failed".into()),
+            edited(|v| v["messages"][2]["tokens"] = Value::Null),
+            edited(|v| v["messages"][1]["content"][1]["name"] = "subagent".into()),
+            edited(|v| v["messages"][1]["content"] = Value::Null),
+            edited(|v| v["messages"] = Value::Array(Vec::new())),
+        ] {
+            assert_eq!(partial.accounting, Partial);
+            // Each export of a resumed session holds its whole total again.
+            let mut run = RunUsage::new();
+            run.record_export(&export);
+            assert_eq!(run.accounting(), Authoritative);
+            for output in [100, 250] {
+                let mut next = partial.clone();
+                next.usage = u(1_450, output, 1_300, 0, 40);
+                run.record_export(&next);
+                assert_eq!((run.total(), run.accounting()), (next.usage, Partial));
+            }
+        }
+        let export = edited(|v| {
+            v["messages"][2]["time"] = Value::Null;
+            v["messages"][2]["model"]["id"] = "other".into();
+        });
+        assert_eq!(export.requests[1].sent_ms, None);
+        assert_eq!(export.chosen_models, ["fake/invented-1", "fake/other"]);
+        assert!(parse_opencode_export("{}").is_err());
+    }
+
+    #[test]
+    fn a_stream_without_any_reply_is_recognised_for_every_program() {
+        let expected = [sess("ses_0001"), fin("", FinalStatus::Error)];
+        assert!(!check(OpenCode, OPENCODE_NO_REPLY_FIX, 1, &expected).replied);
+        let replied = |harness, input: &str| parse_str(harness, input).unwrap().replied;
+        let claude = r#"{"type":"assistant","error":"invalid_request","message":{"id":"m"}}
+{"type":"result","is_error":true,"usage":{"output_tokens":0},"modelUsage":{"earlier":{"outputTokens":9}}}"#;
+        let codex = r#"{"type":"item.completed","item":{"id":"i","type":"error"}}
+{"type":"turn.failed","error":{"message":"refused"}}"#;
+        let agy = r#"{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":""}}
+{"event":"result","result":{"status":"ERROR","response":"","denied_actions":[]}}"#;
+        let opencode = r#"{"type":"step_start"}
+{"type":"error","error":{"type":"unknown"}}"#;
+        // Each change shows a reply, or takes the reported failure away.
+        let changes = r#"
+"error":"invalid_request", =>
+"output_tokens":0 => "output_tokens":80
+"type":"assistant" => "type":"stream_event"
+"is_error":true => "is_error":true,"terminal_reason":"aborted_streaming"
+"type":"error" => "type":"a new type"
+item.completed => turn.completed
+turn.failed => error
+"text_delta":"" => "text_delta":"Gr"
+agent_response => tool
+"response":"" => "response":"Gr"
+[] => [{"action":"run"}]
+ERROR => INTERRUPTED
+step_start => reasoning
+step_start => tool_use
+"step_start" => "text","part":{}
+unknown => aborted"#;
+        let mut tried = 0;
+        for (harness, refused) in [
+            (ClaudeCode, claude),
+            (Codex, codex),
+            (Agy, agy),
+            (OpenCode, opencode),
+        ] {
+            assert!(!replied(harness, refused), "{refused}");
+            for (old, new) in changes.lines().filter_map(|line| line.split_once(" =>")) {
+                if refused.contains(old) {
+                    tried += 1;
+                    assert!(replied(harness, &refused.replace(old, new.trim())), "{new}");
+                }
+            }
+        }
+        assert_eq!(tried, 17);
+    }
+
+    #[test]
+    fn a_line_time_says_who_measured_it() {
+        let mut parser = StreamParser::new(OpenCode);
+        // The invented note on line 1 has no time. A time never carries over to the next line.
+        let lines = OPENCODE_FIX.lines().take(2).chain([""]);
+        let times = lines.map(|line| parser.feed_line_at(line, 7).unwrap().0);
+        let times: Vec<_> = times.map(|time| (time.unix_ms, time.source)).collect();
+        let reported = (1_800_000_001_750, Reported);
+        assert_eq!(times, [(7, Arrival), reported, (7, Arrival)]);
+        for harness in [ClaudeCode, Codex, Agy] {
+            let line = r#"{"timestamp":5}"#;
+            let (time, _) = StreamParser::new(harness).feed_line_at(line, 7).unwrap();
+            assert_eq!((time.unix_ms, time.source), (7, Arrival));
+        }
+    }
+
+    #[test]
     fn malformed_json_and_corrupt_fields_error_while_unknown_objects_count() {
         for (harness, bad) in [
             (ClaudeCode, "not json"),
@@ -1506,6 +1911,11 @@ mod tests {
                 Agy,
                 r#"{"event":"result","result":{"denied_actions":[123]}}"#,
             ),
+            (OpenCode, r#"{"type":"text"}"#),
+            (
+                OpenCode,
+                r#"{"type":"step_finish","part":{"tokens":{"input":-1,"cache":{}}}}"#,
+            ),
         ] {
             let err = parse_str(harness, &format!("\n  \n{bad}\n")).unwrap_err();
             assert!(
@@ -1513,7 +1923,7 @@ mod tests {
                 "{harness:?} {bad}: {err}"
             );
         }
-        for harness in [ClaudeCode, Codex, Agy] {
+        for harness in [ClaudeCode, Codex, Agy, OpenCode] {
             check(harness, "\n   \n{}\n", 1, &[]);
         }
     }
@@ -1529,6 +1939,8 @@ mod tests {
             (Agy, AGY_COMP_FIX),
             (Agy, AGY_CP_EOF_FIX),
             (Agy, AGY_EARLY_FIX),
+            (OpenCode, OPENCODE_FIX),
+            (OpenCode, OPENCODE_RETRY_FIX),
         ] {
             let expected = parse_str(harness, fixture).unwrap();
             let crlf = fixture.trim_end_matches('\n').replace('\n', "\r\n");
@@ -1541,6 +1953,7 @@ mod tests {
             assert_eq!(parser.harness, harness);
             assert_eq!(events, expected.events);
             assert_eq!(parser.unknown_events(), expected.unknown_events);
+            assert!(parser.replied() && expected.replied);
             if let Some(UsageTotal { usage, .. }) = events.last() {
                 assert_eq!(parser.cumulative_usage(), *usage);
             }
@@ -1559,6 +1972,10 @@ mod tests {
             ("stream_agy_compaction.jsonl", AGY_COMP_FIX),
             ("stream_agy_checkpoint_eof.jsonl", AGY_CP_EOF_FIX),
             ("stream_agy_early_stop.jsonl", AGY_EARLY_FIX),
+            ("stream_opencode.jsonl", OPENCODE_FIX),
+            ("stream_opencode_retry.jsonl", OPENCODE_RETRY_FIX),
+            ("stream_opencode_no_reply.jsonl", OPENCODE_NO_REPLY_FIX),
+            ("stream_opencode_export.json", OPENCODE_EXPORT),
         ] {
             for needle in forbidden.split('|') {
                 assert!(
