@@ -1,0 +1,10 @@
+# Default popup catalog synced with eon/crates/eon/src/product.rs.
+project	Quick search	Alt	KeyZ
+git	Git	Alt+Shift	KeyJ
+agent	Agent	Alt+Shift	KeyL
+editor	Editor	Alt+Shift	KeyO
+files	Files	Alt+Shift	KeyY
+anima	Anima	Alt+Shift	KeyA
+commands	Commands	Alt+Shift	KeyM
+sessions	Sessions	Alt+Shift	KeyS
+scrollback	Scrollback	Alt+Shift	KeyE

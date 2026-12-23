@@ -400,4 +400,31 @@ mod tests {
             assert_eq!(eon_icon(value.map(Into::into)), None, "{value:?}");
         }
     }
+
+    #[test]
+    fn default_popup_catalog_matches_venus_fixture() {
+        use eon_workspace_protocol::shortcuts::{Platform, modifier_names};
+        use std::fmt::Write as _;
+
+        let mut actual =
+            String::from("# Default popup catalog synced with eon/crates/eon/src/product.rs.\n");
+        for entry in inputs(Err("unwrapped test".into())).defaults.popups.entries {
+            let (id, label) = (&entry.id, &entry.label);
+            assert!(!id.contains(['\t', '\n', '\r']) && !label.contains(['\t', '\n', '\r']));
+            match entry.shortcut {
+                super::PopupKey::Bound(shortcut) => {
+                    shortcut.validate().unwrap();
+                    let mods = modifier_names(Platform::Linux, shortcut.modifiers);
+                    writeln!(actual, "{id}\t{label}\t{mods}\t{}", shortcut.key).unwrap();
+                }
+                super::PopupKey::Unbound => writeln!(actual, "{id}\t{label}\t-\t-").unwrap(),
+                super::PopupKey::Overridden { .. } => panic!("default popup {id} overridden"),
+            }
+        }
+        assert_eq!(
+            actual,
+            include_str!("../../../../venus/tests/fixtures/default-popups.tsv"),
+            "venus/tests/fixtures/default-popups.tsv drifted from eon/crates/eon/src/product.rs"
+        );
+    }
 }

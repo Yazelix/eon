@@ -699,29 +699,46 @@ mod tests {
     use super::*;
     use eon_workspace_protocol::v52::{PopupKey, WorkspaceInfo};
 
-    /// Eon's default popup catalog, copied from eon/crates/eon/src/product.rs, which this crate
-    /// cannot depend on; keep the two in step.
-    fn default_entries() -> [PopupEntry; 8] {
-        use eon_workspace_protocol::v52::{ALT, SHIFT, Shortcut};
+    fn default_entries() -> Vec<PopupEntry> {
+        use eon_workspace_protocol::v52::{ALT, CTRL, SHIFT, SUPER, Shortcut};
 
-        [
-            ("project", "Quick search", "KeyZ", ALT),
-            ("git", "Git", "KeyJ", ALT | SHIFT),
-            ("agent", "Agent", "KeyL", ALT | SHIFT),
-            ("files", "Files", "KeyY", ALT | SHIFT),
-            ("anima", "Anima", "KeyA", ALT | SHIFT),
-            ("commands", "Commands", "KeyM", ALT | SHIFT),
-            ("sessions", "Sessions", "KeyS", ALT | SHIFT),
-            ("scrollback", "Scrollback", "KeyE", ALT | SHIFT),
-        ]
-        .map(|(id, label, key, modifiers)| PopupEntry {
-            id: id.into(),
-            label: label.into(),
-            shortcut: PopupKey::Bound(Shortcut {
-                modifiers,
-                key: key.into(),
-            }),
-        })
+        let mut entries = Vec::new();
+        for line in include_str!("../../tests/fixtures/default-popups.tsv")
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let [id, label, mods, key] = line.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("invalid default-popups.tsv line: {line:?}");
+            };
+            let shortcut = if (mods, key) == ("-", "-") {
+                PopupKey::Unbound
+            } else {
+                let modifiers = mods.split('+').fold(0u8, |bits, token| {
+                    let bit = match token {
+                        "Ctrl" => CTRL,
+                        "Alt" => ALT,
+                        "Shift" => SHIFT,
+                        "Super" => SUPER,
+                        other => panic!("unknown modifier {other:?} in {line:?}"),
+                    };
+                    assert_eq!(bits & bit, 0, "duplicate modifier {token:?} in {line:?}");
+                    bits | bit
+                });
+                let shortcut = Shortcut {
+                    modifiers,
+                    key: key.into(),
+                };
+                shortcut.validate().unwrap();
+                PopupKey::Bound(shortcut)
+            };
+            entries.push(PopupEntry {
+                id: id.into(),
+                label: label.into(),
+                shortcut,
+            });
+        }
+        assert!(!entries.is_empty());
+        entries
     }
 
     #[test]
@@ -766,6 +783,7 @@ mod tests {
                 ("H", "Sidebar", Actions),
                 ("J", "Git", Popups),
                 ("L", "Agent", Popups),
+                ("O", "Editor", Popups),
                 ("Y", "Files", Popups),
                 ("A", "Anima", Popups),
                 ("M", "Commands", Popups),
