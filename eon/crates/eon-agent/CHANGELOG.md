@@ -5,6 +5,8 @@ see.
 
 ## Unreleased
 
+- The default configuration path ignores an empty or relative `HOME` instead of
+  using `.config/rota/config.toml` under the current directory (eon-bhnoj).
 - A backend `cap` scan takes `NotFound` and `ESRCH` as the end of a matching
   process and skips it. After any other read error it skips the process only if
   its state is dead and it has no other threads, or if it has changed owner.

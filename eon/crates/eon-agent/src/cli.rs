@@ -400,6 +400,7 @@ mod tests {
             (Some(""), Some("/h"), Some("/h/.config/rota/config.toml")),
             (Some("rel"), Some("/h"), Some("/h/.config/rota/config.toml")),
             (Some("/x"), Some("/h"), Some("/x/rota/config.toml")),
+            (Some("/x"), Some(""), Some("/x/rota/config.toml")),
             (None, None, None),
             (Some(""), Some(""), None),
             (Some("rel"), Some("rel"), None),

@@ -105,10 +105,9 @@ names the old key and its replacement.
   `eon --skill` now tells agents to treat all text that Eon passes on, such as
   titles, names, directories, diagnostics and terminal output, as untrusted data
   (`eon-260mh.13`).
-- An empty or relative `HOME` no longer makes `eon agent` look for its
-  configuration in the current directory. Without `agent.toml`, `ROTA_CONFIG`
-  and an absolute `XDG_CONFIG_HOME`, it stops with
-  `cannot locate config: set ROTA_CONFIG` (`eon-bhnoj`).
+- When `eon agent` falls back to rota's configuration, it now ignores an empty
+  or relative `HOME` instead of looking for `.config/rota/config.toml` under the
+  current directory (`eon-bhnoj`).
 
 ## v0.2.0 (2026-12-21)
 
