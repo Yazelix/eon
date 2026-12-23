@@ -195,8 +195,12 @@ fn running_in(proc: &Path, uid: u32, cap: &Cap) -> Result<usize, String> {
         if !executable_matches(cap, &argv, actual.as_deref(), resolved.as_deref()) {
             continue;
         }
+        // An exited process keeps its owned directory until it is reaped, but its environment
+        // no longer opens (ESRCH).
         let gone = |e: &std::io::Error| {
-            e.kind() == std::io::ErrorKind::NotFound || !owned_by(&entry.path(), uid)
+            e.kind() == std::io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(libc::ESRCH)
+                || !owned_by(&entry.path(), uid)
         };
         let env = if cap.env.is_empty() {
             BTreeMap::new()
@@ -1775,7 +1779,25 @@ mod tests {
         assert_eq!(running_in(proc, uid, &scan_cap()), Ok(1));
     }
     #[test]
+    fn cap_scan_skips_a_matching_process_that_exits_mid_scan() {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        let root = tempfile::tempdir().unwrap();
+        let proc = root.path();
+        let uid = fs::metadata(proc).unwrap().uid();
+        fake_process(proc, "100", "/bin/fake-agent");
+        let exiting = fake_process(proc, "101", "/bin/fake-agent").join("environ");
+        fs::remove_file(&exiting).unwrap();
+        let mut child = Command::new("true").spawn().unwrap();
+        let exited = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        waitid(WaitId::Pid(Pid::from_child(&child)), exited).unwrap();
+        std::os::unix::fs::symlink(format!("/proc/{}/environ", child.id()), exiting).unwrap();
+        let count = running_in(proc, uid, &scan_cap());
+        child.wait().unwrap();
+        assert_eq!(count, Ok(1));
+    }
+    #[test]
     fn cap_scan_fails_on_a_live_unreadable_matching_process() {
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
         let root = tempfile::tempdir().unwrap();
         let proc = root.path();
         let uid = fs::metadata(proc).unwrap().uid();
@@ -1788,6 +1810,12 @@ mod tests {
         );
         fs::remove_dir(agent.join("environ")).unwrap();
         fs::write(agent.join("environ"), "AGENT_HOME=/fictional/account\0").unwrap();
+        fs::set_permissions(agent.join("environ"), Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(
+            running_in(proc, uid, &scan_cap()),
+            Err("cannot inspect matching process environment".into())
+        );
+        fs::set_permissions(agent.join("environ"), Permissions::from_mode(0o600)).unwrap();
         fs::remove_file(agent.join("cwd")).unwrap();
         fs::write(agent.join("cwd"), "").unwrap();
         assert_eq!(

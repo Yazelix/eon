@@ -83,6 +83,9 @@ names the old key and its replacement.
 - `eon events --after` now replays missed events even if every subscriber
   disconnected. A cursor outside the 1024-event or 8 MiB replay limits still
   gets a full snapshot (`eon-ox2r3`, EON-C39).
+- `eon agent` no longer sometimes reports `cannot inspect matching process
+  environment` when an agent counted by a backend `cap` exits during the check
+  (`eon-jz815`).
 
 ## v0.2.0 (2026-12-21)
 

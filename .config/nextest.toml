@@ -90,12 +90,6 @@ flaky-result = "pass" # eon-6sben
 
 [[profile.default.overrides]]
 platform = 'cfg(target_os = "linux")'
-filter = 'package(=rota-cli) & binary(=launch) & test(=interpreted_cli_cap_distinguishes_other_scripts)'
-retries = 1
-flaky-result = "pass" # eon-jz815
-
-[[profile.default.overrides]]
-platform = 'cfg(target_os = "linux")'
 filter = 'package(=rota-cli) & binary(=launch) & test(=process_cap_follows_account_directory_and_executable_symlinks)'
 retries = 1
 flaky-result = "pass" # eon-fvmha
