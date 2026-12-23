@@ -1,0 +1,9 @@
+{
+  "case": "X01",
+  "cases_sha256": "7d2ea9b1da3e8bfc63eeea04edbe9093aec3361ce791b1a190103f257244db4e",
+  "scoring": {
+    "review-tier": {
+      "commit": "1111111111111111111111111111111111111111"
+    }
+  }
+}

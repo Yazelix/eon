@@ -11,6 +11,8 @@
 //!   shown as 12 hex digits.
 //! - [`trial`]: trial (`eon-bench-trial/1`) and local lanes (`eon-bench-lanes/1`) JSON files and
 //!   planned-run expansion (`agent-bench trial check`).
+//! - [`registry`]: the private task list (`eon-bench-registry/1`), its task kinds and bench
+//!   versions (`agent-bench registry check`).
 //! - [`gate`]: pre-start run gates (machine load/memory, bench-wide builder cap, lane run caps,
 //!   pool floors, per-account stagger, rate-limit cooldown/retry/lead notices, hold-never-spill
 //!   queuing, slot-confirmed wall caps) and before/after usage readings.
@@ -38,6 +40,7 @@ mod git;
 pub mod jcs;
 pub mod pooling;
 pub mod record;
+pub mod registry;
 pub mod rows;
 pub mod store;
 pub mod stream;

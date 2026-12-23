@@ -1,0 +1,12 @@
+{
+  "prompt": "Describe the colour of the invented lighthouse.",
+  "wall_cap_s": 60,
+  "scoring": {
+    "judge": {
+      "judge_configs": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ]
+    }
+  }
+}

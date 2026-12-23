@@ -1,0 +1,110 @@
+{
+  "schema": "eon-bench-registry/1",
+  "kinds": {
+    "easy": {
+      "task": {"fields": {"prompt": "text", "wall_cap_s": "seconds"}},
+      "scoring": {
+        "program": {"program": "file", "command": "texts"},
+        "judge": {"judge_configs": "digests"}
+      },
+      "result": {"passed": "flag"}
+    },
+    "review": {
+      "task": {"fields": {"case": "text", "cases_sha256": "key_digest"}},
+      "scoring": {"review-tier": {"commit": "commit"}},
+      "result": {"verdict": "text", "blockers": "count", "should_fix": "count", "nits": "count"}
+    },
+    "build": {
+      "task": {"record": {"schema": "eon-bench-task/1", "role": "builder"}},
+      "result": {
+        "resolved": "flag",
+        "f2p_passed": "count",
+        "f2p_total": "count",
+        "p2p_passed": "count",
+        "p2p_total": "count"
+      }
+    }
+  },
+  "tasks": [
+    {
+      "id": "easy-1",
+      "other_names": ["lighthouse question"],
+      "kind": "easy",
+      "file": "easy-1.json",
+      "sha256": "b94c2818459ed8473270363b2e2e59c9085324bada7873df4a6635ac107113db",
+      "key": {
+        "path": "keys/easy-1",
+        "sha256": "edf5230ea45de26d6ed2e323eddf15507eab14d1b668579bbb48d4837f924bb3"
+      },
+      "hold_out": false,
+      "retired": false,
+      "approved_by": "Ada"
+    },
+    {
+      "id": "easy-2",
+      "other_names": [],
+      "kind": "easy",
+      "file": "easy-2.json",
+      "sha256": "24b5350b06f2af59d7a0441e81edf1c7ed4d285a20541b92dc3e7b79e0ac3a02",
+      "key": {
+        "path": "keys/easy-2",
+        "sha256": "e9edccdfa31cab59c905f1ffd8658f08a2d08d13a39a60cae16adddabb7f1f9a"
+      },
+      "hold_out": true,
+      "retired": false,
+      "approved_by": "Ada"
+    },
+    {
+      "id": "review-1",
+      "other_names": [],
+      "kind": "review",
+      "file": "review-1.json",
+      "sha256": "e07b838eae0526c315697bbcb54595e446bf4fa5a9c8fce9a690d23d25816f3b",
+      "key": {
+        "path": "keys/review-1",
+        "sha256": "7d2ea9b1da3e8bfc63eeea04edbe9093aec3361ce791b1a190103f257244db4e"
+      },
+      "hold_out": false,
+      "retired": false,
+      "approved_by": "Ada"
+    },
+    {
+      "id": "build-1",
+      "other_names": [],
+      "kind": "build",
+      "file": "build-1.json",
+      "sha256": "4ef3ee721a81d2049a0570917d687b911cada8ad1c7d61cbe77d55fb69a25717",
+      "key": {
+        "path": "keys/build-1",
+        "sha256": "ad67414549cc5fb1c7f43914be3feb184124042b489a7649e48c8f5ccb258463"
+      },
+      "hold_out": false,
+      "retired": false,
+      "approved_by": "Ada"
+    }
+  ],
+  "versions": {
+    "1": {
+      "easy-1": {
+        "task_sha256": "b94c2818459ed8473270363b2e2e59c9085324bada7873df4a6635ac107113db",
+        "key_sha256": "edf5230ea45de26d6ed2e323eddf15507eab14d1b668579bbb48d4837f924bb3",
+        "kind_sha256": "108767655a9de42a0a79339974dfcdd76beef2bc03ff9fa44b540924d2efde43"
+      },
+      "easy-2": {
+        "task_sha256": "24b5350b06f2af59d7a0441e81edf1c7ed4d285a20541b92dc3e7b79e0ac3a02",
+        "key_sha256": "e9edccdfa31cab59c905f1ffd8658f08a2d08d13a39a60cae16adddabb7f1f9a",
+        "kind_sha256": "108767655a9de42a0a79339974dfcdd76beef2bc03ff9fa44b540924d2efde43"
+      },
+      "review-1": {
+        "task_sha256": "e07b838eae0526c315697bbcb54595e446bf4fa5a9c8fce9a690d23d25816f3b",
+        "key_sha256": "7d2ea9b1da3e8bfc63eeea04edbe9093aec3361ce791b1a190103f257244db4e",
+        "kind_sha256": "e29c46ff2cb46e1eda3a8057c2127eaa36d78e162b8258e274db3d900c58686f"
+      },
+      "build-1": {
+        "task_sha256": "4ef3ee721a81d2049a0570917d687b911cada8ad1c7d61cbe77d55fb69a25717",
+        "key_sha256": "ad67414549cc5fb1c7f43914be3feb184124042b489a7649e48c8f5ccb258463",
+        "kind_sha256": "86e1ddbcb9cf630d1d0ec522bbb280dcaf7d05a680e8b962a5b1ea80690f629a"
+      }
+    }
+  }
+}

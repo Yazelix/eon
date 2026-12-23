@@ -1,0 +1,13 @@
+{
+  "prompt": "Which colour is the invented lighthouse? Answer with one word.",
+  "wall_cap_s": 60,
+  "scoring": {
+    "program": {
+      "program": {
+        "path": "score",
+        "sha256": "28d3b9e880a77975493dc7e359144c0295a4f694cfe0af4f928c22307bc5c320"
+      },
+      "command": ["sh", "score"]
+    }
+  }
+}

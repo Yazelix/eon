@@ -84,6 +84,7 @@ fn usage_errors_exit_2() {
             "p",
         ],
         &["tree-hash"],
+        &["registry", "check"],
         &["trial", "check"],
         &["trial", "check", "trial.json"],
         &["trial", "check", "--lanes", "lanes.json"],
@@ -109,6 +110,7 @@ fn usage_errors_exit_2() {
     assert_eq!(code(&help), 0);
     for command in [
         "agent-bench trial check FILE --lanes FILE [--store DIR]",
+        "agent-bench registry check FILE",
         "agent-bench workspace check",
         "--private-layer DIR",
         "agent-bench tree-hash DIR",
@@ -232,6 +234,39 @@ fn record_diff_and_pool() {
     assert_eq!(
         (code(&output), stdout(&output)),
         (0, "{\"rows\":[],\"excluded\":[]}\n".to_owned())
+    );
+}
+
+#[test]
+fn registry_check_prints_hashes_or_the_row_to_fix() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/registry");
+    // A bare file name: the list's folder is the current one.
+    let output = Command::new(env!("CARGO_BIN_EXE_agent-bench"))
+        .args(["registry", "check", "list.json"])
+        .current_dir(&fixture)
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 0, "{output:?}");
+    // Computed with `jq -cSj` and `sha256sum`, outside this crate.
+    let expected = "\
+registry 55c498ceb572e0c918e1347ccab7b61d2f2b34de16549c8f4cf740787a5d3496
+kind build 86e1ddbcb9cf630d1d0ec522bbb280dcaf7d05a680e8b962a5b1ea80690f629a
+kind easy 108767655a9de42a0a79339974dfcdd76beef2bc03ff9fa44b540924d2efde43
+kind review e29c46ff2cb46e1eda3a8057c2127eaa36d78e162b8258e274db3d900c58686f
+version 1 e8bc10eef09c82058e0a0427b0d062f52e1445e792ef4a2d0299cc40d4c6a396 tasks=4
+";
+    assert_eq!(stdout(&output), expected);
+
+    // The list alone, without the files that it names.
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("list.json");
+    std::fs::copy(fixture.join("list.json"), &list).unwrap();
+    let output = bench(&["registry", "check", path(&list)]);
+    assert_eq!((code(&output), stdout(&output)), (1, String::new()));
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        error.contains("list.json: row 1 (task \"easy-1\"): file: "),
+        "{error}"
     );
 }
 

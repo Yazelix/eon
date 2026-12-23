@@ -25,7 +25,7 @@ cost-beside-quality reporting, and the reviewer eval rework:
 
 | Surface | Exists today | Owned by later Bench v2 beads |
 | --- | --- | --- |
-| Records, hashes, store, diff, pooling, trial check | `eon-bench-config/2` (with `eon-bench-config/1` readable for comparison), `eon-bench-task/1`, `eon-bench-run/1` (including Bench v2 fields), `eon-bench-grade/1`, `eon-bench-pooling/1`, `eon-bench-trial/1`, `eon-bench-lanes/1`; CLI subcommands `record`, `config diff`, `pool declare`, `pool show`, `trial check` (`lab/agent-bench`) | — |
+| Records, hashes, store, diff, pooling, trial check | `eon-bench-config/2` (with `eon-bench-config/1` readable for comparison), `eon-bench-task/1`, `eon-bench-run/1` (including Bench v2 fields), `eon-bench-grade/1`, `eon-bench-pooling/1`, `eon-bench-trial/1`, `eon-bench-lanes/1`, `eon-bench-registry/1`; CLI subcommands `record`, `config diff`, `pool declare`, `pool show`, `trial check`, `registry check` (`lab/agent-bench`) | — |
 | Workspaces, task environments, run gates, stream parsers, trial runner, scoring, jail, leak checks | `workspace create`, `workspace check`, `tree-hash`, `fingerprints`, `task-env warm`, `agent_bench::gate` (`R5` run gates and before/after usage readings), and `agent_bench::stream` parsers for Claude Code, Codex CLI, and `agy` (`lab/agent-bench`); Linux no-network jail for Claude Code and Codex CLI (`lab/agent-jail`) | Follow-up beads under `eon-2r02l` (plan items `R2`, `R4`, `R6`–`R8b`, and `SC` of `eon-2r02l.11`), `eon-2r02l.4` (jail scorer), `eon-2r02l.7` (`jail` runner level), `eon-2r02l.8` (blind judges; `R7` is its automatic leak audit), `eon-j8iyd` (`agy` in `agent-jail`) |
 | Cost-beside-quality reporting | — | Follow-up bead under `eon-2r02l` (plan item `R9` of `eon-2r02l.11`): `agent-bench report` |
 | Reviewer evaluation | `review-tier eval check`, `eval prepare [--export-diff]`, `eval score` against `lab/review-tier/evals/cases.toml` and `rulings.toml` | Follow-up beads under `eon-2r02l` (plan items `E1a`, `E1b`, `E4`, `R10` of `eon-2r02l.11`): case audit/freeze, new cases, reviewer role runner and reviewer case task kind |
@@ -161,7 +161,128 @@ SHA-256 over RFC 8785 canonical JSON (`tasks/<hash>.json`). It pins:
   and `ORBIT_BIN` stays unset (`agent-jail` refuses it in `env.json`).
 
 A follow-up bead under `eon-2r02l` (plan item `R10` of `eon-2r02l.11`) will add
-a task kind for reviewer cases.
+a task record for reviewer cases. The `review` kind of the [task
+list](#task-list) only points at a case.
+
+### Task list
+
+The task list (`eon-bench-registry/1`, implemented in
+`lab/agent-bench/src/registry.rs`) says which tasks a trial may use. It is one
+JSON file. The list, its task files and its answer keys stay in one folder on
+the maintainer's machine and are never tracked. `trial check` does not read the
+list yet (`eon-2r02l.49`). Every name and value below is invented, and `<64 hex>`
+stands for a SHA-256:
+
+```json
+{
+  "schema": "eon-bench-registry/1",
+  "kinds": {
+    "easy": {
+      "task": {"fields": {"prompt": "text", "wall_cap_s": "seconds"}},
+      "scoring": {
+        "program": {"program": "file", "command": "texts"},
+        "judge": {"judge_configs": "digests"}
+      },
+      "result": {"passed": "flag"}
+    }
+  },
+  "tasks": [
+    {
+      "id": "easy-1",
+      "other_names": ["lighthouse question"],
+      "kind": "easy",
+      "file": "tasks/easy-1.json",
+      "sha256": "<64 hex>",
+      "key": {"path": "keys/easy-1.txt", "sha256": "<64 hex>"},
+      "hold_out": false,
+      "retired": false,
+      "approved_by": "Ada"
+    }
+  ],
+  "versions": {
+    "1": {
+      "easy-1": {
+        "task_sha256": "<64 hex>",
+        "key_sha256": "<64 hex>",
+        "kind_sha256": "<64 hex>"
+      }
+    }
+  }
+}
+```
+
+The file `tasks/easy-1.json`, scored by a judge because its key is prose:
+
+```json
+{
+  "prompt": "Which colour is the lighthouse in the text?",
+  "wall_cap_s": 60,
+  "scoring": {"judge": {"judge_configs": ["<64 hex>"]}}
+}
+```
+
+- **Rows:** every field is required. `sha256` is over the canonical JSON of the
+  task file, so for a build task it equals the task hash of the run rows. The
+  key's hash is over the bytes of its file, or for a build task the tree hash of
+  its folder. Ids and other names are compared without case and spaces, and no
+  two rows share one.
+- **Files:** each path is relative to the list's folder, with plain names only.
+  `..`, absolute paths and symlinks are refused, also a symlink anywhere inside
+  the key folder of a build task.
+- **Kinds are data.** A kind names the fields of its task file, the ways to
+  score with their fields, and the fields of its result. No row uses `result`
+  yet (`eon-2r02l.50`). A new kind is a new entry under `kinds` and needs no code
+  or format version. The field types are `text` (not empty, and no space or
+  newline at either end), `texts` (at least one), `flag`, `count` (0 or more),
+  `seconds` (1 or more), `commit`, `digest`, `digests` (at least one), `file`
+  (`{path, sha256}` in the list's folder) and `key_digest` (the hash of the row's
+  own key).
+- **Scoring:** a task names exactly one of its kind's ways to score. A task with
+  none is refused.
+
+`lab/agent-bench/src/fixtures/registry/list.json` is a complete invented list
+that passes the check, with its task and key files beside it. It holds the
+definitions of three kinds, to copy into a real list:
+
+- **`easy`:** a prompt and a wall cap, scored by a `program` in the list's folder
+  or by a `judge`. The program has to be one self-contained file, because only
+  that file is hashed. The check cannot see whether it is: `command` is only text,
+  and any other file that it or the program uses can change unnoticed.
+  `judge_configs` holds the hashes of the judge configurations that may score the
+  task. More than one lets a trial take a judge from another lab than the tested
+  model.
+- **`review`:** the ID of a `review-tier` case and the hash of the cases file.
+  That file is the row's key. The scorer is fixed by its commit.
+- **`build`:** the task file is an `eon-bench-task/1` record with the role
+  `builder`, which holds its own scorer. The key is a folder with the record's
+  `key.files`, and its hash is what `agent-bench tree-hash` prints. A kind for
+  another role of that record changes only `role`.
+
+**Bench versions.** A version fixes each of its tasks by three hashes: task
+file, key and kind definition. The task file names the way to score and the kind
+defines it, so the choice of scorer and its fields are fixed too, and of a
+scoring program its one file. A published version must stay as it is. A changed
+task or key gets a new id, a changed kind a new name, and both need a new
+version. The old rows stay on the list, so an old version can still be checked.
+`registry check` accepts a retired row. The trial check of `eon-2r02l.49`
+refuses a trial that uses one.
+
+A version does not fix a row's `other_names`, `approved_by`, `retired` and
+`hold_out`, the paths of its task file and key, or the name of its kind. Each can
+change while the version and its hash stay the same. Only the hash of the whole
+list shows such a change.
+
+The check reads one list and knows no earlier one. It refuses a row that no
+longer matches its version, but it cannot see that the version entry itself was
+edited: a task added or removed, or a row and its version rewritten together.
+Only the printed hashes show that, so compare them with the hashes noted when the
+version was published. A version name alone proves nothing.
+
+`agent-bench registry check FILE` recomputes every hash, also for retired tasks.
+It exits 0 and prints the hash of the list, of each kind and of each version. It
+exits 1 at the first problem and 2 on a usage error. A refusal names the row and
+the part, and never the key's path, hash or content. The check does not look up
+whether a judge configuration is in the store or a case is in the cases file.
 
 ### Row key, append-only rows, and pooling
 

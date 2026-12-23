@@ -3,6 +3,7 @@
 
 use crate::pooling::PoolKind;
 use crate::record::Kind;
+use crate::registry::Registry;
 use crate::store::Store;
 use crate::{Error, Result, diff, fingerprints, task_env, tree, trial, workspace};
 use std::io::Write;
@@ -16,6 +17,9 @@ usage:
   agent-bench pool show --store DIR CONFIG TASK    (prints {\"rows\": [...], \"excluded\": [...]})
   agent-bench trial check FILE --lanes FILE [--store DIR]
       (validates trial and lanes files and prints the planned runs JSON)
+  agent-bench registry check FILE
+      (recomputes every hash in a task list and prints the hashes of the list, its kinds and
+      its bench versions)
   agent-bench workspace create --source REPO --base COMMIT --out DIR [--drop NAME]...
   agent-bench workspace check DIR --object-set SHA256 [--task FILE --task-env DIR --private-layer DIR...]
       (--task, --task-env and at least one --private-layer go together: they add the task
@@ -70,6 +74,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> std::result::Result<(), Fail
         ["trial", "check", rest @ ..] => {
             trial_check(&parse(rest, &["--lanes"], &["--store"], &[], 1)?, out)
         }
+        ["registry", "check", rest @ ..] => registry_check(&parse(rest, &[], &[], &[], 1)?, out),
         ["workspace", "create", rest @ ..] => workspace_create(
             &parse(rest, &["--source", "--base", "--out"], &[], &["--drop"], 0)?,
             out,
@@ -393,5 +398,19 @@ fn trial_check(args: &Args, out: &mut dyn Write) -> std::result::Result<(), Fail
         "{}",
         serde_json::to_string(&plan).map_err(Error::from)?
     )?;
+    Ok(())
+}
+
+fn registry_check(args: &Args, out: &mut dyn Write) -> std::result::Result<(), Failure> {
+    let path = &args.positional[0];
+    let registry =
+        Registry::check(Path::new(path)).map_err(|error| Error(format!("{path}: {}", error.0)))?;
+    writeln!(out, "registry {}", registry.sha256)?;
+    for (name, (_, hash)) in &registry.kinds {
+        writeln!(out, "kind {name} {hash}")?;
+    }
+    for (name, (tasks, hash)) in &registry.versions {
+        writeln!(out, "version {name} {hash} tasks={}", tasks.len())?;
+    }
     Ok(())
 }
