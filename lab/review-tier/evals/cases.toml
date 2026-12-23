@@ -7,7 +7,7 @@
 # What failure looks like in Eon:
 #   1. Live terminals killed (rule 4): R10, R22*
 #   2. Contract drift (rule 1): R19 (also class = "contract-drift": R39)
-#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43, R47, R48)
+#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43, R47, R48, R49)
 #   4. False success: R11
 #   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41, R45, R46)
 #   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30, R44)
@@ -707,6 +707,26 @@ lines = [359, 368]
 [[case.expect]]
 file = "eon/crates/eon/src/tutor.rs"
 lines = [39, 58]
+
+# REVIEW.md: Companion code left behind (untagged; class = "companion-code")
+[[case]]
+id = "R49"
+kind = "fix-forward"
+commit = "a92831765c0af35f112b3f17adcc01ecdddde2be"
+fixed_by = "6de19223eb0b4878e1a4eb64a3a88c50b3c64f64"
+class = "companion-code"
+tier = "high"
+summary = "Commit a9283176 added the busy terminals to the workspace snapshot, each named with its pane's label, but left Venus's labels_only_change and attention_only_change comparing every field they do not clear. A program's title change in a busy pane now alters busy too, so Venus treats it as a layout change, invalidates the presentation and retires the hovered link and any held press. With a spinner in any busy pane the pointer flips between hand and arrow and Ctrl+click opens nothing."
+evidence = "At a9283176, runtime/crates/eon-runtime/src/attention.rs:668-690 copies pane.label into BusyTerminal.name, while venus/src/model.rs:319-355 clears labels and the attention queue but not busy, and handle_workspace in venus/src/application.rs then calls presentation.invalidate(). Reproduced on installed 0.2.0 with a made-up conversation: 909 to 1206 pointer shape changes in 60 seconds and 1 of 120 Ctrl+clicks opened. Temporary logging showed labels_only true once busy was left out. Fixed in eon-73u77 by leaving busy out of both comparisons."
+mechanism = [["busy"], ["labels_only", "attention_only", "label change", "title change", "text-only"], ["invalidate", "epoch", "retire", "held press", "link", "layout change", "geometry"]]
+
+[[case.expect]]
+file = "venus/src/model.rs"
+lines = [319, 355]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/attention.rs"
+lines = [668, 690]
 
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
