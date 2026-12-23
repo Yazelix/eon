@@ -58,6 +58,12 @@ names the old key and its replacement.
   recovered window (`eon-bhm5r`).
 - A second `eon window stop` right after the first no longer fails with
   `stop-unavailable` (`eon-tq501`).
+- Quick search no longer loses or garbles text typed right after you leave and
+  reopen it, when Eon's own key for leaving it arrives late. Eon now ships fzf
+  0.74.5. Windows that are already open keep the old fzf until you close them
+  (`eon-2u82u`). Alt+Left and Alt+Right now move by word in Eon's pickers and in
+  Zoxide's. The first letter can still be lost if you type while the screens
+  change (`eon-theld`).
 
 ## v0.2.0 (2026-12-21)
 

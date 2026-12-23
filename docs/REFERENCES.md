@@ -306,7 +306,7 @@ busy popup. The Runtime invariant and installed journey check both outcomes.
 - **Owner:** Eon selection policy; Yazi filesystem navigation
 - **Read first:** [Yazi 26.9.1](https://github.com/sxyazi/yazi/tree/80a63dd5dda6cf69170129dc92aff8f5b2b6401a),
   especially its default keymap, built-in Zoxide plugin, `--cwd-file`, quit action,
-  and terminal writer; [fzf 0.73.1](https://github.com/junegunn/fzf/tree/ce4bef75954bebd87e0886435bcf8c6904328ab0)
+  and terminal writer; [fzf 0.74.5](https://github.com/junegunn/fzf/tree/c0a193e031f01fb50bf6f7be4381990a3753f7cf)
   expected-key and NUL-output behavior; Zoxide's pinned query/list behavior above.
 - **Comparable implementation:** Nova `29514faf4a25` Yazi keymap and
   `zoxide-editor` plugin distinguish Alt+Z workspace commitment from Shift+Z

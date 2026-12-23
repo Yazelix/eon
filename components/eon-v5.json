@@ -215,8 +215,8 @@
     {
       "id": "fzf",
       "project": "fzf",
-      "version": "0.73.1",
-      "revision": "ce4bef75954bebd87e0886435bcf8c6904328ab0",
+      "version": "0.74.5",
+      "revision": "c0a193e031f01fb50bf6f7be4381990a3753f7cf",
       "targets": ["x86_64-linux", "aarch64-darwin"],
       "source": {
         "kind": "git",

@@ -907,7 +907,17 @@
           # zoxide runs the fzf that Eon puts first on the terminal PATH, not a compiled-in store
           # path that the relocated bundle cannot reach.
           zoxidePackage = managedPackage zoxideIdentity (pkgs.zoxide.override { withFzf = false; });
-          fzfPackage = managedPackage fzfIdentity pkgs.fzf;
+          # 0.74.5 is the first fzf that keeps text read together with the leave key (eon-2u82u).
+          # Return to the stock package once the nixpkgs pin has it.
+          fzfPackage =
+            assert fzfIdentity.revision == "c0a193e031f01fb50bf6f7be4381990a3753f7cf";
+            assert lib.assertMsg (lib.versionOlder pkgs.fzf.version fzfIdentity.version)
+              "nixpkgs has fzf ${pkgs.fzf.version} and Eon's manifest ${fzfIdentity.version}: return to the stock package. fzf 0.76.0 binds alt-z by default, Eon's key for quick search.";
+            pkgs.fzf.overrideAttrs {
+              inherit (fzfIdentity) version;
+              src = githubSource fzfIdentity "sha256-+v3oSlf3HBpPkNqS3QxRV/B1yHYb07/a70WYuS0aopY=";
+              vendorHash = "sha256-NojjUf/3c4q4B96eQ/qcI+GdRvHakHUyMRaQ6/IZpEw=";
+            };
           pinnedAtuinPackage = managedPackage atuinIdentity pkgs.atuin;
           carapacePackage = managedPackage carapaceIdentity pkgs.carapace;
           lazygitPackage = managedPackage lazygitIdentity pkgs.lazygit;
