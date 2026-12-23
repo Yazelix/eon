@@ -808,7 +808,8 @@ pub(crate) fn boot_id() -> io::Result<String> {
     let bytes = {
         let (mut buf, mut len, nil) = ([0_u8; 128], 128, std::ptr::null_mut());
         let (key, out) = (c"kern.bootsessionuuid".as_ptr(), buf.as_mut_ptr().cast());
-        // SAFETY: std/rustix lack a Darwin boot-UUID API; key is NUL-terminated and buf is writable.
+        // SAFETY: std/rustix lack a Darwin boot-UUID API. The key is NUL-terminated, len is the
+        // size of buf and bounds the write, and the null input means that no value is set.
         if unsafe { libc::sysctlbyname(key, out, &raw mut len, nil, 0) } != 0 {
             return Err(io::Error::last_os_error());
         }

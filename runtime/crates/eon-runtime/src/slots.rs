@@ -337,7 +337,7 @@ enum Effect {
 }
 
 impl Queue {
-    /// The later adapter serializes and persists this state/effect before execution.
+    /// Changes only this value; `HostPaths` persists it before a caller acts on the effect.
     fn apply(&mut self, input: Input, observations: Observations<'_>) -> Effect {
         match input {
             Input::Enqueue(class) => {
@@ -526,9 +526,14 @@ struct PersistedState {
 
 struct TicketHandle(u64, PrivateLock);
 type Slots = BTreeMap<u16, bool>;
+/// `private_file::publish_outcome`, or a failure that a test injects.
+type Publish = fn(&Path, &[u8]) -> Result<Result<(), String>, String>;
 
 enum Grant {
     Granted(u16, PrivateLock),
+    /// A lease on disk whose directory sync failed. EON-C43 starts no command before its state is
+    /// written, so the caller releases it.
+    Unsynced(u16, PrivateLock, String),
     Held(HoldReason),
     Ahead(u64),
 }
@@ -545,7 +550,15 @@ impl HostPaths {
         self.state.join(format!("{kind}-{id}.lock"))
     }
 
-    fn enqueue(&self, class: SlotClass, project: &str, now: u64) -> Result<TicketHandle, String> {
+    /// The warning is a failed directory sync or initialized marker: the ticket is on disk and the
+    /// caller holds it. Dropping the handle while this process lives blocks the queue.
+    fn enqueue(
+        &self,
+        class: SlotClass,
+        project: &str,
+        now: u64,
+        publish: Publish,
+    ) -> Result<(TicketHandle, Option<String>), String> {
         if class == SlotClass::Priority {
             return Err("unsupported slot class priority".into());
         }
@@ -573,13 +586,13 @@ impl HostPaths {
         let held = private_file::create_io(&path)
             .and_then(|f| PrivateLock::hold(f, false, Instant::now()));
         let lock = check_lock(&path, held)?.ok_or("ticket busy")?;
-        let publication = private_file::publish_outcome(&self.state.join("queue.json"), &bytes);
+        let publication = publish(&self.state.join("queue.json"), &bytes);
         if publication.is_err() {
             let _ = remove_locked(&path, &lock);
         }
-        publication??;
-        mark_initialized(&self.state.join("admission.lock"), &adm)?;
-        Ok(TicketHandle(seq, lock))
+        let marked =
+            publication?.and_then(|()| mark_initialized(&self.state.join("admission.lock"), &adm));
+        Ok((TicketHandle(seq, lock), marked.err()))
     }
 
     fn try_grant(
@@ -587,6 +600,7 @@ impl HostPaths {
         t: &TicketHandle,
         obs: Observations<'_>,
         on: impl FnMut(usize),
+        publish: Publish,
     ) -> Result<Grant, String> {
         let (_adm, mut st, slots) = self.lock_state(false)?;
         revalidate_lock(&self.lock_path("ticket", t.0), &t.1)?;
@@ -629,7 +643,14 @@ impl HostPaths {
             Effect::Held(reason) => Grant::Held(reason),
             _ => return Err("unexpected grant effect".into()),
         };
-        dirty.then(|| self.publish_state(&st)).transpose()?;
+        if dirty
+            && let Err(e) = publish(&self.state.join("queue.json"), &encode_state(&st, false)?)?
+        {
+            return match grant {
+                Grant::Granted(slot, lock) => Ok(Grant::Unsynced(slot, lock, e)),
+                _ => Err(e),
+            };
+        }
         Ok(grant)
     }
 
@@ -697,7 +718,7 @@ impl HostPaths {
         &self,
         ticket: &mut Option<TicketHandle>,
         slot: Option<&mut Option<(u16, PrivateLock)>>,
-        publish: impl FnOnce(&Path, &[u8]) -> Result<Result<(), String>, String>,
+        publish: Publish,
         before_unlock: impl FnOnce(),
     ) -> Result<(), String> {
         let t = ticket.as_ref().ok_or("missing ticket handle")?;
@@ -1279,7 +1300,18 @@ max_seconds = 1000";
         load(p, true).unwrap().queue.tickets[&seq].phase
     }
 
-    fn g_on(p: &HostPaths, t: &TicketHandle, now: u64, cap: u16, f: impl FnMut(usize)) -> R<Grant> {
+    /// A publication whose directory sync fails after the rename.
+    fn unsynced(path: &Path, bytes: &[u8]) -> R<R<()>> {
+        private_file::publish_sync(path, bytes, false, |_| Err(io::Error::other("sync")))
+    }
+
+    fn g_with(
+        p: &HostPaths,
+        t: &TicketHandle,
+        (now, cap): (u64, u16),
+        f: impl FnMut(usize),
+        publish: Publish,
+    ) -> R<Grant> {
         let mut pol = crate::fixtures::inputs().slot_policy;
         pol.count = cap;
         let obs = Observations {
@@ -1287,7 +1319,11 @@ max_seconds = 1000";
             policy: Ok(&pol),
             ..NO_OBS
         };
-        p.try_grant(t, obs, f)
+        p.try_grant(t, obs, f, publish)
+    }
+
+    fn g_on(p: &HostPaths, t: &TicketHandle, now: u64, cap: u16, f: impl FnMut(usize)) -> R<Grant> {
+        g_with(p, t, (now, cap), f, private_file::publish_outcome)
     }
 
     fn g(p: &HostPaths, t: &TicketHandle, now: u64, cap: u16) -> R<Grant> {
@@ -1305,7 +1341,10 @@ max_seconds = 1000";
     }
 
     fn try_enq(p: &HostPaths, name: &str, now: u64) -> R<TicketHandle> {
-        p.enqueue(SlotClass::Heavy, name, now)
+        let publish = private_file::publish_outcome;
+        let (ticket, warning) = p.enqueue(SlotClass::Heavy, name, now, publish)?;
+        assert_eq!(warning, None);
+        Ok(ticket)
     }
 
     fn enq(p: &HostPaths, name: &str, now: u64) -> TicketHandle {
@@ -1357,7 +1396,9 @@ max_seconds = 1000";
             p1.publish_state(&st).unwrap();
         };
         assert!(load(&p1, false).unwrap().queue.tickets.is_empty() && !p1.state.exists());
-        assert!(p1.enqueue(SlotClass::Priority, "p", 1).is_err() && !p1.state.exists());
+        let publish = private_file::publish_outcome;
+        let priority = p1.enqueue(SlotClass::Priority, "p", 1, publish);
+        assert!(priority.is_err() && !p1.state.exists());
         let (t1, t2) = (enq(&p1, "alpha", 10), enq(&p2, "beta", 20));
         let t3 = enq(&p1, "gamma", 30);
         assert_eq!((t1.0, t2.0, t3.0, mode(&p1.state)), (1, 2, 3, 0o700));
@@ -1525,13 +1566,75 @@ max_seconds = 1000";
         let pre = p.finish(&mut t2, Some(&mut l2), |_, _| Err("pre".into()), || {});
         assert!(pre.unwrap_err().contains("pre") && t2.is_some() && l2.is_some());
         assert!(locked(&s0) && locked(&tk2));
-        let sync = |q: &Path, b: &[u8]| {
-            private_file::publish_sync(q, b, false, |_| Err(io::Error::other("sync")))
-        };
-        let unc = p.finish(&mut t2, Some(&mut l2), sync, || {}).unwrap_err();
+        let unc = p.finish(&mut t2, Some(&mut l2), unsynced, || {});
+        let unc = unc.unwrap_err();
         assert!(unc.contains("uncertain after rename") && t2.is_none() && l2.is_none());
         assert!(!tk2.exists() && !locked(&s0));
         take(&p, t3.take().unwrap(), 7);
+    }
+
+    #[test]
+    fn an_enqueue_without_directory_sync_or_marker_keeps_its_ticket_and_the_queue_moving() {
+        let root = TempDir::new();
+        let unmarked: Publish = |path, bytes| {
+            let published = private_file::publish_outcome(path, bytes);
+            chmod(&path.with_file_name("admission.lock"), 0o644);
+            published
+        };
+        for (home, publish, needle) in [
+            ("sync", unsynced as Publish, "uncertain after rename"),
+            ("marker", unmarked, "admission.lock"),
+        ] {
+            let p = HostPaths::in_test_home(root.join(home));
+            let first = p.enqueue(SlotClass::Heavy, "a", 1, publish);
+            chmod(&p.state.join("admission.lock"), 0o600);
+            let t2 = enq(&p, "b", 2);
+            assert!(matches!(g(&p, &t2, 3, 1).unwrap(), Grant::Ahead(1)));
+            let (t1, warning) = first.unwrap();
+            assert!(warning.expect(needle).contains(needle));
+            take(&p, t1, 4);
+            take(&p, t2, 5);
+        }
+    }
+
+    #[test]
+    fn a_queue_lost_after_the_first_enqueue_is_refused_not_started_anew() {
+        let root = TempDir::new();
+        let p = HostPaths::in_test_home(root.join("home"));
+        drop(enq(&p, "a", 1));
+        fs::remove_file(p.state.join("queue.json")).unwrap();
+        let error = try_enq(&p, "b", 2).err().expect("sequence started anew");
+        assert!(error.contains("without slot state"), "{error}");
+        assert!(p.lock_path("ticket", 1).exists());
+    }
+
+    #[test]
+    fn a_grant_without_directory_sync_keeps_its_slot_until_the_caller_releases_it() {
+        let root = TempDir::new();
+        let p = HostPaths::in_test_home(root.join("home"));
+        let (t1, t2) = (enq(&p, "a", 1), enq(&p, "b", 2));
+        let first = g_with(&p, &t1, (3, 1), |_| {}, unsynced);
+        assert!(cap_held(&p, &t2, 4));
+        assert_eq!(phase(&p, 1), Phase::Held { granted_at: 3 });
+        let Ok(Grant::Unsynced(s, l, warning)) = first else {
+            panic!("expected an unsynced lease");
+        };
+        assert!(warning.contains("uncertain after rename"));
+        rel(&p, t1, s, l).unwrap();
+        take(&p, t2, 5);
+    }
+
+    #[test]
+    fn a_lost_holder_without_directory_sync_is_an_error_that_keeps_the_ticket() {
+        let root = TempDir::new();
+        let p = HostPaths::in_test_home(root.join("home"));
+        let (t1, t2) = (enq(&p, "a", 1), enq(&p, "b", 2));
+        drop(grant(&p, &t1, 3, 1));
+        let error = g_with(&p, &t2, (4, 1), |_| {}, unsynced).err().unwrap();
+        assert!(error.contains("uncertain after rename"), "{error}");
+        assert_eq!(phase(&p, 1), Phase::Unknown { granted_at: 3 });
+        assert!(cap_held(&p, &t2, 5));
+        can(&p, t2).unwrap();
     }
 
     /// One queued ticket, then a publication that fails before its rename, in a home whose path
@@ -1550,6 +1653,18 @@ max_seconds = 1000";
         let error = try_enq(&p, "b", 2).err().unwrap();
         assert!(error.contains(".queue.json.tmp"), "{error}");
         assert!(!p.lock_path("ticket", 2).exists());
+    }
+
+    #[test]
+    fn a_grant_that_was_not_published_frees_its_slot_and_keeps_its_ticket() {
+        let root = TempDir::new();
+        let (p, ticket) = misleading_home(&root);
+        let error = g(&p, &ticket, 2, 1).err().unwrap();
+        assert!(error.contains(".queue.json.tmp"), "{error}");
+        assert!(!locked(&p.lock_path("slot", 0)));
+        assert_eq!(phase(&p, 1), Phase::Queued);
+        fs::remove_dir(p.state.join(".queue.json.tmp")).unwrap();
+        take(&p, ticket, 3);
     }
 
     #[test]
