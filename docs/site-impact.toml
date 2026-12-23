@@ -127,7 +127,7 @@ reports = "Weekly Eon fleet reports and blog report listings"
 
 # Checks and continuous integration. Workflows and the mac proof harness run
 # checks that no page states, except the release and binary cache workflows.
-".config/nextest.toml" = []
+"*.config/nextest.toml" = []
 ".github/*" = []
 ".github/workflows/release.yml" = ["install"]
 ".github/workflows/cachix*" = ["install"]

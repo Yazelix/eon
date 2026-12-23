@@ -237,6 +237,12 @@ runs do not include doctests. `list` and `--doc` must be the first argument to
 Use `eon-test list` to build and discover tests without executing them.
 Use native nextest controls: `--run-ignored only`, `--test-threads N` and
 `--no-capture` before `--`, and `--cargo-profile NAME` for the Cargo profile.
+By default `eon-test` (across the root, `lab/`, and `installer/` workspaces) and
+`eon-darwin-clippy` quiet routine Cargo output. Nextest's `status-level = "leak"`
+keeps slow tests, retries, failures, leaks, and `Summary` lines visible.
+The final status level stays at `"slow"`, and `failure-output = "immediate-final"`
+prints failure output both immediately and at the end of the run.
+Set `EON_TEST_VERBOSE=1` for full Cargo and per-test `PASS` output.
 `.config/nextest.toml` defines workspace test locks, Orbit's metadata observer timing,
 and which tests have a bead-linked retry exception. An initial failure outside
 those exceptions still fails the run even when an explicitly requested retry passes.

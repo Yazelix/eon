@@ -9,6 +9,9 @@ real-pty = { max-threads = 1 }
 
 [profile.default]
 flaky-result = "fail"
+status-level = "leak"
+final-status-level = "slow"
+failure-output = "immediate-final"
 default-filter = 'not (package(=eon-bench) & (binary(=gate) | binary(=compositor_journey))) & not test(/(^|::)soak(_|::|$)/)'
 
 [profile.bench-gate]

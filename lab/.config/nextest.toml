@@ -1,0 +1,4 @@
+[profile.default]
+status-level = "leak"
+final-status-level = "slow"
+failure-output = "immediate-final"

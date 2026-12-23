@@ -2091,19 +2091,20 @@
           darwinClippy = crossTools: pkgs.writeShellApplication {
             name = "eon-darwin-clippy";
             text = ''
-              workspace=(--workspace)
+              workspace=(--workspace); quiet=(-q)
+              [ "''${EON_TEST_VERBOSE:-0}" != 1 ] || quiet=()
               for arg in "$@"; do
                 case "$arg" in
-                  -p|-p?*|--package|--package=*|--workspace|--all|--manifest-path|--manifest-path=*)
-                    workspace=()
-                    ;;
-                  --)
-                    echo 'eon-darwin-clippy: pass Cargo options without --' >&2
-                    exit 2
-                    ;;
+                  --package|--package=*|--workspace|--all|--manifest-path|--manifest-path=*) workspace=() ;;
+                  --quiet|--verbose) quiet=() ;;
+                  --) echo 'eon-darwin-clippy: pass Cargo options without --' >&2; exit 2 ;;
+                  -[!-]*)
+                    f=''${arg#-}; pre=''${f%%[pFjZ]*}
+                    case "$pre" in *[vq]*) quiet=() ;; esac
+                    case ''${f#"$pre"} in p*) workspace=() ;; esac ;;
                 esac
               done
-              clippy=(cargo clippy --locked --target ${darwinRustTarget} --all-targets)
+              clippy=(cargo clippy --locked --target ${darwinRustTarget} --all-targets "''${quiet[@]}")
               warnings=(-- -D warnings)
               ${lib.optionalString (crossTools != null) ''
                 : "''${CC_aarch64_apple_darwin:=${crossTools.cc}}"
@@ -2128,10 +2129,13 @@
             invocation() { printf '%s\0' "$1" "$2" clippy --locked --target aarch64-apple-darwin --all-targets "''${@:3}" -- -D warnings; }
             for variant in "${darwinClippy tools}/bin/eon-darwin-clippy ${tools.cc} ${tools.ar}" "${darwinClippy null}/bin/eon-darwin-clippy unset unset"; do
               read -r gate cc ar <<< "$variant"
-              invocation "$cc" "$ar" --workspace | check 0 "$gate"
-              invocation "$cc" "$ar" --workspace | check 17 env FAIL=--workspace "$gate"
+              invocation "$cc" "$ar" -q --workspace | check 0 "$gate"
+              invocation "$cc" "$ar" --workspace | check 0 env EON_TEST_VERBOSE=1 "$gate"
+              for flag in -v -rv -rq; do invocation "$cc" "$ar" --workspace "$flag" | check 0 "$gate" "$flag"; done
+              invocation "$cc" "$ar" -q -pvenus | check 0 "$gate" -pvenus
+              invocation "$cc" "$ar" -q --workspace | check 17 env FAIL=--workspace "$gate"
               check 2 "$gate" -- </dev/null
-              invocation cc "$ar" --manifest-path lab/Cargo.toml | check 0 env CC_aarch64_apple_darwin=cc "$gate" --manifest-path lab/Cargo.toml
+              invocation cc "$ar" -q --manifest-path lab/Cargo.toml | check 0 env CC_aarch64_apple_darwin=cc "$gate" --manifest-path lab/Cargo.toml
             done
             printf '%s\0' unset unset cc -target aarch64-macos | check 0 ${tools.cc}
             printf '%s\0' unset unset cc -target aarch64-macos -mmacosx-version-min=11 -I 'a b' "" -- -arch | check 0 ${tools.cc} -arch arm64 --target=x -mmacosx-version-min=11 -I 'a b' -arch arm64 --target=y "" -- -arch

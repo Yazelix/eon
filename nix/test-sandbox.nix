@@ -17,27 +17,53 @@
 { pkgs, rustToolchain }:
 let
   testTools = import ./test-tools.nix { inherit pkgs; };
+  orbitPrebuild = runner: envPrefix: ''
+    # Eon Runtime's lease tests run the Orbit at ORBIT_BIN: this workspace's,
+    # unless the caller names another.
+    if [ -z "''${ORBIT_BIN:-}" ]; then
+      orbit_q=(-q); [ "''${EON_TEST_VERBOSE:-0}" != 1 ] || orbit_q=()
+      ${runner} cargo build --locked --offline "''${orbit_q[@]}" --package eon-orbit
+      target=''${CARGO_TARGET_DIR:-''${CARGO_BUILD_TARGET_DIR:-target}}
+      case $target in /*) ;; *) target=$root/$target ;; esac
+      environment+=(${envPrefix}"$target/debug/eon-orbit")
+    fi
+  '';
   tests = runner: installer: ''
+    cq=(--cargo-quiet); sl=(); doc=(-q)
+    if [ "''${EON_TEST_VERBOSE:-0}" = 1 ]; then cq=(); sl=(--status-level pass); doc=(); fi
     case "''${1:-}" in
       list)
         shift
-        ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest list --locked --offline "$@"
+        for arg in "$@"; do case $arg in --) break ;; --cargo-quiet | --cargo-verbose) cq=(); break ;; esac; done
+        ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest list --locked --offline "''${cq[@]}" "$@"
         ;;
       --doc)
-        ${runner} cargo test --locked --offline "$@"
+        for arg in "$@"; do
+          case $arg in
+            --) break ;;
+            --quiet | --verbose) doc=() ;;
+            -[!-]*)
+              f=''${arg#-}; pre=''${f%%[pFjZ]*}
+              case $pre in *[vq]*) doc=() ;; esac ;;
+          esac
+        done
+        ${runner} cargo test --locked --offline "''${doc[@]}" "$@"
         ;;
       *)
         if [ "$#" -gt 0 ]; then
           no_fail_fast=
-          for arg in "$@"; do case $arg in --) break ;; --no-fail-fast | --nff | --fail-fast | --ff | --max-fail | --max-fail=* | --no-run) no_fail_fast=1; break ;; esac; done
+          for arg in "$@"; do case $arg in
+            --) break ;; --no-fail-fast | --nff | --fail-fast | --ff | --max-fail | --max-fail=*) no_fail_fast=1 ;;
+            --no-run) no_fail_fast=1; sl=() ;; --cargo-quiet | --cargo-verbose) cq=() ;; --status-level | --status-level=*) sl=() ;;
+          esac; done
           if [ -z "$no_fail_fast" ]; then set -- --no-fail-fast "$@"; fi
-          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline "$@"
+          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline "''${cq[@]}" "''${sl[@]}" "$@"
         else
-          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --no-fail-fast --workspace
-          ${runner} cargo test --locked --offline --workspace --doc
-          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --manifest-path lab/Cargo.toml -p mac-proof -E 'test(=run::macos_tests::tests::linux_only_list_matches_this_workspace)'
+          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline "''${cq[@]}" "''${sl[@]}" --no-fail-fast --workspace
+          ${runner} cargo test --locked --offline "''${doc[@]}" --workspace --doc
+          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline "''${cq[@]}" "''${sl[@]}" --manifest-path lab/Cargo.toml -p mac-proof -E 'test(=run::macos_tests::tests::linux_only_list_matches_this_workspace)'
           ${pkgs.lib.optionalString installer ''
-            ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --no-fail-fast --manifest-path installer/Cargo.toml
+            ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline "''${cq[@]}" "''${sl[@]}" --no-fail-fast --manifest-path installer/Cargo.toml
           ''}
         fi
         ;;
@@ -127,17 +153,7 @@ let
       env -i "''${environment[@]}" "$@"
     }
 
-    # Eon Runtime's lease tests run the Orbit at ORBIT_BIN: this workspace's,
-    # unless the caller names another.
-    if [ -z "''${ORBIT_BIN:-}" ]; then
-      isolated cargo build --locked --offline --package eon-orbit
-      target=''${CARGO_TARGET_DIR:-''${CARGO_BUILD_TARGET_DIR:-target}}
-      case $target in
-        /*) ;;
-        *) target=$root/$target ;;
-      esac
-      environment+=(ORBIT_BIN="$target/debug/eon-orbit")
-    fi
+    ${orbitPrebuild "isolated" "ORBIT_BIN="}
 
     ${tests "isolated" false}
   '';
@@ -334,17 +350,7 @@ let
     probe_mounts=()
     hidden=("''${host_hidden[@]}")
 
-    # Eon Runtime's lease tests run the Orbit at ORBIT_BIN: this workspace's,
-    # unless the caller names another.
-    if [ -z "''${ORBIT_BIN:-}" ]; then
-      sandbox cargo build --locked --offline --package eon-orbit
-      target=''${CARGO_TARGET_DIR:-''${CARGO_BUILD_TARGET_DIR:-target}}
-      case $target in
-        /*) ;;
-        *) target=$root/$target ;;
-      esac
-      environment+=(--setenv ORBIT_BIN "$target/debug/eon-orbit")
-    fi
+    ${orbitPrebuild "sandbox" "--setenv ORBIT_BIN "}
 
     ${tests "sandbox" true}
   '' else macos;
@@ -395,23 +401,32 @@ let
       ${tests "emit" false}
     }
     check() {
-      local name=$1 inject=$2 got="$work/argv.got" want="$work/argv.want"
+      local name=$1 flags=$2 got="$work/argv.got" want="$work/argv.want"
       shift 2
       forward "$@" > "$got"
       local -a expected=("${testTools.cargoNextest}/bin/cargo-nextest" nextest run --locked --offline)
-      if [ "$inject" = 1 ]; then expected+=(--no-fail-fast); fi
+      [ "''${1:-}" != --doc ] || expected=(cargo test --locked --offline)
+      if [ "''${1:-}" = list ]; then expected[2]=list; shift; fi
+      if [ -n "$flags" ]; then read -ra extra <<< "$flags"; expected+=("''${extra[@]}"); fi
       printf '%s\0' "''${expected[@]}" "$@" > "$want"
       cmp "$want" "$got" || { echo "FAIL [$name]: argv mismatch" >&2; exit 1; }
     }
-    check default 1 -p foo
-    check caller_nff 0 --no-fail-fast -p foo
-    check caller_ff 0 --fail-fast -p foo
-    check caller_ff_alias 0 --ff -p foo
-    check max_fail 0 --max-fail 1 -p foo
-    check max_fail_eq 0 --max-fail=1 -p foo
-    check nff_alias 0 --nff -p foo
-    check no_run 0 --no-run -p foo
-    check after_dashdash 1 -- --fail-fast
+    check default "--cargo-quiet --no-fail-fast" -p foo
+    for f in --no-fail-fast --fail-fast --ff --nff --no-run --max-fail=1; do check "c_$f" "--cargo-quiet" "$f" -p foo; done
+    check max_fail "--cargo-quiet" --max-fail 1 -p foo
+    check after_dashdash "--cargo-quiet --no-fail-fast" -- --fail-fast
+    check cargo_verbose "--no-fail-fast" --cargo-verbose -p foo
+    check list_default "--cargo-quiet" list -p foo
+    check list_quiet "" list --cargo-quiet -p foo
+    check list_verbose "" list --cargo-verbose -p foo
+    EON_TEST_VERBOSE=1 check verbose "--status-level pass --no-fail-fast" -p foo
+    EON_TEST_VERBOSE=1 check verbose_sl "--no-fail-fast" --status-level fail -p foo
+    EON_TEST_VERBOSE=1 check verbose_no_run "" --no-run -p foo
+    check doc_default "-q" --doc -p foo
+    for f in -v -rv -rq; do check "doc_$f" "" --doc "$f" -p foo; done
+    check doc_pvenus "-q" --doc -pvenus
+    check doc_after_dd "-q" --doc -- -v
+    EON_TEST_VERBOSE=1 check doc_verbose "" --doc -p foo
     run_row() {
       local name=$1 want_rc=$2 want_ctr=$3 rc=0
       shift 3
