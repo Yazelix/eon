@@ -63,15 +63,22 @@ No inventory or binary is modified.
 
 ## Renew dependency evidence
 
+Any change to resolved Cargo features or dependencies can move a producer's
+`graph_sha256`. `archive-source-check` and `archive-notice-check` then fail
+with `Rust audit exception does not match dependency context`. Renew the
+dependency evidence when that happens.
+
 Inspect the candidate. Compare its canonical graphs with the preceding accepted
 candidate. For each changed context,
 repeat the vendor/feature-selected Cargo tree and actual build-log checks described
 in `nix/notices/audit-evidence.md`; confirm every excepted identity remains a host
 or unselected over-report. Update those evidence sections when necessary.
 
-Set `INPUT` to the realized notice-input JSON file the candidate used (the
-`generate` command in its notice derivation names it). Then propose keys with
-the same Rust tool:
+Set `TOOL` to the `archive-notices` binary built above, or substitute
+`nix develop -c cargo run --locked -q -p archive-notices --` for `"$TOOL"` in the commands.
+Set `INPUT` to the realized notice input from `nix build .#archive-notice-inputs`
+(its `result` file, or the path `--no-link --print-out-paths` prints). Then
+propose keys with that binary:
 
 ```sh
 "$TOOL" propose-audit-renewal nix/notices/audit-exceptions.json \
