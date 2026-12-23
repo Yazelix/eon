@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Builds the Bend worker (docs/HOST.md): bun runs the pinned Bend compiler
+//! Builds the Bend worker (docs/HOST.md): the bun at `BEND_BUN` runs the pinned Bend compiler
 //! from `BEND_SOURCE_DIR`, which turns src/main.bend into C, and the clang
 //! at `BEND_CLANG` compiles that C. The host runs the worker from its package's libexec, or
 //! else this build's copy, at `ORBIT_BUILT_WORKER` (src/main.rs).
@@ -16,6 +16,7 @@ fn run(command: &mut Command) {
 
 fn main() {
     println!("cargo::rerun-if-env-changed=BEND_SOURCE_DIR");
+    println!("cargo::rerun-if-env-changed=BEND_BUN");
     println!("cargo::rerun-if-env-changed=BEND_CLANG");
     let source = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src");
     for entry in fs::read_dir(&source).expect("read src") {
@@ -34,13 +35,15 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let c = out.join("eon-orbit-worker.c");
     let worker = out.join("eon-orbit-worker");
-    run(Command::new("bun")
-        .env("BEND_NO_TELEMETRY", "1")
-        .arg(bend.join("bend2/main.ts"))
-        .arg("main.bend")
-        .arg("-o")
-        .arg(&c)
-        .current_dir(&source));
+    run(Command::new(
+        env::var_os("BEND_BUN").expect("BEND_BUN must name bun, as the dev shell sets it"),
+    )
+    .env("BEND_NO_TELEMETRY", "1")
+    .arg(bend.join("bend2/main.ts"))
+    .arg("main.bend")
+    .arg("-o")
+    .arg(&c)
+    .current_dir(&source));
     let mut clang = Command::new(
         env::var_os("BEND_CLANG").expect("BEND_CLANG must name clang, as the dev shell sets it"),
     );

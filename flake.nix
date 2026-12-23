@@ -467,12 +467,14 @@
               '';
             };
 
-          # orbit/build.rs runs the pinned Bend compiler and compiles its C with this
-          # clang, named rather than put on PATH so it never becomes the dev shell's
-          # cc. Without BEND_NO_TELEMETRY the compiler contacts bend-lang.com once a
-          # day and writes ~/.bend. Orbit's package and the dev shell share this.
+          # orbit/build.rs runs the pinned Bend compiler with this bun and compiles its C
+          # with this clang, named rather than read from PATH so clang never becomes the dev
+          # shell's cc and both are keyed build inputs. Without BEND_NO_TELEMETRY the
+          # compiler contacts bend-lang.com once a day and writes ~/.bend. Orbit's package
+          # and the dev shell share this.
           bendBuildEnv = {
             BEND_SOURCE_DIR = bend;
+            BEND_BUN = "${pkgs.bun}/bin/bun";
             BEND_CLANG = "${pkgs.clang}/bin/clang";
             BEND_NO_TELEMETRY = "1";
           };
@@ -602,12 +604,11 @@
                 "real_pty"
               ];
               nativeBuildInputs = [
-                pkgs.bun
                 pkgs.ncurses
                 pkgs.pkg-config
               ];
               buildInputs = [ libghosttyVt ];
-              inherit (bendBuildEnv) BEND_SOURCE_DIR BEND_CLANG BEND_NO_TELEMETRY;
+              inherit (bendBuildEnv) BEND_SOURCE_DIR BEND_BUN BEND_CLANG BEND_NO_TELEMETRY;
               postInstall = ''
                 mapfile -t workers < <(find target -type f -path '*/release/build/${workspacePackages.orbit}/*/out/${workspacePackages.orbit}-worker')
                 mapfile -t realPty < <(find target -type f -path '*/release/build/${workspacePackages.orbit}/*/out/real_pty-*' -perm -u+x)
@@ -2312,7 +2313,7 @@
                 bv
               ];
               buildInputs = venusBuildInputs ++ [ libghosttyVt ];
-              inherit (bendBuildEnv) BEND_SOURCE_DIR BEND_CLANG BEND_NO_TELEMETRY;
+              inherit (bendBuildEnv) BEND_SOURCE_DIR BEND_BUN BEND_CLANG BEND_NO_TELEMETRY;
               CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
               # In nix develop, $out is $PWD/outputs/out, so stdenv's self-rpath puts a
               # writable checkout path first in RUNPATH and breaks cross-worktree caching.
