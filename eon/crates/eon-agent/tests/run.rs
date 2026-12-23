@@ -138,6 +138,15 @@ fn wait_for(path: &Path) -> String {
     }
 }
 
+/// Whether `path` appears within 60 seconds.
+fn wait_for_file(path: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !path.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    path.exists()
+}
+
 #[test]
 #[ignore = "needs a systemd user manager; see DEVELOPMENT.md"]
 fn stdin_is_null_or_the_brief_never_rotas_own() {
@@ -371,25 +380,61 @@ fn leader_exit_stops_leftover_workers() {
     assert_workers_gone(&f);
 }
 
+/// A spawned `rota` with its go-ahead: dropping it releases the run and waits for `rota`.
+struct Running(std::process::Child, PathBuf);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.1, "");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !matches!(self.0.try_wait(), Ok(Some(_)) | Err(_)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 #[ignore = "needs a systemd user manager; see DEVELOPMENT.md"]
 fn grace_applies_to_every_worker() {
     // On SIGTERM the worker ignores further TERMs, says so, and waits for the test's go-ahead
-    // before it saves. rota must still be waiting for it a second later.
-    let command = r#"["sh", "-c", "(trap 'trap \"\" TERM; touch \"$0.term\"; while [ ! -e \"$0.go\" ]; do sleep 0.05; done; echo saved > \"$0\"; exit 0' TERM; while :; do sleep 0.1; done) & sleep 30", "{report}"]"#;
+    // before it saves. rota must still be waiting for it a second later. The shell and worker
+    // also exit once the fixture's run directory disappears.
+    let command = r#"["sh", "-c", "(trap 'trap \"\" TERM; touch \"$0.term\"; while [ ! -e \"$0.go\" ] && [ -d \"${0%/*}\" ]; do sleep 0.05; done; [ -d \"${0%/*}\" ] && echo saved > \"$0\"; exit 0' TERM; while [ -d \"${0%/*}\" ]; do sleep 0.1; done) & sleep 30", "{report}"]"#;
     let f = fixture("", "", &run_table("brief", command));
-    let mut child = spawn_rota(&f, &["--name", "t", "--timeout", "1s"]);
     let report = f.dir.join("state/runs/t-1/report.md");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !report.with_extension("md.term").exists() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(report.with_extension("md.term").exists(), "no SIGTERM");
+    let term = report.with_extension("md.term");
+    let args = ["--name", "t", "--timeout", "1s"];
+    let mut child = Running(spawn_rota(&f, &args), report.with_extension("md.go"));
+    assert!(wait_for_file(&term), "no SIGTERM");
     thread::sleep(Duration::from_secs(1));
-    assert_eq!(child.try_wait().unwrap(), None, "rota left the grace early");
+    assert_eq!(
+        child.0.try_wait().unwrap(),
+        None,
+        "rota left the grace early"
+    );
     fs::write(report.with_extension("md.go"), "").unwrap();
-    assert_eq!(exit_within_a_minute(&mut child), Some(124));
-    assert_eq!(fs::read_to_string(report).unwrap(), "saved\n");
+    assert_eq!(exit_within_a_minute(&mut child.0), Some(124));
+    assert_eq!(fs::read_to_string(&report).unwrap(), "saved\n");
+    let json = record(&f, "t-1");
+    assert!(gone(&json["pid"].to_string()));
+    assert!(scope_empty(json["unit"].as_str().unwrap()));
+    // A panic after SIGTERM and before the go-ahead must also reap the scope and child.
+    let f = fixture("", "", &run_table("brief", command));
+    let report = f.dir.join("state/runs/t-1/report.md");
+    let term = report.with_extension("md.term");
+    let child = Running(spawn_rota(&f, &args), report.with_extension("md.go"));
+    assert!(wait_for_file(&term), "no SIGTERM");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _child = child;
+        panic!("simulated failure after SIGTERM");
+    }));
+    assert!(result.is_err());
+    let json = record(&f, "t-1");
+    assert!(gone_within(&json["rota_pid"].to_string(), Duration::ZERO));
+    assert!(gone(&json["pid"].to_string()));
+    assert!(scope_empty(json["unit"].as_str().unwrap()));
 }
 
 #[test]
