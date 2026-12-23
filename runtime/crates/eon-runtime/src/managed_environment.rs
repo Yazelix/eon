@@ -6,8 +6,9 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
+    iter,
     ops::RangeInclusive,
-    os::unix::{ffi::OsStrExt, process::CommandExt},
+    os::unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -1433,6 +1434,8 @@ pub struct ManagedPrograms {
     pub nu_vendor_autoload: Option<PathBuf>,
     pub bash_rc: Option<PathBuf>,
     pub shell_bin: Option<PathBuf>,
+    /// The bundled Atuin's directory, last on the terminal PATH so the host's Atuin wins.
+    pub atuin_fallback_bin: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1595,7 +1598,7 @@ fn prepare_editor(
     } else {
         None
     };
-    argv[0] = popup_executable(&argv[0], programs.shell_bin.as_deref(), directory)?
+    argv[0] = popup_executable(&argv[0], programs, directory)?
         .ok_or_else(|| {
             format!(
                 "executable {:?} is unavailable on Eon's terminal PATH",
@@ -2193,7 +2196,7 @@ pub(crate) fn prepare_popup_command(
             }
             for candidate in defaults.agent_commands {
                 let argv = candidate.iter().map(OsString::from).collect::<Vec<_>>();
-                if popup_executable(&argv[0], programs.shell_bin.as_deref(), directory)?.is_some() {
+                if popup_executable(&argv[0], programs, directory)?.is_some() {
                     return Ok(PreparedCommand {
                         argv,
                         listener: None,
@@ -2203,7 +2206,7 @@ pub(crate) fn prepare_popup_command(
             return Err("no supported Agent executable is available on Eon's terminal PATH (install one or set popups.agent.command)".into());
         }
     };
-    popup_executable(&argv[0], programs.shell_bin.as_deref(), directory)?.ok_or_else(|| {
+    popup_executable(&argv[0], programs, directory)?.ok_or_else(|| {
         format!(
             "executable {:?} is unavailable on Eon's terminal PATH",
             argv[0]
@@ -2217,10 +2220,10 @@ pub(crate) fn prepare_popup_command(
 
 fn popup_executable(
     program: &OsStr,
-    session_bin: Option<&Path>,
+    programs: &ManagedPrograms,
     directory: &Path,
 ) -> Result<Option<PathBuf>, String> {
-    let search_path = session_bin.map(session_path).transpose()?;
+    let search_path = session_path(programs)?;
     let program = Path::new(program);
     let executable = |path: &Path| {
         fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
@@ -2525,8 +2528,19 @@ fn read_user_manager(child: Child, timeout: Duration) -> Result<String, String> 
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub(crate) fn session_path(prefix: &Path) -> Result<OsString, String> {
-    prepend_path(prefix, env::var_os("PATH").as_deref(), "Eon terminal")
+/// The PATH of Eon's terminals: the session bin first and the Atuin fallback last. `None`
+/// without a session bin, which leaves the inherited PATH.
+pub(crate) fn session_path(programs: &ManagedPrograms) -> Result<Option<OsString>, String> {
+    let Some(bin) = &programs.shell_bin else {
+        return Ok(None);
+    };
+    let inherited = env::var_os("PATH");
+    managed_path(
+        bin,
+        programs.atuin_fallback_bin.as_deref(),
+        inherited.as_deref(),
+    )
+    .map(Some)
 }
 
 /// `quick` when the Files pair starts on quick search (EON-C18).
@@ -2665,11 +2679,8 @@ pub(crate) fn command(
         ] {
             command.env(format!("EON_SHELL_{name}"), if enabled { "1" } else { "0" });
         }
-        if let Some(bin) = &programs.shell_bin {
-            command.env(
-                "PATH",
-                prepend_path(bin, env::var_os("PATH").as_deref(), "managed shell")?,
-            );
+        if let Some(path) = session_path(programs)? {
+            command.env("PATH", path);
         }
     }
     command.args(arguments).env("EON_CONFIG_HOME", config);
@@ -2885,11 +2896,9 @@ pub fn diagnostic_configuration(inputs: &super::cli::Inputs) -> DiagnosticConfig
         let warnings = config_warnings(&config, path);
         let editor = editor_from_settings(config.editor.clone(), defaults);
         let editor_available = match (editor, env::current_dir()) {
-            (Ok(argv), Ok(directory)) => {
-                popup_executable(&argv[0], inputs.managed.shell_bin.as_deref(), &directory)
-                    .ok()
-                    .map(|path| path.is_some())
-            }
+            (Ok(argv), Ok(directory)) => popup_executable(&argv[0], &inputs.managed, &directory)
+                .ok()
+                .map(|path| path.is_some()),
             (Err(_), _) => Some(false),
             (_, Err(_)) => None,
         };
@@ -3071,15 +3080,34 @@ fn parse_configuration_text(source: &str, path: &Path) -> Result<EonConfig, Stri
         .map_err(|error: toml::de::Error| invalid_configuration_error(path, error))
 }
 
-fn prepend_path(prefix: &Path, path: Option<&OsStr>, owner: &str) -> Result<OsString, String> {
-    let mut paths = path
+/// `path` between `prefix` and `tail`, each there once. The tail leaves its earlier places under
+/// any absolute name, so a nested Eon never promotes it over the host's directories. A relative
+/// entry stays: it names another directory in the terminal than in this process.
+fn managed_path(
+    prefix: &Path,
+    tail: Option<&Path>,
+    path: Option<&OsStr>,
+) -> Result<OsString, String> {
+    let identity = |path: &Path| {
+        let metadata = fs::metadata(path).ok()?;
+        Some((metadata.dev(), metadata.ino()))
+    };
+    let tail_identity = tail.and_then(identity);
+    let inherited = path
         .map(env::split_paths)
         .into_iter()
         .flatten()
-        .filter(|path| path != prefix)
-        .collect::<Vec<_>>();
-    paths.insert(0, prefix.into());
-    env::join_paths(paths).map_err(|error| format!("cannot construct {owner} PATH: {error}"))
+        .filter(|path| {
+            path != prefix
+                && Some(path.as_path()) != tail
+                && (path.is_relative()
+                    || tail_identity.is_none()
+                    || identity(path) != tail_identity)
+        });
+    let paths = iter::once(prefix.to_path_buf())
+        .chain(inherited)
+        .chain(tail.map(Path::to_path_buf));
+    env::join_paths(paths).map_err(|error| format!("cannot construct Eon terminal PATH: {error}"))
 }
 
 #[cfg(test)]
@@ -3087,7 +3115,7 @@ mod tests {
     use super::{
         ALT, ManagedPrograms, ParsedConfig, PopupCommand, PopupDefinition, PopupKey, SHIFT,
         Shortcut, Tool, command as managed_command, desktop_locale_note, disk_path,
-        integration_mask, pair_launch_flags, prepare_popup_command, prepend_path, print_defaults,
+        integration_mask, managed_path, pair_launch_flags, prepare_popup_command, print_defaults,
         read_shell_config, read_user_manager, remove_agent_environment, remove_agent_session, tool,
         user_manager_command, user_manager_environment,
     };
@@ -5345,6 +5373,14 @@ label = "Browse"
             .argv,
             [OsString::from("path-tool")]
         );
+        // A popup finds the bundled Atuin in the fallback directory, as terminals do.
+        let with_fallback = ManagedPrograms {
+            atuin_fallback_bin: Some(launch.join("bin")),
+            ..with_bin("empty")
+        };
+        let command = PopupCommand::Argv(vec!["path-tool".into()]);
+        assert!(run(&command, &with_bin("empty"), &launch, &inputs.defaults).is_err());
+        assert!(run(&command, &with_fallback, &launch, &inputs.defaults).is_ok());
         assert!(
             run(
                 &PopupCommand::Argv(vec![path_tool.into_os_string()]),
@@ -5565,6 +5601,7 @@ label = "Browse"
             nu_vendor_autoload: Some("/managed/autoload".into()),
             bash_rc: Some("/managed/bashrc".into()),
             shell_bin: Some("/managed/bin".into()),
+            atuin_fallback_bin: None,
         };
         let config = Path::new("/private/eon");
         for (tool, program, removed_variables) in [
@@ -5739,6 +5776,7 @@ label = "Browse"
             nu_vendor_autoload: None,
             bash_rc: None,
             shell_bin: None,
+            atuin_fallback_bin: None,
         };
         let config = Path::new("/private/eon");
         for tool in [
@@ -5762,17 +5800,40 @@ label = "Browse"
 
     #[test]
     fn session_path_contains_one_managed_prefix() {
-        let path = prepend_path(
-            Path::new("/managed/bin"),
-            Some(OsStr::new("/managed/bin:/usr/bin:/managed/bin")),
-            "test",
-        )
-        .unwrap();
-
-        assert_eq!(
-            std::env::split_paths(&path).collect::<Vec<_>>(),
-            ["/managed/bin", "/usr/bin"].map(PathBuf::from)
-        );
+        let root = TempDir::new();
+        let [tail, alias, other] = ["tail", "alias", "other"].map(|name| root.join(name));
+        fs::create_dir(&tail).unwrap();
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&tail, &alias).unwrap();
+        let [tail, alias, other] = [tail, alias, other].map(|p| p.to_str().unwrap().to_owned());
+        // The tail from this process's directory, which a terminal elsewhere resolves differently.
+        let depth = std::env::current_dir().unwrap().components().count() - 1;
+        let relative = format!("{}{}", "../".repeat(depth), &tail[1..]);
+        assert!(Path::new(&relative).is_dir());
+        // An Eon inside Eon inherits both directories; a missing tail still goes last.
+        for (tail, path, expected) in [
+            (
+                None,
+                Some("/m/bin:/usr/bin:/m/bin".into()),
+                "/m/bin:/usr/bin".into(),
+            ),
+            (None, None, "/m/bin".into()),
+            (Some(&tail), None, format!("/m/bin:{tail}")),
+            (
+                Some(&tail),
+                Some(format!("{alias}:/m/bin:{relative}::{tail}/:{other}:")),
+                format!("/m/bin:{relative}::{other}::{tail}"),
+            ),
+            (
+                Some(&"/gone".into()),
+                Some("/missing:/gone:/usr/bin".into()),
+                "/m/bin:/missing:/usr/bin:/gone".into(),
+            ),
+        ] {
+            let path = path.as_deref().map(OsStr::new);
+            let joined = managed_path(Path::new("/m/bin"), tail.map(Path::new), path).unwrap();
+            assert_eq!(joined.to_str().unwrap(), expected, "{path:?}");
+        }
     }
 
     #[test]

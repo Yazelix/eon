@@ -3,9 +3,11 @@
 # to the session bin. Each file names managed tools and its sibling files
 # relative to its own location, so the tree holds no absolute store path and
 # its paths become opaque launch inputs.
-{ pkgs, starshipPackage, zoxidePackage, atuinPackage, carapacePackage }:
+# eonRust is Eon's unwrapped build, whose Atuin adapter pins the init scripts.
+{ pkgs, starshipPackage, zoxidePackage, atuinPackage, carapacePackage, eonRust }:
 let
-  # Files land in init/, so the session bin is ../../bin from each of them.
+  # Files land in init/, so the session bin is ../../bin from each of them, and
+  # the bundled Atuin's fallback directory is ../../atuin-fallback.
   shellInit = pkgs.runCommand "eon-shell-init" { } ''
     mkdir -p "$out"
     # Keep native config commands writable and notice configs created mid-session.
@@ -45,26 +47,13 @@ let
     for shell in nu bash; do
       HOME="$TMPDIR/home" XDG_CONFIG_HOME="$TMPDIR/config" \
         ${atuinPackage}/bin/atuin init "$shell" --disable-up-arrow --disable-ai \
-        > "$out/atuin-$shell"
+        > "$TMPDIR/atuin-$shell"
       ATUIN_NOBIND=1 HOME="$TMPDIR/home" XDG_CONFIG_HOME="$TMPDIR/config" \
         ${atuinPackage}/bin/atuin init "$shell" --disable-up-arrow --disable-ai \
-        > "$out/atuin-$shell-nobind"
-    done
-    for file in "$out"/atuin-nu "$out"/atuin-nu-nobind; do
-      # Keybinding commands run later in another scope, so embed the path.
-      substituteInPlace "$file" \
-        --replace-fail "'let output = (run-external atuin search'" \
-          '$"let output = \(run-external ($_eon_atuin | to nuon) search"' \
-        --replace-fail "'(run-external atuin search'" \
-          '$"\(run-external ($_eon_atuin | to nuon) search"'
-      sed -E -i 's#\^?atuin (uuid|history|search)#^$_eon_atuin \1#g' "$file"
-    done
-    for file in "$out"/atuin-bash "$out"/atuin-bash-nobind; do
-      # The tmux popup reparses this string with sh.
-      substituteInPlace "$file" \
-        --replace-fail "ATUIN_QUERY='\$escaped_query' atuin search" \
-          "ATUIN_QUERY='\$escaped_query' \''${_eon_atuin@Q} search"
-      sed -E -i 's#atuin (uuid|history|search)#"$_eon_atuin" \1#g' "$file"
+        > "$TMPDIR/atuin-$shell-nobind"
+      for file in "atuin-$shell" "atuin-$shell-nobind"; do
+        ${eonRust}/bin/eon --eon-atuin-render "$shell" < "$TMPDIR/$file" > "$out/$file"
+      done
     done
 
     for shell in nushell bash; do
@@ -88,12 +77,13 @@ let
     for file in "$out"/*; do
       tool=''${file##*/}
       tool=''${tool%%-*}
+      if [[ $tool == atuin ]]; then bin=atuin-fallback; else bin=bin; fi
       case $file in
         *-bash | *-bash-nobind)
-          sed -i "1i _eon_$tool=\''${BASH_SOURCE[0]%/*}/../../bin/$tool" "$file"
+          sed -i "1i _eon_$tool=\''${BASH_SOURCE[0]%/*}/../../$bin/$tool" "$file"
           ;;
         *)
-          sed -i "1i const _eon_$tool = path self ../../bin/$tool" "$file"
+          sed -i "1i const _eon_$tool = path self ../../$bin/$tool" "$file"
           ;;
       esac
     done
@@ -108,6 +98,15 @@ let
     })
     alias clc = clip copy
     alias clp = clip paste
+    # Native configuration may have put directories after the bundled Atuin, so
+    # it goes last again. A PATH that dropped it stays without it.
+    const _eon_atuin_dir = path self ../../../atuin-fallback
+    do --env {
+      let tail = $_eon_atuin_dir | path expand
+      let path = $env.PATH? | default [] | split row (char esep)
+      let host = $path | where {|dir| ($dir | is-empty) or ($dir | path expand) != $tail }
+      if ($host | length) != ($path | length) { $env.PATH = ($host | append $_eon_atuin_dir) }
+    }
   '';
   nuStarship = pkgs.writeText "eon-nu-starship" ''
     let eon_prompt_is_default = {|prompt|
@@ -131,22 +130,47 @@ let
   nuZoxide = pkgs.writeText "eon-nu-zoxide" ''
     source ($_eon_shell_init | path join zoxide-nushell)
   '';
+  # The adapter prints a host Atuin's own init script, or exits 3 without one.
+  # As for mise below, a string hook parses that script before the first prompt,
+  # after every other hook. Nushell skips the hooks after one that does not
+  # parse, so the hook before it removes both: they run once, whatever happens.
   nuAtuinSnippet =
-    name: initializer:
-    pkgs.writeText name ''
-      if not (
+    bind: initializer:
+    pkgs.writeText "eon-nu-${initializer}" ''
+      let eon_atuin_inactive = {|| not (
         (scope commands | any {|command| $command.name == "_atuin_search_cmd" }) or
         ($env.config.keybindings? | default [] | any {|binding| ($binding.name? | default "") == "atuin" })
-      ) {
-        try {
-          source ($_eon_shell_init | path join ${initializer})
+      ) }
+      const _eon_adapter = path self ../../../../../bin/.eon-wrapped
+      if (do $eon_atuin_inactive) {
+        let init = try {
+          ^$_eon_adapter --eon-atuin-init nu ($_eon_atuin_dir | path join atuin) ${bind} | complete
         } catch {|error|
-          print --stderr $"eon: cannot initialize Atuin: ($error.msg)"
+          {exit_code: 1, stderr: $"eon: cannot initialize Atuin: ($error.msg)"}
+        }
+        if $init.exit_code == 3 {
+          try {
+            source ($_eon_shell_init | path join ${initializer})
+          } catch {|error|
+            print --stderr $"eon: cannot initialize Atuin: ($error.msg)"
+          }
+        } else if $init.exit_code != 0 {
+          print --stderr ($init.stderr | str trim)
+        } else {
+          $env.config.hooks.pre_prompt = ($env.config.hooks.pre_prompt? | default [] | append [
+            {eon_atuin: once, code: {||
+              $env.config.hooks.pre_prompt = (
+                $env.config.hooks.pre_prompt
+                | where {|hook| (try { $hook.eon_atuin? } catch { null }) != once }
+              )
+            }}
+            {eon_atuin: once, condition: $eon_atuin_inactive, code: $init.stdout}
+          ])
         }
       }
     '';
-  nuAtuin = nuAtuinSnippet "eon-nu-atuin" "atuin-nu";
-  nuAtuinNoBind = nuAtuinSnippet "eon-nu-atuin-nobind" "atuin-nu-nobind";
+  nuAtuin = nuAtuinSnippet "bind" "atuin-nu";
+  nuAtuinNoBind = nuAtuinSnippet "nobind" "atuin-nu-nobind";
   nuCarapace = pkgs.writeText "eon-nu-carapace" ''
     if (($env.config.completions.external.completer? | default null) == null) {
       try {
@@ -190,11 +214,24 @@ let
       *":$_eon_bin:"*) ;;
       *) export PATH="$_eon_bin:$PATH" ;;
     esac
+    _eon_tail=''${_eon_bin%/*}/atuin-fallback
+    case ":$PATH:" in
+      *":$_eon_tail:"*) ;;
+      *) PATH=$PATH:$_eon_tail ;;
+    esac
     _eon_default_ps1=$PS1
     _eon_default_ps2=$PS2
     if [[ -r ~/.bashrc ]]; then
       source ~/.bashrc
     fi
+    # Native configuration may have put directories after the bundled Atuin, so
+    # it goes last again. A PATH that dropped it stays without it.
+    _eon_rest=''${PATH-}: _eon_path=
+    while [[ -n $_eon_rest ]]; do
+      _eon_entry=''${_eon_rest%%:*} _eon_rest=''${_eon_rest#*:}
+      [[ -n $_eon_entry && $_eon_entry -ef $_eon_tail ]] || _eon_path+=$_eon_entry:
+    done
+    [[ $_eon_path == "''${PATH-}:" ]] || PATH=$_eon_path$_eon_tail
     if [[ $EON_SHELL_STARSHIP == 1 && $PS1 == "$_eon_default_ps1" \
         && $PS2 == "$_eon_default_ps2" && -z ''${PROMPT_COMMAND[*]-} ]] \
       && ! declare -F starship_precmd >/dev/null; then
@@ -204,10 +241,15 @@ let
       source "$_eon_shell_init/zoxide-bash" || printf '%s\n' 'eon: cannot initialize Zoxide' >&2
     fi
     if [[ $EON_SHELL_ATUIN == 1 ]] && ! declare -F __atuin_history >/dev/null; then
-      if [[ -n ''${ATUIN_NOBIND+x} ]]; then
-        source "$_eon_shell_init/atuin-bash-nobind" || printf '%s\n' 'eon: cannot initialize Atuin' >&2
-      else
-        source "$_eon_shell_init/atuin-bash" || printf '%s\n' 'eon: cannot initialize Atuin' >&2
+      # The adapter prints a host Atuin's own init script, exits 3 without one,
+      # and reports any other failure itself. Native configuration may have left
+      # PATH unexported or unset, so the adapter gets the one this shell uses.
+      if _eon_init=$(PATH=''${PATH-} "$_eon_shell_init/../../../../bin/.eon-wrapped" --eon-atuin-init bash \
+          "$_eon_shell_init/../../atuin-fallback/atuin" "''${ATUIN_NOBIND+no}bind"); then
+        eval "$_eon_init" || printf '%s\n' 'eon: cannot initialize Atuin' >&2
+      elif [[ $? == 3 ]]; then
+        source "$_eon_shell_init/atuin-bash''${ATUIN_NOBIND+-nobind}" \
+          || printf '%s\n' 'eon: cannot initialize Atuin' >&2
       fi
     fi
     if [[ $EON_SHELL_CARAPACE == 1 ]] && ! declare -F _carapace_completer >/dev/null; then
@@ -276,7 +318,8 @@ let
       fi
     fi
     unset -f _eon_has_command_marks
-    unset _eon_bin _eon_shell_init _eon_default_ps1 _eon_default_ps2 _eon_mise
+    unset _eon_bin _eon_tail _eon_rest _eon_path _eon_entry _eon_init
+    unset _eon_shell_init _eon_default_ps1 _eon_default_ps2 _eon_mise
   '';
 
   shellTree = pkgs.runCommand "eon-shell" { } ''

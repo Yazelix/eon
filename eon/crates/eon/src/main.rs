@@ -1,3 +1,4 @@
+mod atuin;
 mod doctor;
 mod launch;
 mod nova;
@@ -11,6 +12,11 @@ mod update;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    let arguments: Vec<_> = std::env::args_os().collect();
+    // Every managed shell with Atuin runs this at startup, so nothing else comes first.
+    if let Some(status) = atuin::dispatch(&arguments) {
+        return ExitCode::from(status);
+    }
     let launch = launch::capture();
     let app_venus = if cfg!(target_os = "macos") && launch.is_ok() {
         std::env::var_os("EON_LAUNCH_APP_VENUS")
@@ -25,7 +31,6 @@ fn main() -> ExitCode {
     unsafe {
         launch::clear_capture()
     };
-    let arguments: Vec<_> = std::env::args_os().collect();
     let product_cli = arguments.first().is_some_and(|program| {
         std::path::Path::new(program).file_name() == Some(std::ffi::OsStr::new("eon"))
             || (std::path::Path::new(program).file_name() != Some(std::ffi::OsStr::new("eonbase"))

@@ -1929,6 +1929,45 @@ environment apply from the first prompt. Eon skips it when mise is missing,
 fails, or your configuration already activates it, and `mise = false` turns
 it off. Eon never installs mise or trusts its configuration for you.
 
+Eon runs your own Atuin when your PATH has one. After your shell configuration
+loads, managed Nushell and Bash take the first `atuin` executable on PATH and
+use that program and its own `atuin init` output for history and search. Eon's
+bundled Atuin is only a fallback, last on PATH, so a plain `atuin sync` or an
+Eon terminal that runs `atuin` directly also reaches yours first. An Atuin that
+only Eon's mise activation provides is the exception. It is not on PATH yet
+when Eon chooses, so the bundled one records history while a plain `atuin` runs
+yours, and two versions share one history database. Activate mise in your own
+shell configuration to have yours used for both.
+
+Eon supports Atuin 18.2.0 or later. If yours fails, takes longer than one
+second, or prints an init script that Eon does not recognize, the shell starts
+with a warning and without Eon's Atuin integration, and Eon does not open your
+history with the bundled version instead. In Bash, Atuin versions that do not
+bundle `bash-preexec`, 18.16.1 included, record history only beside
+`bash-preexec` or ble.sh, which your own configuration must load. Without one, nothing is recorded and no
+warning appears. Atuin 18.23.0 and 18.24.8 record without either. If you load
+`bash-preexec` 0.6.0 yourself, the first command of a shell is not recorded.
+
+A running shell keeps the Atuin it started with. Eon leaves the up arrow and
+Atuin's AI keys unbound, and `ATUIN_NOBIND` drops Ctrl+R as well. Where Eon
+starts your Atuin in a managed shell, it keeps it from starting its PTY proxy,
+which would replace that shell. Atuin 18.19 to 18.21 cannot be stopped this
+way, so Eon refuses them while `pty_proxy.enabled` is on. `atuin = false` turns
+the integration off and leaves the `atuin` command available.
+
+With Nix, `atuinPackage` replaces the bundled fallback:
+
+```nix
+inputs.eon.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
+  atuinPackage = pkgs.atuin;
+}
+```
+
+The `no-helix` package takes the same argument. Eon builds such a package
+locally, and `eon versions` marks its Atuin as `local-override`.
+`eon update --install` does not replace it, so update it through the Nix
+configuration that sets it.
+
 When Eon activates Starship in `eon-nu` or `eon-bash`, its prompt omits the
 leading blank line unless you have your own Starship config. Each prompt call
 uses a packaged config containing only `add_newline = false` when

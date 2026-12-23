@@ -2849,8 +2849,8 @@ fn orbit_command(
     if let Some(tab) = tab {
         orbit_command.env(TAB_VARIABLE, tab);
     }
-    if let Some(session_bin) = &inputs.managed.shell_bin {
-        orbit_command.env("PATH", managed_environment::session_path(session_bin)?);
+    if let Some(path) = managed_environment::session_path(&inputs.managed)? {
+        orbit_command.env("PATH", path);
     }
     let shell = if child.is_empty() {
         managed_environment::shell_command(config, &inputs.defaults, log)?

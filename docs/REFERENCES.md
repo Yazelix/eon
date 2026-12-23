@@ -354,6 +354,9 @@ busy popup. The Runtime invariant and installed journey check both outcomes.
   18.16.1](https://github.com/atuinsh/atuin/tree/671f96b60dac49d1d2de73cc0812986a5e22ce7b),
   or [Carapace
   1.6.3](https://github.com/carapace-sh/carapace-bin/tree/e4ed2a5ae661848b228224ad7edb20ea678d33d4).
+  For the init scripts that Eon rewrites, read Atuin's
+  [Bash template](https://github.com/atuinsh/atuin/blob/671f96b60dac49d1d2de73cc0812986a5e22ce7b/crates/atuin/src/shell/atuin.bash)
+  and [Nushell template](https://github.com/atuinsh/atuin/blob/671f96b60dac49d1d2de73cc0812986a5e22ce7b/crates/atuin/src/shell/atuin.nu).
 - **Read additionally only if:** Read [Nova startup at
   `f1beb34f`](https://github.com/Yazelix/nova/tree/f1beb34fe6060cfa2c0201d7f8095f6ef707f467)
   only when comparing cross-shell activation shape.

@@ -6,15 +6,21 @@ use eon_runtime::{
 use eon_workspace_protocol::v52::{ALT, PopupGeometry, PopupKey, SHIFT, Shortcut};
 
 pub(crate) const RELEASE_STAGE: ReleaseStage = ReleaseStage::Beta;
+/// `VERSION FINGERPRINT` of a local composition's own Atuin; empty in the published product.
+const LOCAL_ATUIN: &str = env!("EON_LOCAL_ATUIN");
 
 pub(crate) fn inputs(launch: Result<eon_runtime::LaunchInputs, String>) -> Inputs {
     const MANIFEST: &str = include_str!("../../../../components/eon-v5.json");
     // The composition supplies its Helix here; without it, this build has none.
     let helix = nonempty_environment_path("EON_HX");
     let omitted: &[&str] = if helix.is_some() { &[] } else { &["helix"] };
+    let session_bin = nonempty_environment_path("EON_SESSION_BIN");
     let (component_report, composed_components) =
         match eon_manifest::version_reports(MANIFEST, omitted) {
-            Ok((whole, composed)) => (Ok(whole), Ok(composed)),
+            Ok((whole, composed)) => (
+                Ok(composed_atuin(&whole, LOCAL_ATUIN)),
+                Ok(composed_atuin(&composed, LOCAL_ATUIN)),
+            ),
             Err(error) => (Err(error.to_string()), Err(error.to_string())),
         };
     Inputs {
@@ -27,7 +33,7 @@ pub(crate) fn inputs(launch: Result<eon_runtime::LaunchInputs, String>) -> Input
         presentation_protocols: eon_manifest::presentation_protocols(MANIFEST)
             .map_err(|error| error.to_string()),
         composed_components,
-        assembly: env!("EON_WORKSPACE_DIGEST").as_bytes(),
+        assembly: concat!(env!("EON_WORKSPACE_DIGEST"), env!("EON_LOCAL_ATUIN")).as_bytes(),
         slot_policy: SlotPolicy {
             count: 2,
             default_class: SlotClass::Heavy,
@@ -251,9 +257,29 @@ pub(crate) fn inputs(launch: Result<eon_runtime::LaunchInputs, String>) -> Input
             lazygit: configured_program("EON_LAZYGIT", "lazygit"),
             nu_vendor_autoload: nonempty_environment_path("EON_NU_VENDOR_AUTOLOAD"),
             bash_rc: nonempty_environment_path("EON_BASH_RC"),
-            shell_bin: nonempty_environment_path("EON_SESSION_BIN"),
+            atuin_fallback_bin: session_bin.as_deref().and_then(atuin_fallback),
+            shell_bin: session_bin,
         },
     }
+}
+
+/// `report` with a local composition's Atuin in place of the manifest's pinned one (EON-C2).
+fn composed_atuin(report: &str, local: &str) -> String {
+    let pinned = report.lines().find(|line| line.starts_with("atuin "));
+    let (Some((version, fingerprint)), Some(pinned)) = (local.split_once(' '), pinned) else {
+        return report.into();
+    };
+    let target = pinned.rsplit(' ').next().unwrap_or_default();
+    let composed = format!("atuin {version} local-override-{fingerprint} {target}");
+    report.replacen(pinned, &composed, 1)
+}
+
+/// The directory beside the session bin that holds only the bundled Atuin (EON-C3).
+fn atuin_fallback(session_bin: &std::path::Path) -> Option<std::path::PathBuf> {
+    session_bin
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join("atuin-fallback"))
 }
 
 fn agent_popup_launch(
@@ -297,7 +323,44 @@ fn nonempty_environment_path(name: &str) -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{eon_icon, inputs};
+    use super::{atuin_fallback, composed_atuin, eon_icon, inputs};
+
+    #[test]
+    fn a_local_composition_reports_its_own_atuin() {
+        let (whole, composed) = eon_manifest::version_reports(
+            include_str!("../../../../components/eon-v5.json"),
+            &["helix"],
+        )
+        .unwrap();
+        let pinned = whole.lines().find(|line| line.starts_with("atuin "));
+        let pinned = pinned.unwrap();
+        let target = pinned.rsplit(' ').next().unwrap();
+        let local = format!("atuin 99.1.0-beta.2 local-override-abc123 {target}");
+        for report in [whole.as_str(), composed.as_str()] {
+            assert_eq!(composed_atuin(report, ""), report);
+            assert_eq!(
+                composed_atuin(report, "99.1.0-beta.2 abc123"),
+                report.replace(pinned, &local)
+            );
+        }
+    }
+
+    #[test]
+    fn the_atuin_fallback_needs_a_session_bin_with_a_parent() {
+        for (session_bin, fallback) in [
+            ("/e/libexec/eon/bin", Some("/e/libexec/eon/atuin-fallback")),
+            ("/bin", Some("/atuin-fallback")),
+            ("/", None),
+            ("bin", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                atuin_fallback(session_bin.as_ref()),
+                fallback.map(Into::into),
+                "{session_bin}"
+            );
+        }
+    }
 
     #[test]
     fn packaged_font_defaults_include_accelerando() {

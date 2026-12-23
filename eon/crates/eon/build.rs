@@ -40,6 +40,11 @@ fn main() {
         println!("cargo::rerun-if-changed={}", directory.display());
     }
     println!("cargo::rustc-env=EON_WORKSPACE_DIGEST={hash:032x}");
+    // `VERSION FINGERPRINT` of the Atuin that a local Nix composition bundles instead of the
+    // manifest's (EON-C2). It joins the assembly identity beside the source digest (EON-C3).
+    println!("cargo::rerun-if-env-changed=EON_LOCAL_ATUIN");
+    let local = env::var("EON_LOCAL_ATUIN").unwrap_or_default();
+    println!("cargo::rustc-env=EON_LOCAL_ATUIN={local}");
 }
 
 // Dot entries hold tool state, `target` holds build output, and symlinks and

@@ -1,4 +1,5 @@
-{ pkgs, system, package, helixPackage }:
+# attribute is the receipt's expected one, null for a local composition (EON-C41).
+{ pkgs, system, package, helixPackage, attribute }:
 let
   inherit (pkgs) lib;
   closure = pkgs.closureInfo { rootPaths = [ package ]; };
@@ -37,8 +38,9 @@ pkgs.runCommand "eon-no-helix-closure-check" { nativeBuildInputs = [ pkgs.jq ]; 
     exit 1
   fi
 
-  jq -e --arg system ${system} '
-    .platform == $system and .attribute == ("packages." + $system + ".no-helix")
+  jq -e --arg system ${system} --argjson attribute ${lib.escapeShellArg (builtins.toJSON attribute)} '
+    .platform == $system and .attribute == $attribute
+      and ($attribute != null or .revision == null)
   ' ${package}/share/eon-source-receipt.json
   touch "$out"
 ''

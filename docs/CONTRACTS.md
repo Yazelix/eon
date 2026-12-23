@@ -288,6 +288,8 @@ names its socket. CLI JSON names a session `session` and a terminal
 ## EON-C2 — One component compatibility graph
 
 - **Status:** Candidate; the pre-Bend baseline is candidate evidence.
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
+  `eon-0w5w1`: local Nix compositions with another Atuin.
 - **Consumer:** Every Eon distribution and runtime launch path.
 - **Trigger:** A product generation resolves or validates its component set.
 - **Result:** One versioned manifest defines component identity, compatibility,
@@ -297,6 +299,12 @@ names its socket. CLI JSON names a session `session` and a terminal
   components keep an exact Git revision; Anima is a pinned tool with one
   executable artifact. `eon versions` reports `workspace` as the revision of an
   in-tree component.
+  The published outputs use the exact manifest graph. An explicit local
+  Nix `atuinPackage` override may replace only the bundled Atuin artifact.
+  This local composition reports its selected Atuin version and local
+  artifact fingerprint in place of the pinned Atuin revision. Its build
+  identity distinguishes that artifact from the published composition.
+  Atuin's host-selected integration remains external to the graph.
 - **Important failures:** Unknown components, duplicate identities, incompatible
   protocol versions, malformed or missing external revisions, a revision on an
   in-tree component or on any requirement, invalid workspace paths, or
@@ -317,8 +325,11 @@ names its socket. CLI JSON names a session `session` and a terminal
     `removed_graph_fields_are_rejected`, `invalid_graphs_are_rejected` and
     `version_report_contains_identity_without_resolved_paths`; both Nix
     products build from the one graph.
+  - **Local Atuin (`eon-0w5w1`):** `a_local_composition_reports_its_own_atuin`
+    covers the reported version and fingerprint. The bead records both products
+    built with another Atuin on x86_64 Linux, each with its own build identity.
 - **Open proof:** Re-proof of EON-C2 on the beta candidate is pending under
-  eon-igae.7.5.
+  eon-igae.7.5. A local Atuin composition on native macOS (`eon-0w5w1`).
 
 ## EON-C3 — Distribution-neutral runtime inputs
 
@@ -327,6 +338,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   eon-overseer) by `eon-369s`: the Eon icon's image is an opaque input.
   Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-28737`: optional Anima playback fallback.
   Amended on 2026-12-01 (approved by eon-desk, item 2) by `eon-grp8v`: Reload's Nix store check.
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
+  `eon-0w5w1`: the Atuin fallback input and a local Atuin's fingerprint.
 - **Consumer:** Eon launch and every distribution channel.
 - **Trigger:** A channel supplies exact component artifacts to Eon.
 - **Result:** Eon receives explicit component paths, treats Nix store paths as
@@ -337,6 +350,13 @@ names its socket. CLI JSON names a session `session` and a terminal
   identity covers every regular file in the Eon build's source tree outside dot
   entries and `target` directories; in Nix, that is the in-tree workspace
   source set.
+  The workspace source digest remains a digest of workspace files. A local
+  Atuin composition additionally contributes its immutable artifact-selection
+  fingerprint to the supplied assembly identity. The published composition
+  uses the source digest alone. Product assembly derives `atuin-fallback`
+  as the sibling of the directory supplied by `EON_SESSION_BIN` and passes
+  it to Runtime as an opaque launch input. When `EON_SESSION_BIN` is absent,
+  empty, or has no nonempty parent, the fallback input is absent.
 - **Important failures:** Missing, non-executable, incompatible, or substituted
   required artifacts fail before accepted launch. If the pinned Anima cannot
   start or complete playback within its bound, Eon reports the failure and
@@ -348,6 +368,9 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Boundary:** Runtime code does not construct, persist, inspect, or derive
   identity from Nix store paths. As an exception, EON-C11 Reload checks that the requested Venus is a canonical, non-writable executable in `/nix/store`.
   The source digest reads workspace files, never store or profile paths.
+  The local artifact fingerprint is computed by Nix at composition time
+  and supplied as opaque metadata. Runtime and the source digest do not
+  inspect a derivation path to derive that fingerprint.
 - **Proof:** Candidate; mechanically verified at
   `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
   - **Qualification:** The evidence at
@@ -362,8 +385,13 @@ names its socket. CLI JSON names a session `session` and a terminal
     in-tree crates. For the icon image (`eon-369s`), the `default` check's
     image size assertion and the extended
     `version_badge_uses_supervising_product_and_visibility_at_each_launch`.
+  - **Atuin (`eon-0w5w1`):** `the_atuin_fallback_needs_a_session_bin_with_a_parent`
+    and `session_path_contains_one_managed_prefix` cover the fallback input.
+    `bundle-launch` starts both managed shells with it in relocated trees. The
+    bead records equal source digests and different build identities for the
+    published product and a local Atuin composition on x86_64 Linux.
 - **Open proof:** Re-proof of EON-C3 on the beta candidate is pending under
-  eon-igae.7.5.
+  eon-igae.7.5. A local Atuin composition on native macOS (`eon-0w5w1`).
 
 ## EON-C4 — Thin orchestrator ownership
 
@@ -466,6 +494,8 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 - **Status:** Candidate, pending re-proof in this repository (proven before
   consolidation for the manual and installed Linux slices).
+  Confirmed on 2026-12-21 by eon-desk for `eon-0w5w1`, with no change to this
+  text: a person's local `atuinPackage` composition is not a published channel.
 - **Consumer:** The Nix channel and any later approved distribution channel.
 - **Trigger:** A channel composes an Eon product artifact.
 - **Result:** Every channel consumes the same accepted EON-C2 component graph
@@ -1353,6 +1383,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   Amended on 2026-12-12 by `eon-zbsip` (approved under the owner's delegation,
   2026-12-12): string settings consumed by launch arguments, paths, or update
   targets reject decoded NUL bytes with the setting key and escaped value.
+  Amended on 2026-12-21 by `eon-0w5w1` (approved by eon-desk under Lucca's
+  delegation): the Atuin on the person's PATH comes before the bundled one.
+  On 2026-12-22 eon-desk also approved the exception for Atuin's PTY proxy.
 - **Consumer:** People and agents inspecting Eon configuration defaults and
   paths, checking configuration or importing Nova configuration, Eon terminals
   launched under Nushell or Bash,
@@ -1453,15 +1486,38 @@ names its socket. CLI JSON names a session `session` and a terminal
     Invalid arguments exit 2 with usage on stderr, or EON-C10's JSON error on stdout once `--json` is recognized under EON-C10. Other stdout write failures
     exit 1 with a diagnostic on stderr; a closed pipe keeps the exit status and
     prints no diagnostic. Consumers allow additional fields.
-  - Eon selects exact Nushell, Bash, Starship, Zoxide, fzf, Atuin, Carapace,
-    Helix, Yazi, and LazyGit artifacts. The `no-helix` product package selects
-    the same artifacts without Helix. It provides no `hx` or `eon-hx`, and
-    `hx` in its terminals is whatever the person's PATH holds.
+  - Eon selects exact Nushell, Bash, Starship, Zoxide, fzf, bundled Atuin,
+    Carapace, Helix, Yazi, and LazyGit artifacts for the published product.
+    The `no-helix` product package selects the same artifacts without Helix.
+    It provides no `hx` or `eon-hx`, and `hx` in its terminals is whatever
+    the person's PATH holds. A local Nix composition can replace the
+    bundled Atuin and its matching integration through `atuinPackage`.
+  - When Eon activates Atuin in managed Bash or Nushell, it selects the
+    first executable `atuin` in a nonempty PATH entry after native shell
+    configuration, excluding Eon's own session bin and fallback directory
+    (including directory aliases). If none is present it uses
+    the composition's bundled Atuin. Eon's history and search hooks use
+    the selected executable and compatible init script for that shell.
+    Host init failure or timeout warns and leaves Eon's Atuin integration
+    unavailable in that shell without trying the bundled client against
+    the same history database. Eon's activation disables up-arrow and AI
+    bindings, honors `ATUIN_NOBIND` and preserves existing user integration.
+    `shell.atuin = false` suppresses Eon's activation.
+  - The private terminal PATH places the bundled Atuin in a fallback-only
+    directory after the inherited PATH, including for arbitrary terminal
+    argv and plain `atuin` commands. Other managed commands retain their
+    existing prefix. Managed Bash after native `~/.bashrc` and Nushell
+    after native env/config and before user autoload relocate any existing
+    fallback entries to one tail entry, preserving their removal if native
+    configuration removed them. Native shell configuration can change
+    child PATH. The fallback PATH behavior is independent of Eon's Atuin
+    integration toggle.
   - Eon's packaged Helix is built without Steel, so no Steel file runs in it,
     whether from Eon's Helix config directory or from a repository's `.helix`
     directory.
-  - Stable `eon-*` commands expose managed shells and tools outside Eon; one
-    child-private PATH exposes accepted unprefixed names inside terminals.
+  - Stable `eon-*` commands expose managed shells and tools outside Eon. One
+    child-private PATH exposes accepted unprefixed names inside terminals, with
+    the Atuin fallback at its tail as specified above.
   - Configuration accepts one direct argv command and independent Starship,
     Zoxide, Atuin, Carapace, and mise booleans. Defaults are
     `command = ["eon-nu"]` and `true`; each new terminal rereads them without
@@ -1488,9 +1544,15 @@ names its socket. CLI JSON names a session `session` and a terminal
   - Managed shells load native user configuration before bounded Eon activation.
     Disabled integrations suppress only Eon's hook; existing prompts,
     completers, same-tool hooks, normal Starship discovery, and Atuin policy
-    remain child-owned.
-  - Nushell native user autoload remains last and its stock startup banner is
-    suppressed. When Eon activates Starship in `eon-nu` or `eon-bash`, each
+    remain child-owned. One exception: where Eon activates the selected Atuin in
+    a managed shell, it keeps that Atuin from starting its PTY proxy, because the
+    proxy would replace the managed shell. Eon does not change the configuration
+    of Atuin itself.
+  - Nushell native user autoload runs after Eon's vendor autoload and its stock
+    startup banner is suppressed. A selected host Atuin may finish activation
+    at the first interactive prompt, preserving an Atuin integration already
+    installed by native user autoload.
+    When Eon activates Starship in `eon-nu` or `eon-bash`, each
     prompt call uses a packaged config containing only `add_newline = false`
     if `STARSHIP_CONFIG` is unset and `$HOME/.config/starship.toml` is missing.
     This is rechecked each call; the fallback is never exported to the shell
@@ -1632,6 +1694,17 @@ names its socket. CLI JSON names a session `session` and a terminal
     outside a REPL. The bead records an installed observation of a real mise
     in an isolated Eon terminal, on x86_64 Linux with
     `/nix/store/qj5qz9z5jkjbsqsvvnq63cxnzpdbw7a2-eon-0.1.1`.
+  - **Atuin:** `eon-0w5w1` adds to `managed-command-path` a fake host Atuin
+    behind Eon's own directories, which owns the hooks and the plain command
+    in both shells, and which a disabled, existing or failed integration
+    leaves alone. Its Linux prompt scenarios record history and search calls
+    and one parse error for an init that Nushell rejects. Its `bash-proxy` and
+    `nu-proxy` scenarios run a real Atuin 18.24.8 with `pty_proxy.enabled` on:
+    the managed shell stays, history is recorded, and a child process gets no
+    `ATUIN_PTY_PROXY_FAILED`. `bundle-launch` runs the chosen Atuin's history
+    hook in relocated trees. The `atuin` unit tests cover the PATH scan and the
+    init rewrite. The bead records real Atuin 18.10.0, 18.23.0 and 18.24.8 as
+    host clients and the first-prompt latency on x86_64 Linux.
   - **Agent session:** `eon-geigu` adds
     `children_drop_the_launching_agent_session_and_keep_agent_settings`
     (every removed name, and kept settings and markers),
@@ -1712,6 +1785,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   `clip copy`, the aliases and `wl-paste`. Agent session (`eon-geigu`): a
   Claude Code started in such a terminal shows no transcript-saving warning.
   No Steel (`eon-xodrj.3`): no real Helix run on macOS.
+  Atuin (`eon-0w5w1`): a host Atuin at a real macOS prompt, and an installed
+  Eon terminal on either platform.
   Re-proof of EON-C9 on the beta candidate is pending under eon-igae.7.5;
   retired shell evidence does not cover the current managed shells.
 
@@ -8021,6 +8096,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   `eon-9ef7p.2`: ORB-C19's standalone Orbit interfaces are experimental. User
   value: outside apps can embed Orbit on a named tier. Cost of this amendment:
   documentation only.
+  Confirmed on 2026-12-21 by eon-desk for `eon-0w5w1`, with no change to this
+  text: running the person's own Atuin first fixes a bug and keeps the meaning
+  of `shell.atuin`, and the `atuinPackage` argument is an addition.
 - **Consumer:** People, scripts and agents that use Eon 0.x on x86_64 Linux on
   native Wayland and upgrade or roll back within 0.x.
 - **Trigger:** Installing a later 0.x release over an earlier one at or above
@@ -9568,6 +9646,8 @@ reference to existing pane creation, not by the unapproved targeting beads.
   Amended on 2026-12-12 by `eon-zbsip` (approved under the owner's delegation,
   2026-12-12): `updates.*` settings reject decoded NUL bytes with
   `invalid-configuration`.
+  Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by
+  `eon-0w5w1`: the receipt of a local Atuin composition.
   Amended on 2026-12-21 (approved by eon-desk [eon-strict-identity]) by
   `eon-nxbqb`: the official repository is `eonterm/eon` only. Entries from
   before the transfer need one manual re-selection.
@@ -9781,6 +9861,10 @@ reference to existing pane creation, not by the unapproved targeting beads.
     registry, baked-in channel or store-path source identity. Unknown receipt
     versions/malformed receipts refuse automatic installation without an
     old-version decoder or migration.
+  An explicit noncanonical local Atuin composition records null revision
+  and null attribute alongside its actual build identity. A managed update
+  cannot establish automatic Install eligibility for that local composition
+  from the published package's receipt or locked flake reference.
 - **JSON and exits:** With `--json`, emit one final object to stdout;
   progress and manager diagnostics are text on stderr. Human output reports
   the same facts. The object has `schema_version: 1` and these fields:
@@ -9920,6 +10004,9 @@ reference to existing pane creation, not by the unapproved targeting beads.
   fixes had only focused checks. `eon-update-button-f10d1.3` summarises the
   results.
   Prefix and native macOS Install/HTTPS proof remain open.
+  Local Atuin (`eon-0w5w1`): the no-Helix closure check requires null revision
+  and attribute in such a composition's receipt, and the bead records both
+  products' receipts and a refused managed update on x86_64 Linux.
 - **Open proof:** Cheapest falsifiers for the clauses above:
   - Product helper/Trigger: argument fixtures reject mixed/implicit package
     modes; isolated normal launch invokes neither Nix nor update networking.

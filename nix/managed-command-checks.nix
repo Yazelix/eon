@@ -3,6 +3,8 @@
 {
   pkgs,
   eonPackage,
+  # A real Atuin with a PTY proxy, evaluated on Linux alone.
+  proxyAtuin,
 }:
 let
   shellPromptCheck = pkgs.runCommandCC "eon-shell-prompt-check" { nativeBuildInputs = [ pkgs.rustc ]; } ''
@@ -79,6 +81,29 @@ let
       *) exit 1 ;;
     esac
   '';
+  # A host Atuin that records each call. Its init script sets a marker, and
+  # breaks as FAKE_ATUIN asks; uuid and init come from the bundled Atuin.
+  fakeAtuin = pkgs.writeShellScript "atuin" ''
+    printf '%s|%s\n' "''${ATUIN_NOBIND-bind}" "$*" >> "$HOME/atuin-calls"
+    case $1 in
+      init)
+        ${pkgs.coreutils}/bin/env | ${pkgs.gnugrep}/bin/grep -E '^(EON_|TERMINFO)' > "$HOME/atuin-env"
+        case ''${FAKE_ATUIN-} in
+          fail) echo broken >&2; exit 1 ;;
+          slow) ${pkgs.coreutils}/bin/sleep .7 ;;&
+          slow | old) [[ $* != *--disable-ai ]] || { echo "error: unexpected argument '--disable-ai' found" >&2; exit 2; } ;;
+          empty) exit 0 ;;
+          binary) printf '\377'; exit ;;
+          large) exec ${pkgs.coreutils}/bin/head -c 2000000 /dev/zero ;;
+          hang) exec ${pkgs.coreutils}/bin/sleep 60 ;;
+        esac
+        if [[ $2 == nu ]]; then echo '$env.EON_ATUIN_PROBE = "host"'; else echo EON_ATUIN_PROBE=host; fi ;;
+      uuid) ;;
+      search) printf '%s' "$PATH" > "$HOME/atuin-search-path"; exit ;;
+      *) exit ;;
+    esac
+    exec ${eonPackage}/libexec/eon/atuin-fallback/atuin "$@"
+  '';
 in
 pkgs.runCommand "eon-managed-command-path-check" { } ''
   fail() {
@@ -113,6 +138,7 @@ pkgs.runCommand "eon-managed-command-path-check" { } ''
     'unset PROMPT_COMMAND' \
     'unset -f starship_precmd __zoxide_hook __atuin_history _carapace_completer _mise_hook' \
     'if [[ ''${EON_CHECK_CUSTOM_PROMPT-} == 1 ]]; then PS1=custom; fi' \
+    'eval "''${EON_CHECK_RC-}"' \
     > "$HOME/.bashrc"
   # Runs COMMAND in managed Bash with PATH set to SEARCH_PATH.
   managed_bash() {
@@ -216,11 +242,177 @@ pkgs.runCommand "eon-managed-command-path-check" { } ''
     || fail "managed Bash activated mise with [shell] mise = false"
   test "$(PATH="$PATH:${fakeMise}/bin" mise_hooks)" = "$no_mise_hooks" \
     || fail "Nushell added a mise hook with [shell] mise = false"
+  ${pkgs.coreutils}/bin/rm "$EON_CONFIG_HOME/config.toml"
+
+  # The first Atuin on the host's PATH owns Eon's hooks and the plain command,
+  # even behind Eon's own directories. The bundled one is only the fallback.
+  tail=${eonPackage}/libexec/eon/atuin-fallback
+  # Each character that Bash, the popup's sh or Nushell could read as syntax.
+  host=$TMPDIR/$'it\'s a $h`o"s\\t\nbin' later="$TMPDIR/later"
+  ${pkgs.coreutils}/bin/mkdir -p "$TMPDIR/directory/atuin" "$TMPDIR/plain" "$host" "$later" "$TMPDIR/cwd"
+  : > "$TMPDIR/plain/atuin"
+  ${pkgs.coreutils}/bin/cp ${fakeAtuin} "$host/atuin"
+  printf '#!${pkgs.runtimeShell}\necho later >> "$HOME/atuin-calls"\n' > "$later/atuin"
+  ${pkgs.coreutils}/bin/chmod +x "$later/atuin"
+  ${pkgs.coreutils}/bin/cp "$later/atuin" "$TMPDIR/cwd/atuin"
+  ${pkgs.coreutils}/bin/ln -s ${eonPackage}/libexec/eon/bin "$TMPDIR/bin-alias"
+  ${pkgs.coreutils}/bin/ln -s "$tail" "$TMPDIR/tail-alias"
+  skipped="$TMPDIR/missing:$TMPDIR/directory:$TMPDIR/plain:$TMPDIR/bin-alias"
+  init_flags='--disable-up-arrow --disable-ai'
+  # Fails with MESSAGE unless the fake Atuins ran exactly the EXPECTED calls.
+  atuin_calls() {
+    local calls=
+    if test -e "$HOME/atuin-calls"; then calls=$(< "$HOME/atuin-calls"); fi
+    test "$calls" = "$1" || fail "$2: the host Atuin ran: $calls"
+    ${pkgs.coreutils}/bin/rm -f "$HOME/atuin-calls"
+  }
+  # Runs Nushell code after eon.nu for MASK (4 is Atuin, 16 its no-bind form),
+  # with a native configuration that sets PATH as ~/.bashrc does above.
+  managed_nu() {
+    printf '%s\n' '$env.PATH = ($env.EON_CHECK_PATH | split row ":")' \
+      "source ${eonPackage}/libexec/eon/shell/nu/$1/eon.nu" > "$TMPDIR/managed.nu"
+    EON_CHECK_PATH=$2 PATH=$2 eon-nu --config "$TMPDIR/managed.nu" -c "$3"
+  }
+  export TAIL=$tail HOST=$host/atuin
+  cd "$TMPDIR/cwd"
+  # Carapace adds its own directory to PATH.
+  printf '[shell]\ncarapace = false\n' > "$EON_CONFIG_HOME/config.toml"
+
+  bash_fallback='
+    declare -F __atuin_history >/dev/null && [[ $_eon_atuin -ef $TAIL/atuin ]] || exit 1
+    [[ $PATH == "$WANT" && ( $PATH == *::* || $(type -P atuin) -ef $TAIL/atuin ) ]]'
+  nu_fallback='
+    use std/assert
+    assert (($env.config.keybindings | where name == atuin | get 0.event.cmd) =~ "atuin-fallback/atuin")
+    assert equal ($env.PATH | str join ":") $env.WANT
+    assert ("" in $env.PATH or (which atuin | get 0.path | path expand) == ($env.TAIL | path join atuin | path expand))'
+  # An empty entry is the working directory. The plain command may find the
+  # Atuin there, but Eon's hooks must not run it.
+  for case in "$PATH:$tail|$PATH:$tail" \
+    "$PATH:$TMPDIR/tail-alias:$skipped:$tail/|$PATH:$skipped:$tail" \
+    "$PATH::$skipped:$tail|$PATH::$skipped:$tail"; do
+    export WANT=''${case#*|}
+    managed_bash "''${case%%|*}" "$bash_fallback" || fail "managed Bash lost the bundled Atuin: $case"
+    managed_nu 4 "''${case%%|*}" "$nu_fallback" || fail "Nushell lost the bundled Atuin: $case"
+  done
+  atuin_calls "" "no host Atuin"
+
+  for case in "$PATH:$tail:$skipped:$host:$later|$PATH:$skipped:$host:$later:$tail" \
+    "$host::$PATH:$TMPDIR/tail-alias:$later|$host::$PATH:$later:$tail" \
+    "$PATH:$host|$PATH:$host"; do
+    export WANT=''${case#*|}
+    for strict in ":" "set -eu"; do
+      EON_CHECK_RC=$strict managed_bash "''${case%%|*}" '
+        [[ $_eon_atuin == "$HOST" && $EON_ATUIN_PROBE == host && $PATH == "$WANT" ]] || exit 1
+        [[ $(type -P atuin) == "$HOST" ]] || exit 1
+        ${pkgs.coreutils}/bin/env | ${pkgs.gnugrep}/bin/grep -E "^(EON_|TERMINFO)" \
+          | ${pkgs.diffutils}/bin/diff - "$HOME/atuin-env"' \
+        || fail "managed Bash did not use the host Atuin after $strict: $case"
+      atuin_calls "bind|init bash $init_flags
+  bind|uuid" "managed Bash"
+    done
+    managed_nu 4 "''${case%%|*}" '
+      use std/assert
+      assert equal ($env.PATH | str join ":") $env.WANT
+      assert equal (which atuin | get 0.path) $env.HOST
+      $env.config.hooks.pre_prompt | last | get code | save --force ($env.HOME | path join atuin-hook.nu)' \
+      || fail "Nushell did not take the host Atuin: $case"
+    managed_nu 0 "$PATH" 'source ($nu.home-dir | path join atuin-hook.nu)
+      use std/assert
+      assert equal $env.EON_ATUIN_PROBE host
+      let binding = $env.config.keybindings | where name == atuin | get 0.event.cmd
+      assert ($binding | str contains $"run-external ($env.HOST | to nuon) search")' \
+      || fail "Nushell's Atuin hook does not use the host Atuin: $case"
+    atuin_calls "bind|init nu $init_flags" "Nushell"
+  done
+
+  # Bash searches the PATH that ~/.bashrc leaves, exported or not, set or not.
+  EON_CHECK_RC='unset PATH; PATH=$EON_CHECK_PATH; set -eu' managed_bash "$PATH:$host" '[[ $_eon_atuin == "$HOST" ]]' \
+    || fail "managed Bash did not search a PATH that is not exported"
+  atuin_calls "bind|init bash $init_flags
+  bind|uuid" "a PATH that is not exported"
+  EON_CHECK_RC='unset PATH; set -eu' managed_bash "$PATH:$host" '[[ $_eon_atuin -ef $TAIL/atuin ]]' \
+    || fail "managed Bash without a PATH lost the bundled Atuin"
+  atuin_calls "" "no PATH"
+
+  # A shell inside a managed shell chooses again from the same PATH.
+  WANT="$PATH:$host:$tail" managed_bash "$PATH:$tail:$host" 'EON_CHECK_PATH=$PATH eon-bash -i -c \
+    "[[ \$_eon_atuin == \"\$HOST\" && \$PATH == \"\$WANT\" ]]"' || fail "a nested Bash changed Atuin or PATH"
+  atuin_calls "bind|init bash $init_flags
+  bind|uuid
+  bind|init bash $init_flags" "nested Bash"
+
+  # Atuin's tmux popup hands `sh` a command string, so both paths are quoted.
+  tools=${pkgs.lib.makeBinPath [ pkgs.coreutils pkgs.gnused pkgs.bash ]}
+  managed_bash "$PATH:$host:$tools" '
+    tmux() { while [[ $1 != -- ]]; do shift; done; "''${@:2}"; }
+    __atuin_tmux_popup_check() { :; }
+    READLINE_LINE="it'"'"'s" __atuin_search_cmd "two words"
+    [[ $(< "$HOME/atuin-search-path") == "$PATH" ]]' \
+    || fail "Atuin's tmux popup lost the host Atuin or PATH"
+  atuin_calls "bind|init bash $init_flags
+  bind|uuid
+  bind|search two words -i" "the tmux popup"
+
+  # ATUIN_NOBIND counts even when empty, and drops the key binding alone.
+  ATUIN_NOBIND= managed_bash "$PATH:$host" '[[ $__atuin_bind_ctrl_r == false ]]' \
+    || fail "managed Bash bound the host Atuin's keys with ATUIN_NOBIND set"
+  managed_nu 20 "$PATH:$host" '
+    if ($env.config.hooks.pre_prompt | last | get code) =~ "keycode: char_r" { exit 1 }' \
+    || fail "Nushell bound the host Atuin's keys in its no-bind form"
+  atuin_calls "1|init bash $init_flags
+  |uuid
+  1|init nu $init_flags" "no-bind shells"
+
+  # An existing integration and [shell] atuin = false leave the host Atuin alone.
+  EON_CHECK_RC='__atuin_history() { :; }' managed_bash "$PATH:$host" 'test -z "''${_eon_atuin-}"' \
+    || fail "managed Bash replaced an existing Atuin integration"
+  printf '[shell]\natuin = false\n' > "$EON_CONFIG_HOME/config.toml"
+  managed_bash "$PATH:$tail:$host" \
+    '! declare -F __atuin_history >/dev/null && [[ $(type -P atuin) == "$HOST" ]]' \
+    || fail "managed Bash activated Atuin with [shell] atuin = false"
+  ${pkgs.coreutils}/bin/rm "$EON_CONFIG_HOME/config.toml"
+  managed_nu 0 "$PATH:$tail:$host" 'if (which atuin | get 0.path) != $env.HOST { exit 1 }' \
+    || fail "Nushell without Atuin's integration hides the host Atuin"
+  atuin_calls "" "disabled Atuin"
+
+  # A host Atuin that fails is reported and never replaced by the bundled one.
+  for case in "fail|init failed (exit status: 1) broken" "empty|Eon does not support this init script" \
+    "binary|invalid utf-8" "large|init printed more than 1 MiB" "hang|init did not finish within 1 second" \
+    "slow|init did not finish within 1 second"; do
+    export FAKE_ATUIN=''${case%%|*}
+    mode=$FAKE_ATUIN error="eon: cannot initialize Atuin: $HOST: ''${case#*|}"
+    managed_bash "$PATH:$tail:$host" '
+      ! declare -F __atuin_history >/dev/null && declare -F __zoxide_hook >/dev/null' 2> "$TMPDIR/atuin.log" \
+      || fail "managed Bash did not start after the host Atuin's init: $mode"
+    managed_nu 4 "$PATH:$tail:$host" 'if "atuin" in $env.config.keybindings.name { exit 1 }' 2>> "$TMPDIR/atuin.log" \
+      || fail "Nushell did not start after the host Atuin's init: $mode"
+    log=$(< "$TMPDIR/atuin.log")
+    [[ $log == *"$error"*"$error"* && $log != *"$error"*"$error"*"$error"* ]] \
+      || fail "each shell must report a failed host Atuin once: $mode: $log"
+    # Two slow runs share one second. A loaded machine may cut the first, so nothing counts them.
+    if [[ $mode == slow ]]; then ${pkgs.coreutils}/bin/rm -f "$HOME/atuin-calls"; continue; fi
+    atuin_calls "bind|init bash $init_flags
+  bind|init nu $init_flags" "a host Atuin that breaks with $mode"
+  done
+  export FAKE_ATUIN=old
+  managed_bash "$PATH:$host" '[[ $_eon_atuin == "$HOST" && $EON_ATUIN_PROBE == host ]]' \
+    || fail "managed Bash did not use a host Atuin without --disable-ai"
+  managed_nu 4 "$PATH:$host" '
+    if ($env.config.hooks.pre_prompt | last | get code) !~ "EON_ATUIN_PROBE" { exit 1 }' \
+    || fail "Nushell did not use a host Atuin without --disable-ai"
+  atuin_calls "bind|init bash $init_flags
+  bind|init bash --disable-up-arrow
+  bind|uuid
+  bind|init nu $init_flags
+  bind|init nu --disable-up-arrow" "a host Atuin without --disable-ai"
+  unset FAKE_ATUIN
+  cd "$TMPDIR"
   ${pkgs.lib.optionalString pkgs.stdenv.isLinux ''
     ${shellPromptCheck} ${eonPackage} ${pkgs.util-linux}/bin/script \
       ${pkgs.bash-preexec}/share/bash/bash-preexec.sh ${pkgs.blesh}/share/blesh/ble.sh \
       ${pkgs.lib.makeBinPath [ pkgs.coreutils pkgs.gnused pkgs.gnugrep pkgs.gawk pkgs.ncurses pkgs.procps pkgs.bashInteractive ]} \
-      ${pkgs.bash}/bin/bash
+      ${pkgs.bash}/bin/bash ${proxyAtuin}/bin
 
     # Eon's Helix is built without Steel (EON-C9): hx runs no init.scm, from a
     # repository's .helix or from Eon's Helix directory. Helix needs a

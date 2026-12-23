@@ -49,6 +49,39 @@ impl Shell {
             format!("format = '{READY}'\nright_format = ''\n"),
         )
         .unwrap();
+        // These scenarios have a host Atuin, which records its calls and searches nothing.
+        let mut path = format!("{}/libexec/eon/bin", args[1]);
+        if name.contains("proxy") {
+            // The real Atuin at args[7], set to start its PTY proxy.
+            fs::create_dir(home.join(".config/atuin")).unwrap();
+            let config = "auto_sync = false\nupdate_check = false\npty_proxy.enabled = true\n";
+            fs::write(home.join(".config/atuin/config.toml"), config).unwrap();
+            path = format!("{path}:{}", args[7]);
+        }
+        if name.contains("host") {
+            // Each character that Bash, sh or Nushell could read as syntax.
+            let bin = home.join("it's a $h`o\"s\\t\nbin");
+            fs::create_dir(&bin).unwrap();
+            let malformed = name.contains("malformed");
+            // Nushell cannot parse this line, so it must reject the whole init script.
+            let init = if malformed { "echo 'let = ('" } else { ":" };
+            let mut tools = vec![(
+                "atuin",
+                format!(
+                    "printf '%s\\n' \"$*\" >>\"$HOME/atuin-calls\"\ncase $1 in search | plain) exit ;; init) {init} ;; esac\nexec {}/libexec/eon/atuin-fallback/atuin \"$@\"",
+                    args[1]
+                ),
+            )];
+            if malformed {
+                let mise = "[ $2 = nu ] && printf '%s\\n' 'export-env { $env.EON_MISE_PROBE = \"nu\" }' 'export def main [] {}'";
+                tools.push(("mise", mise.into()));
+            }
+            for (tool, script) in tools {
+                fs::write(bin.join(tool), format!("#!{}\n{script}\n", args[6])).unwrap();
+                fs::set_permissions(bin.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            path = format!("{path}:{}", bin.display());
+        }
         let mut child = Command::new(&args[2])
             .args([
                 "-qefc",
@@ -68,12 +101,13 @@ impl Shell {
             .env("XDG_RUNTIME_DIR", home.join("run"))
             .env("EON_CONFIG_HOME", home.join("config"))
             .env("STARSHIP_CONFIG", home.join("starship.toml"))
-            .env("PATH", format!("{}/libexec/eon/bin:{}", args[1], args[5]))
+            .env("PATH", format!("{path}:{}", args[5]))
             .env("TERM", "xterm-256color")
             .env("TERM_PROGRAM", term)
             .env("SHELL", &args[6])
             .env("LC_ALL", "C.UTF-8")
             .env("USER", "eon-shell-check")
+            .envs(name.contains("nobind").then_some(("ATUIN_NOBIND", "")))
             .current_dir(&home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -182,6 +216,10 @@ impl Shell {
         self.prompt(self.nu && bytes == b"\r", self.nu && bytes == b"\x03")
     }
 
+    fn atuin_calls(&self) -> String {
+        fs::read_to_string(self.home.join("atuin-calls")).unwrap_or_default()
+    }
+
     fn output_prompt(&mut self, output: &str) -> String {
         self.read_until(|text| {
             let (Some(output), Some(prompt)) = (text.find(output), text.rfind(READY)) else {
@@ -259,26 +297,47 @@ fn common(shell: &str, name: &str, rc: &str, settings: &str, term: &str) {
         );
         s.command("test -n \"${BLE_ATTACHED-}\"", 0);
     }
-    if name == "bash-preexec" {
+    if name == "bash-preexec-host" {
         s.command("test -n \"${bash_preexec_imported-}\"", 0);
-        let args: Vec<_> = env::args().collect();
-        let recorder = s.home.join("record-atuin");
-        fs::write(&recorder, format!("#!{}\nprintf '%s\\n' \"$*\" >>\"$HOME/atuin-calls\"\nexec {}/libexec/eon/bin/atuin \"$@\"\n", args[6], args[1])).unwrap();
-        fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
-        s.command("_eon_atuin=$HOME/record-atuin", 0);
     }
     let success = s.command("printf '%s%s\\n' hel lo", 0);
     assert!(success.find("\x1b]133;C").unwrap() < success.find("hello\r\n").unwrap());
     s.command("bash -c 'exit 7'", 7);
-    if name == "bash-preexec" {
+    if name.ends_with("host-off") {
+        s.command("atuin plain", 0);
+        assert_eq!(s.atuin_calls(), "plain\n");
+    } else if name.ends_with("host") {
         // Observe the hook's real CLI call, without depending on Atuin's async DB commit.
-        s.command("for _check in {1..100}; do grep -E '^history end --exit 7([[:space:]]|$)' \"$HOME/atuin-calls\" && break; sleep .05; done", 0);
-        assert!(
-            fs::read_to_string(s.home.join("atuin-calls"))
-                .unwrap()
-                .lines()
-                .any(|line| line.starts_with("history end --exit 7 "))
+        s.command("bash -c 'for _ in {1..100}; do grep -qE \"^history end --exit[= ]7 \" \"$HOME/atuin-calls\" && break; sleep .05; done'", 0);
+        // A later PATH change moves the plain command, not the hooks.
+        s.command("bash -c 'mkdir decoy; ln -s $SHELL decoy/atuin'", 0);
+        s.command(
+            match shell {
+                "nu" => "$env.PATH = ($env.PATH | prepend ($env.HOME | path join decoy))",
+                _ => "PATH=$HOME/decoy:$PATH",
+            },
+            0,
         );
+        s.command("echo pinned", 0);
+        s.input(b"\x12");
+        let calls = s.atuin_calls();
+        let mut lines = calls.lines();
+        assert_eq!(
+            lines.next(),
+            Some(&*format!("init {shell} --disable-up-arrow --disable-ai"))
+        );
+        for expected in [
+            "history start -- printf '%s%s\\n' hel lo",
+            "history end --exit 7",
+            "history start -- echo pinned",
+            "search",
+        ] {
+            assert!(
+                lines.any(|line| line.replace("--exit=", "--exit ").starts_with(expected)),
+                "{expected}: {calls}"
+            );
+        }
+        assert!(!lines.any(|line| line.starts_with("init")), "{calls}");
     }
     s.command("echo pipeline | bash -c 'cat >/dev/null; exit 7'", 7);
     if shell == "bash" {
@@ -340,16 +399,23 @@ fn main() {
     common("bash", "bash-default", "", "", "eon");
     common("nu", "nu-default", "", "", "eon");
     common("nu", "nu-vscode", "", "", "vscode");
+    common("nu", "nu-host", "", "", "eon");
     common(
         "nu",
-        "nu-off",
+        "nu-host-off",
         &format!(
             "$env.PROMPT_COMMAND = {{|| '{READY}' }}\n$env.PROMPT_COMMAND_RIGHT = {{|| '' }}\n$env.PROMPT_INDICATOR = ''\n"
         ),
         off,
         "eon",
     );
-    common("bash", "bash-off", &format!("PS1='{READY}'\n"), off, "eon");
+    common(
+        "bash",
+        "bash-host-off",
+        &format!("PS1='{READY}'\n"),
+        off,
+        "eon",
+    );
     common(
         "bash",
         "bash-nounset",
@@ -357,7 +423,7 @@ fn main() {
         off,
         "eon",
     );
-    for (name, framework) in [("bash-preexec", &args[3]), ("blesh", &args[4])] {
+    for (name, framework) in [("bash-preexec-host", &args[3]), ("blesh", &args[4])] {
         common(
             "bash",
             name,
@@ -471,16 +537,62 @@ PROMPT_COMMAND='printf "\e]133;A\a"'
                 .contains("\x1b]133;")
         );
     }
-    let mut s = Shell::start("piped-nu", "bash", "", "atuin=false\n", "eon");
-    s.send(b"eon-nu | tee nu-capture\r");
-    assert_eq!(marks(&s.prompt(false, false)), ["C"]);
-    s.send(b"\x1b[200~$env.config.shell_integration.osc133 = true; print ('pipe-' + 'payload')\x1b[201~\r");
-    let result = s.output_prompt("pipe-payload\r\n");
-    assert!(marks(&result).is_empty());
-    s.send(b"exit\r");
-    assert_eq!(marks(&s.prompt(false, true)), ["D;0"]);
-    let captured = fs::read_to_string(s.home.join("nu-capture")).unwrap();
-    assert!(captured.contains("pipe-payload") && !captured.contains("\x1b]133;"));
+    // Nushell cannot parse the malformed hosts' init. Every other hook still runs first, and
+    // the error shows once.
+    let hook = "$env.config.hooks.pre_prompt = [{eon_atuin_status: once, code: {|| \"ran\\n\" | save --append hook-runs }}]\n";
+    let ready = "print $\"($env.EON_MISE_PROBE) (open --raw hook-runs | str replace -a (char newline) ' ')\"";
+    for (name, settings) in [
+        ("piped-nu", "atuin=false\n"),
+        ("piped-nu-malformed-host", ""),
+    ] {
+        let mut s = Shell::start(name, "bash", "", settings, "eon");
+        fs::write(s.home.join(".config/nushell/config.nu"), hook).unwrap();
+        s.send(b"eon-nu | tee nu-capture\r");
+        assert_eq!(marks(&s.prompt(false, false)), ["C"]);
+        s.send(b"\x1b[200~$env.config.shell_integration.osc133 = true; print ('pipe-' + 'payload')\x1b[201~\r");
+        let result = s.output_prompt("pipe-payload\r\n");
+        assert!(marks(&result).is_empty());
+        s.send(b"exit\r");
+        assert_eq!(marks(&s.prompt(false, true)), ["D;0"]);
+        let captured = fs::read_to_string(s.home.join("nu-capture")).unwrap();
+        assert!(captured.contains("pipe-payload") && !captured.contains("\x1b]133;"));
+        assert_eq!(
+            fs::read_to_string(s.home.join("hook-runs")).unwrap(),
+            "ran\nran\n"
+        );
+    }
+    // An integration that arrives before the first prompt keeps the host's init from running.
+    let native = "$env.config.hooks.pre_prompt ++= [{|| $env.config.keybindings ++= [{name: atuin, modifier: control, keycode: char_r, mode: emacs, event: null}] }]\n";
+    for (name, native) in [
+        ("nu-malformed-host", ""),
+        ("nu-malformed-nobind-host", ""),
+        ("nu-malformed-native-host", native),
+    ] {
+        let mut s = Shell::start(name, "nu", &format!("{hook}{native}"), "", "eon");
+        let failed = plain(&s.initial).contains("Error:");
+        assert_eq!(failed, native.is_empty(), "{}", s.initial);
+        assert!(plain(&s.command(ready, 0)).contains("nu ran \r\n"));
+        for _ in 0..2 {
+            let next = plain(&s.command("echo next", 0));
+            assert!(!next.contains("Error:"), "{next}");
+        }
+        assert_eq!(s.atuin_calls(), "init nu --disable-up-arrow --disable-ai\n");
+    }
+    // A real Atuin that is set to start its PTY proxy leaves the managed shell in place, records
+    // its history, and tells no child process why (EON-C9). A proxy that starts would replace the
+    // shell and its command marks, or abort the init that records history.
+    for (shell, rc, kept) in [
+        ("bash", "set -a\n", "[[ $ATUIN_PTY_PROXY_FAILED == 1 ]]"),
+        ("nu", "", "$env.ATUIN_PTY_PROXY_FAILED | is-empty"),
+    ] {
+        let mut s = Shell::start(&format!("{shell}-proxy"), shell, rc, "", "eon");
+        let starts = format!("bash -c 'atuin init {shell} | grep -c \"exec atuin pty-proxy\"'");
+        s.command(&starts, 0);
+        s.command(kept, 0);
+        s.command("bash -c '! env | grep ATUIN_PTY_PROXY_FAILED'", 0);
+        s.command("echo kept", 0);
+        s.command("bash -c 'for _ in {1..100}; do atuin history list --cmd-only | grep -qx \"echo kept\" && exit; sleep .05; done; exit 1'", 0);
+    }
     let mut s = Shell::start(
         "nu-opt-out",
         "nu",

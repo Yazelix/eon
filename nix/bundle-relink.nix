@@ -219,7 +219,7 @@ in
   launch = pkgs.runCommand "eon-bundle-launch" {
     nativeBuildInputs = [ pkgs.bubblewrap pkgs.makeWrapper pkgs.jq ];
   } ''
-    mkdir home
+    mkdir -p home/host
     # Runs COMMAND with the tree at ROOT into the file actual, and fails on any store path
     # the trace touches outside the stand-in host glibc and the replaced compiled-in paths.
     run() {
@@ -263,6 +263,34 @@ in
       # zoxide runs fzf from the PATH; the filter keeps fzf off the terminal.
       run "$root" eon-bash -c "zoxide add $root && _ZO_FZF_OPTS=--filter=$root zoxide query --interactive"
       test "$(cat actual)" = "$root"
+      # The history hook of a managed shell runs the Atuin that Eon chose: the fallback inside
+      # the tree, or a host's, which records its calls.
+      tail="$root${eonPackage}/libexec/eon/atuin-fallback/atuin"
+      nu="eon-nu --config $root${eonPackage}/libexec/eon/shell/nu"
+      printf '#!%s\nprintf "%%s\\n" "$*" >> /home/eon/atuin-calls\nexec %s "$@"\n' \
+        "$root${pkgs.bashInteractive}/bin/bash" "$tail" > home/host/atuin
+      chmod +x home/host/atuin
+      for chosen in "$tail" /home/eon/host/atuin; do
+        rm -f home/atuin-calls
+        : > home/hook.nu
+        path=/home/eon/none mask=4 calls=
+        if [[ $chosen != "$tail" ]]; then
+          path=/home/eon/host mask=0 calls=2
+          run "$root" eon-bash -c "PATH=\$PATH:$path $nu/4/eon.nu -c '
+            \$env.config.hooks.pre_prompt | last | get code | save --force /home/eon/hook.nu'"
+        fi
+        run "$root" eon-bash -c "PATH=\$PATH:$path eon-bash -ic '
+          type -P atuin; __atuin_preexec moved; [[ -n \$ATUIN_HISTORY_ID ]] && echo hooks'"
+        printf '%s\n' "$chosen" hooks | cmp - actual
+        run "$root" eon-bash -c "PATH=\$PATH:$path $nu/$mask/eon.nu -c '
+          source /home/eon/hook.nu
+          print (which atuin | get 0.path)
+          commandline edit moved
+          do --env (\$env.config.hooks.pre_execution | last)
+          if (\$env.ATUIN_HISTORY_ID | is-not-empty) { print hooks }'"
+        printf '%s\n' "$chosen" hooks | cmp - actual
+        test "$(grep -cxF 'history start -- moved' home/atuin-calls)" = "$calls"
+      done
     done
 
     # Each launcher must hand its target the environment makeWrapper builds from the same

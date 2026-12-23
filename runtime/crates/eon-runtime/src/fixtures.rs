@@ -226,6 +226,7 @@ pub(crate) fn inputs() -> Inputs {
             nu_vendor_autoload: None,
             bash_rc: None,
             shell_bin: None,
+            atuin_fallback_bin: None,
         },
     }
 }

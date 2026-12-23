@@ -38,6 +38,16 @@ names the old key and its replacement.
   after characters on the preceding row were deleted or erased.
 - A key held down since before a dialog opened no longer moves the focus behind
   the dialog (`eon-n4mfb`).
+- Eon terminals run your own Atuin when your PATH has one, for history, search
+  and plain `atuin` commands. With it on PATH, Eon's bundled version no longer
+  opens a history database that a newer Atuin has migrated. An Atuin that only
+  Eon's mise activation provides comes too late for this, so history still uses
+  the bundled one. Eon supports Atuin 18.2.0 or later. If yours cannot start its
+  shell integration, the shell says so and runs without it. Open a new terminal
+  to pick up the change (`eon-0w5w1`).
+- The Nix packages `default` and `no-helix` accept
+  `.override { atuinPackage = ...; }` to replace the bundled Atuin.
+  `eon versions` reports such a build as `local-override` (`eon-0w5w1`).
 
 ## v0.2.0 (2026-12-21)
 

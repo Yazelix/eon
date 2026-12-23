@@ -908,17 +908,18 @@
           # path that the relocated bundle cannot reach.
           zoxidePackage = managedPackage zoxideIdentity (pkgs.zoxide.override { withFzf = false; });
           fzfPackage = managedPackage fzfIdentity pkgs.fzf;
-          atuinPackage = managedPackage atuinIdentity pkgs.atuin;
+          pinnedAtuinPackage = managedPackage atuinIdentity pkgs.atuin;
           carapacePackage = managedPackage carapaceIdentity pkgs.carapace;
           lazygitPackage = managedPackage lazygitIdentity pkgs.lazygit;
 
-          shellEnvironment = import ./nix/shell-environment.nix {
+          shellEnvironmentFor = atuinPackage: eonRust: import ./nix/shell-environment.nix {
             inherit
               pkgs
               starshipPackage
               zoxidePackage
               atuinPackage
               carapacePackage
+              eonRust
               ;
           };
 
@@ -1348,7 +1349,9 @@
             platforms = [ system ];
           };
           # This build is shared by product compositions; tool selection belongs below.
-          eonRust =
+          # localAtuin names a local composition's own Atuin (EON_LOCAL_ATUIN in eon's
+          # build.rs), null in the published ones, which alone run the checks.
+          eonRustFor = localAtuin:
             assert workspaceVersions;
             assert nixpkgs.rev == "567a49d1913ce81ac6e9582e3553dd90a955875f";
             assert ratconfig.rev == ratconfigIdentity.revision;
@@ -1364,8 +1367,10 @@
                 "--package"
                 "eon"
               ];
-              doCheck = !pkgs.stdenv.isLinux;
+              doCheck = localAtuin == null && !pkgs.stdenv.isLinux;
               meta = eonMeta;
+            } // lib.optionalAttrs (localAtuin != null) {
+              EON_LOCAL_ATUIN = localAtuin;
             } // lib.optionalAttrs pkgs.stdenv.isDarwin (quickSearchTestEnvironment // {
               cargoTestFlags = [
                 "--package"
@@ -1483,7 +1488,7 @@
             inherit pkgs nushellPackage bashPackage venusPackage venusEnvironment wrapperArgs eonLaunchWrapper;
             inherit (eonCargo.package) version;
           };
-          composeEon = pname: tools:
+          composeEon = { atuinPackage, eonRust }: pname: tools:
             pkgs.stdenvNoCC.mkDerivation {
               inherit pname;
               inherit (eonRust) version;
@@ -1494,7 +1499,7 @@
               # The Rust build already fixes the executable, including its Darwin signature.
               dontStrip = true;
               dontPatchELF = true;
-              passthru.cargoArtifacts = eonRust.cargoArtifacts;
+              passthru = { inherit eonRust; inherit (eonRust) cargoArtifacts; };
               nativeBuildInputs = [
                 pkgs.copyDesktopItems
                 pkgs.makeWrapper
@@ -1540,9 +1545,11 @@
                 ln -s "../../../bin/eon" "$out/libexec/eon/bin/eon-files"
                 ln -s "../../../bin/eon" "$out/libexec/eon/bin/eon-commands"
                 ln -s "../../../bin/eon" "$out/libexec/eon/bin/eon-sessions"
-                ln -s ${atuinPackage}/bin/atuin "$out/libexec/eon/bin/atuin"
                 ln -s ${carapacePackage}/bin/carapace "$out/libexec/eon/bin/carapace"
-                cp -r ${shellEnvironment} "$out/libexec/eon/shell"
+                # Last on the terminal PATH, so an Atuin on the host's PATH wins (EON-C9).
+                mkdir "$out/libexec/eon/atuin-fallback"
+                ln -s ${atuinPackage}/bin/atuin "$out/libexec/eon/atuin-fallback/atuin"
+                cp -r ${shellEnvironmentFor atuinPackage eonRust} "$out/libexec/eon/shell"
                 install -Dm444 ${./LICENSE} "$out/share/licenses/eon/LICENSE"
                 install -Dm444 ${./eon/skills/eon/SKILL.md} "$out/share/eon/skills/eon/SKILL.md"
                 install -Dm444 ${./runtime/LICENSE} "$out/share/licenses/eon/eon-runtime/LICENSE"
@@ -1570,11 +1577,46 @@
                   --replace-fail 'Exec=eon' "Exec=$out/bin/eon"
               '' + eonWrapperFragment tools;
             };
-          eonPackage = composeEon "eon" eonHelix;
           eonNoHelix = {
             environment.unset = [ "EON_HX" ];
           };
-          eonNoHelixPackage = composeEon "eon-no-helix" eonNoHelix;
+          # Everything that follows from the bundled Atuin, for the published products and for a
+          # local composition's `override { atuinPackage = …; }` alike (EON-C2). A local one
+          # reports its own Atuin and assembly identity, and its receipt claims no published
+          # revision or attribute (EON-C41).
+          eonWith = { atuinPackage }:
+            let
+              inherit (atuinPackage) version;
+              local = atuinPackage.drvPath != pinnedAtuinPackage.drvPath;
+              localAtuin =
+                assert lib.assertMsg
+                  (builtins.match "[!-~]+" version != null && !lib.hasInfix builtins.storeDir version)
+                  "atuinPackage's version must be printable ASCII without spaces or store paths";
+                "${version} ${builtins.hashString "sha256" atuinPackage.drvPath}";
+              attribute = name: if local then null else "packages.${system}.${name}";
+              compose = composeEon { inherit atuinPackage eonRust; };
+              eonRust = eonRustFor (if local then localAtuin else null);
+              eonPackage = compose "eon" eonHelix;
+              eonNoHelixPackage = compose "eon-no-helix" eonNoHelix;
+              # Check the receipt-bearing candidate to avoid a dependency cycle with the gated product.
+              eonNoHelixCandidate = withSourceReceipt (attribute "no-helix") eonNoHelixPackage;
+              noHelixClosureCheck = import ./nix/no-helix-closure.nix {
+                inherit pkgs system helixPackage;
+                package = eonNoHelixCandidate;
+                attribute = attribute "no-helix";
+              };
+            in
+            {
+              inherit eonRust eonPackage eonNoHelixPackage noHelixClosureCheck;
+              eonProduct = withSourceReceipt (attribute "default") eonPackage;
+              eonNoHelixProduct = eonNoHelixCandidate.overrideAttrs (old: {
+                buildCommand = ''
+                  test -e ${noHelixClosureCheck}
+                '' + old.buildCommand;
+              });
+            };
+          inherit (eonWith { atuinPackage = pinnedAtuinPackage; })
+            eonRust eonPackage eonNoHelixPackage noHelixClosureCheck eonProduct;
           updateLaunchEnvironmentCheck =
             assert lib.hasSuffix (eonWrapperFragment eonHelix) eonPackage.postFixup;
             assert lib.hasSuffix (eonWrapperFragment eonNoHelix) eonNoHelixPackage.postFixup;
@@ -1693,14 +1735,15 @@
           # The installed product: the composition's files and the source receipt that
           # `eon update --check` reads (EON-C41 Provenance). The receipt names this
           # flake's revision, so it stays outside the Rust build: a commit that
-          # changes no source rebuilds only this.
+          # changes no source rebuilds only this. A null attribute marks a local
+          # composition, whose receipt names no revision and which skips Eon's tests.
           withSourceReceipt = attribute: package: pkgs.runCommand package.name {
             inherit (package) version meta;
             # Landing tooling roots the release dependency cache through checks.default.
-            passthru = { inherit eonRust; inherit (package) cargoArtifacts; };
+            passthru = { inherit (package) eonRust cargoArtifacts; };
           } ''
             test -e ${accelerandoPackageCheck package}
-            ${lib.optionalString pkgs.stdenv.isLinux ''
+            ${lib.optionalString (pkgs.stdenv.isLinux && attribute != null) ''
               test -s ${eonTests}/test-list.json
             ''}
             mkdir -p "$out/share"
@@ -1718,18 +1761,11 @@
               echo "eon versions reported no build identity: $build" >&2
               exit 1
             fi
-            printf '{"schema_version":1,"repository":"https://github.com/eonterm/eon","revision":%s,"build":"%s","platform":"%s","attribute":"%s"}\n' \
-              ${lib.escapeShellArg (builtins.toJSON (self.rev or null))} "$build" ${system} \
-              packages.${system}.${attribute} > "$out/share/eon-source-receipt.json"
+            printf '{"schema_version":1,"repository":"https://github.com/eonterm/eon","revision":%s,"build":"%s","platform":"%s","attribute":%s}\n' \
+              ${lib.escapeShellArg (builtins.toJSON (if attribute == null then null else self.rev or null))} \
+              "$build" ${system} \
+              ${lib.escapeShellArg (builtins.toJSON attribute)} > "$out/share/eon-source-receipt.json"
           '';
-          eonProduct = withSourceReceipt "default" eonPackage;
-          # Check the receipt-bearing candidate to avoid a dependency cycle with the gated product.
-          eonNoHelixCandidate = withSourceReceipt "no-helix" eonNoHelixPackage;
-          eonNoHelixProduct = eonNoHelixCandidate.overrideAttrs (old: {
-            buildCommand = ''
-              test -e ${noHelixClosureCheck}
-            '' + old.buildCommand;
-          });
           requireProductVersion = product:
             assert lib.assertMsg (product ? version && product.version == eonCargo.package.version)
               "Eon product version must match eon/crates/eon/Cargo.toml";
@@ -1784,7 +1820,7 @@
               ${codexbarPackage} \
               ${animaPackage} \
               ${nushellPackage} ${bashPackage} \
-              ${starshipPackage} ${zoxidePackage} ${atuinPackage} ${carapacePackage} \
+              ${starshipPackage} ${zoxidePackage} ${pinnedAtuinPackage} ${carapacePackage} \
               ${fzfPackage} ${helixPackage} ${yaziPackage} ${lazygitPackage}; do
               if ${pkgs.gnugrep}/bin/grep -Fx "$forbidden" ${eonbaseClosure}/store-paths; then
                 exit 1
@@ -1808,12 +1844,15 @@
             fi
             ${pkgs.coreutils}/bin/touch "$out"
           '';
+          # Newer than nixpkgs, for Linux proofs alone: compositors for bench-wayland, and an
+          # Atuin with a PTY proxy (18.24.8) as the host's in managed-command-path.
+          proofPkgs = import (builtins.fetchTarball {
+            url = "https://github.com/NixOS/nixpkgs/archive/2786a2a72088ecf32aea5b3ec52099e6a7cff78f.tar.gz";
+            sha256 = "sha256-f/VVvxf5RsQgWVhUtefoca5ktVg0DA2bnkMOcmSnozo=";
+          }) { inherit system; config = { }; overlays = [ ]; };
           managedCommandPathCheck = import ./nix/managed-command-checks.nix {
             inherit pkgs eonPackage;
-          };
-          noHelixClosureCheck = import ./nix/no-helix-closure.nix {
-            inherit pkgs system helixPackage;
-            package = eonNoHelixCandidate;
+            proxyAtuin = proofPkgs.atuin;
           };
           recordDemo = kinestra.lib.${system}.mkRecorder {
             name = "record-eon-demo";
@@ -1975,7 +2014,8 @@
             venusFontsConf filesPopupConfig eonRust eonPackage orbitPackage venusPackage
             installerPackage
             animaPackage nushellPackage bashPackage starshipPackage zoxidePackage fzfPackage
-            atuinPackage carapacePackage helixPackage yaziPackage lazygitPackage codexbarPackage;
+            carapacePackage helixPackage yaziPackage lazygitPackage codexbarPackage;
+            atuinPackage = pinnedAtuinPackage;
             nixpkgsSource = nixpkgs;
           };
           archiveSource = import ./nix/notices/source.nix {
@@ -2095,8 +2135,12 @@
           # The installer, the manual bundle, the release files, the demo recorder
           # and the bundle checks are Linux's; Darwin has none of them.
           packages.${system} = {
-            default = requireProductVersion eonProduct;
-            no-helix = requireProductVersion eonNoHelixProduct;
+            default = lib.makeOverridable
+              (composition: requireProductVersion (eonWith composition).eonProduct)
+              { atuinPackage = pinnedAtuinPackage; };
+            no-helix = lib.makeOverridable
+              (composition: requireProductVersion (eonWith composition).eonNoHelixProduct)
+              { atuinPackage = pinnedAtuinPackage; };
             eonbase = eonbasePackage;
             orbit = orbitStandalone;
             bench = benchPackage;
@@ -2105,11 +2149,7 @@
             helix-full-grammars = helixFullPackage;
           } // lib.optionalAttrs pkgs.stdenv.isLinux rec {
             bench-wayland = let
-              # Aquamarine 0.16 acknowledges the initial configure before presenting.
-              proofPkgs = import (builtins.fetchTarball {
-                url = "https://github.com/NixOS/nixpkgs/archive/2786a2a72088ecf32aea5b3ec52099e6a7cff78f.tar.gz";
-                sha256 = "sha256-f/VVvxf5RsQgWVhUtefoca5ktVg0DA2bnkMOcmSnozo=";
-              }) { inherit system; config = { }; overlays = [ ]; };
+              # proofPkgs' Aquamarine 0.16 acknowledges the initial configure before presenting.
               sway = pkgs.sway-unwrapped.overrideAttrs (old: {
                 pname = "sway-xdg6-proof";
                 postPatch = (old.postPatch or "") + ''
