@@ -86,7 +86,11 @@ fn workers_stop_on_sigterm_and_report_their_work() {
         assert!(status.success(), "{kind}: {status}");
         let text = std::fs::read_to_string(&report).unwrap();
         assert!(text.contains(&format!("\"kind\": \"{kind}\"")), "{text}");
-        assert!(!text.contains("\"work\": 0,"), "{text}");
+        let work = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("\"work\": "))
+            .and_then(|value| value.trim_end_matches(',').parse::<u64>().ok());
+        assert!(work.is_some_and(|count| count > 0), "{text}");
         // Bytes sent toward the disk, apart from the page-cache bytes in `work`.
         let counted = |key| {
             text.contains(&format!("\"{key}\": ")) && !text.contains(&format!("\"{key}\": null"))
