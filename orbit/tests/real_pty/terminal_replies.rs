@@ -86,8 +86,12 @@ fn corpus(got: &HashMap<String, String>, phase: &str, da: &[u8], clipboard_write
             da,
         ],
     );
-    // Kitty graphics messages are fixed text; Glyph Protocol is off.
+    // Kitty graphics messages are fixed text.
     exactly(got, &case("graphics"), &[b"\x1b_Gi=31;OK\x1b\\", da]);
+    // Glyph Protocol stays silent until Venus renders glyphs
+    // (eon-glyph-protocol-watch-gofox), so any 25a1 reply before the device
+    // attributes fence fails this check (eon-glyph-protocol-silent-h0r3s).
+    exactly(got, &case("glyph"), &[da]);
     // libghostty's C API ignores Kitty drag and drop (OSC 72): no reply.
     exactly(got, &case("dnd"), &[da]);
     exactly(got, &case("stray"), &[]);

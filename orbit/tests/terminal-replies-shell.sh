@@ -79,9 +79,14 @@ corpus() {
   # whose ids hold the shell syntax, control bytes, and too many characters.
   id="x\$(echo\${IFS}$marker)|sh&&x'\"\\$controls"
   ask "$1-clipboard" $'\e]52;c;?\a\e]5522;type=read:id='"$id"$';dGV4dC9wbGFpbg==\e\\\e]5522;type=read:id='"$(printf 'A%.0s' {1..600})"$';dGV4dC9wbGFpbg==\a\e]5522;type=write:id='"$id"$'\e\\\e]5522;type=wdata:id='"$id"$'\e\\'
-  # Kitty graphics queries, valid and with the shell syntax as data or id,
-  # and a Glyph Protocol query, which libghostty leaves off.
-  ask "$1-graphics" $'\e_Gi=31,a=q,s=1,v=1,f=24;AAAA\e\\\e_Gi=32,a=q,s=1,v=1,f=24;'"$shell"$'\e\\\e_Gi='"$marker"$',a=q;AAAA\e\\\e_25a1;s\e\\'
+  # Kitty graphics queries, valid and with the shell syntax as data or id.
+  ask "$1-graphics" $'\e_Gi=31,a=q,s=1,v=1,f=24;AAAA\e\\\e_Gi=32,a=q,s=1,v=1,f=24;'"$shell"$'\e\\\e_Gi='"$marker"$',a=q;AAAA\e\\'
+  # Glyph Protocol support, coverage and register probes stay unanswered:
+  # enabling it requires Venus rendering first (eon-glyph-protocol-watch-gofox),
+  # so a failure here means a libghostty pin turned it on
+  # (eon-glyph-protocol-silent-h0r3s). reply=1 asks for a registration reply
+  # so a successful r answer is status=0 and fails this check.
+  ask "$1-glyph" $'\e_25a1;s\e\\\e_25a1;q;cp=e0a0\e\\\e_25a1;r;cp=e0a0;reply=1;AAAAAAAAAAAAAA==\e\\'
   # Drag and drop: a support query, one whose client id is the marker, and a
   # data request with no drop.
   ask "$1-dnd" $'\e]72;t=q\e\\\e]72;t=q:i='"$marker"$'\e\\\e]72;t=r:x=1\e\\'
