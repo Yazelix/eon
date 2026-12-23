@@ -3277,9 +3277,10 @@ fn quota_window_position(window: &QuotaWindow, observed_at: u64) -> Option<Strin
 /// Minimum elapsed share denominator (`duration / 10`, capped at 4 hours): 30m for 5h, 4h for 7d.
 const QUOTA_MIN_ELAPSED_DIVISOR: u64 = 10;
 const QUOTA_MAX_MIN_ELAPSED_SECONDS: u64 = 4 * 3600;
-/// Minimum reported quota usage (percentage points) before projecting pace.
+/// Minimum reported quota usage (percentage points) before projecting pace early on.
 /// Providers report floored integer percentages, so 1–3% carries 33–100% quantization error;
-/// 5% bounds integer-floor error to at most 25%.
+/// 5% bounds integer-floor error to at most 25%. `quota_pace` judges less use later on, where
+/// that bound does not hold.
 const QUOTA_MIN_USED_PERCENT: u8 = 5;
 /// The unused share that turns the dot blue, for windows of a day or longer: an unused shorter
 /// window comes back within hours.
@@ -3616,9 +3617,13 @@ fn quota_pace(
             100 - window.remaining_percent,
         ),
     };
-    // Under 5% used after a fifth of the window is a clear verdict: most of it goes unused.
+    // Less than 5% used is judged once a fifth of the time to reset has passed. In a whole
+    // window most of it then goes unused. After a moved reset use counts from the anchor and can
+    // be off by about one point each way, and with little quota left the verdict can be that it
+    // runs out.
     if elapsed_seconds < quota_min_elapsed_seconds(total_seconds)
-        || (used_percent < QUOTA_MIN_USED_PERCENT && remaining_seconds > 4 * elapsed_seconds)
+        || (used_percent < QUOTA_MIN_USED_PERCENT
+            && remaining_seconds > elapsed_seconds.saturating_mul(4))
     {
         return Some(QuotaPace::TooEarly);
     }
@@ -3629,7 +3634,10 @@ fn quota_pace(
         - f64::from(used_percent) * remaining_seconds as f64 / elapsed_seconds as f64;
     // Readings are whole percentages, so the projection errs by up to this many points; round to
     // the multiple of 5 that covers it.
-    let step = 5 * (remaining_seconds + elapsed_seconds).div_ceil(5 * elapsed_seconds);
+    let step = remaining_seconds
+        .saturating_add(elapsed_seconds)
+        .div_ceil(elapsed_seconds.saturating_mul(5))
+        * 5;
     let unused = ((unused.max(0.0) / step as f64).round() * step as f64) as u8;
     Some(QuotaPace::Judged {
         shortfall: shortfall.max(-1.0) as f32,

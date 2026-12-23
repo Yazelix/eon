@@ -4315,7 +4315,7 @@ mod tests {
         if let Some((dot, color)) = dot {
             let radius = tokens::capsule_radius(dot.height);
             if ring {
-                let stroke = physical_outline_width(1, metrics.scale);
+                let stroke = physical_outline_width(tokens::CHIP_OUTLINE_WIDTH, metrics.scale);
                 expected.push_rounded_outline_width(dot, radius, stroke, color);
             } else {
                 expected.push_rounded(dot, radius, color);

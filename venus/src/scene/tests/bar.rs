@@ -871,7 +871,7 @@ fn quota_pace_colors_fresh_windows_and_says_so_in_words() {
 }
 
 /// The accuracy table of the unused share, each limit of the early state and the blue level;
-/// `None` is too early, and a rebase is `(seconds since, remaining then)`.
+/// `None` is too early, -1 runs out, and a rebase is `(seconds since, remaining then)`.
 #[test]
 fn quota_unused_share_is_projected_and_rounded() {
     let (t, h) = (10_000_000, 3_600);
@@ -879,7 +879,7 @@ fn quota_unused_share_is_projected_and_rounded() {
         (10_080, 84 * h, 72, None, Some((45, true))),
         (10_080, 72 * h, 60, None, Some((5, false))),
         (10_080, 24 * h, 90, None, Some((30, true))), // step 10
-        (10_080, 24 * h, 91, None, Some((40, true))), // 37 by step 10; step 5 says 35
+        (10_080, 24 * h, 91, None, Some((40, true))), // 37 by step 10, step 5 says 35
         (10_080, 12 * h, 95, None, Some((30, true))), // step 15
         (10_080, 34 * h, 96, None, Some((80, true))),
         (1_200, 12 * h, 64, None, Some((40, false))), // 3%/h, 8h to go, under a day
@@ -900,6 +900,7 @@ fn quota_unused_share_is_projected_and_rounded() {
         (10_080, 72 * h, 50, Some((24 * h, 60)), Some((10, false))),
         (10_080, 72 * h, 57, Some((23 * h, 60)), None),
         (10_080, 72 * h, 60, Some((24 * h, 60)), Some((60, true))),
+        (10_080, 72 * h, 3, Some((24 * h, 4)), Some((-1, false))), // 5 days left at the move
     ] {
         let reset = t + u64::from(minutes) * 60 - elapsed;
         let rebase = rebase.map(|(since, remaining_percent)| QuotaRebaseAnchor {
@@ -909,14 +910,22 @@ fn quota_unused_share_is_projected_and_rounded() {
         let pace = quota_pace(&qw(minutes, left, Some(reset), None), t, rebase).unwrap();
         let actual = match pace {
             TooEarly => None,
+            QuotaPace::Judged { shortfall, .. } if shortfall > 0.0 => Some((-1, false)),
             QuotaPace::Judged {
                 unused: share,
                 mostly_unused: blue,
                 ..
-            } => Some((share, blue)),
+            } => Some((i16::from(share), blue)),
         };
         assert_eq!(actual, expected, "{minutes}m, {elapsed}s in, {left}% left");
     }
+    // Times come from a stored reading, so no distance from the move may overflow.
+    let rebase = Some(QuotaRebaseAnchor {
+        observed_at: 0,
+        remaining_percent: 60,
+    });
+    let pace = quota_pace(&qw(300, 57, Some(u64::MAX), None), u64::MAX - 1, rebase);
+    assert!(matches!(pace, Some(QuotaPace::Judged { unused: 55, .. })));
 }
 
 /// A window that saw the reset move measures from the move; one opened later cannot.
@@ -954,8 +963,8 @@ fn quota_unused_never_says_zero() {
         }) = text.pace
         {
             // The rounding step covers the reading error of `100 / elapsed%` points.
-            let rounding = 5 * 100_u64.div_ceil(5 * step) / 2;
-            assert!(u64::from(unused) <= u64::from(left) + rounding, "{cell}");
+            let most = u64::from(left) + 5 * 100_u64.div_ceil(5 * step) / 2;
+            assert!(u64::from(unused) <= most.min(100), "{cell}");
             assert!(unused == 0 || shortfall <= 0.0, "{cell}");
             let says = text.tooltip.contains(&format!("About {unused}% will go"));
             assert_eq!(says, unused > 0, "{cell}");
