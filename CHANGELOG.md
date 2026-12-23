@@ -116,6 +116,10 @@ names the old key and its replacement.
 - Closing a non-keep-alive popup on purpose no longer flashes an Orbit
   connection lost toast while returning to the underlying terminal, while
   unexpected disconnects and protocol errors still report (`eon-qm9f8`).
+- At fractional display scales, the gap above the expanded pane's header band
+  now stays within one physical pixel of the spacing of the pane titles above
+  it. Before, it could be two pixels off. In a short window the gap still
+  shrinks (`eon-1rpqm`).
 
 ## v0.2.0 (2026-12-21)
 

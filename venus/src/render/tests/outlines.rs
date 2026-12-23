@@ -361,7 +361,7 @@ fn connected_pane_stack_and_header_band_draw_inputs_are_stable() {
     // Recorded with Eon's packaged Open Sans test sans face.
     assert_eq!(
         digests,
-        [0x6ab306bab883ed88, 0x62dddfddb55732ac, 0xdd1659f4ba081ea1],
+        [0x6ab306bab883ed88, 0xf65395a1aa082bfa, 0xdd1659f4ba081ea1],
     );
 }
 
@@ -5044,6 +5044,66 @@ fn pane_headers_clear_adjacent_descenders_and_preserve_joined_focus_strokes() {
                         .all(|rect| rect.right() <= notch.tab.start + notch.tab.return_run + 0.001),
                     "title focus must stop before the empty middle and action group"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn pane_header_band_gaps_stay_bounded_across_fractional_scales() {
+    let (mut fonts, mut swash) = (clipping_test_fonts(), SwashCache::new());
+    let (fs, size) = (&mut fonts.font_system, PhysicalSize::new(1280, 1200));
+    for scale in (20..=50)
+        .map(|s| f64::from(s) / 20.0)
+        .chain([140, 155, 160, 200, 232, 280].map(|n| f64::from(n) / 120.0))
+        .chain([1.28, 1.92, 2.32, 3.0])
+    {
+        let b = physical_outline_width(1, scale as f32);
+        let f = physical_outline_width(2, scale as f32);
+        let tol = f32::from(scale.fract() != 0.0);
+        for font_size in [15.0, 16.0, 18.4, 20.0] {
+            let mut m = CellMetrics::for_scale(scale);
+            m.font_size = font_size * scale as f32;
+            m.height = (m.font_size * 1.125).round();
+            for selected in [0, 1, 2, 3, 4, 7] {
+                let snap = stack_tab_snapshot(1, 8, 0, selected);
+                let mut ws = WorkspaceScene::from_snapshot(&snap, size, m, 0.0, 0.0, |_, t| {
+                    (t.into(), t.len() as f32 * m.width)
+                });
+                for snapped in [false, true] {
+                    if snapped {
+                        ws.terminal = ws.terminal.snapped();
+                        ws.header_viewport = ws.header_viewport.snapped();
+                        ws.snap_heading_geometry(SceneRect::snapped);
+                    }
+                    let row = ws.panes[0].rect.height.floor();
+                    let fill = ws.card_fill(ws.chrome, m, f);
+                    let out =
+                        crate::contour::pane_outlines(&ws, &ws.panes, ws.terminal, fill, b, m, f);
+                    let tabs = PaneTitleTab::workspace(fs, &mut swash, m, &ws, (b, f), None);
+                    let notch = tabs[0][selected].as_ref().unwrap();
+                    let cap = notch.tab.top;
+                    let (gap, pitch) = if selected == 0 {
+                        (cap - fill.bounds.top, row)
+                    } else {
+                        assert!(cap >= ws.panes[selected - 1].rect.bottom());
+                        let prev = out[selected - 1].title_y.unwrap();
+                        let earlier = selected.checked_sub(2).map(|i| out[i].title_y.unwrap());
+                        (cap - prev, earlier.map_or(row, |y| prev - y))
+                    };
+                    assert!(
+                        (gap - pitch).abs() <= tol,
+                        "gap {gap} vs pitch {pitch} (scale {scale}, font {font_size}, pane {selected}, snapped {snapped})"
+                    );
+                    assert!(notch.bands(0.0).iter().any(|r| r.top == cap));
+                    assert!(!notch.outline_rects(f).is_empty());
+                    let mut stack = FrameTitleTab::workspace(fs, m, &ws, true, (b, f));
+                    let stack = stack.remove(0).unwrap();
+                    for h in [PanelHeading::Connected, PanelHeading::Notch] {
+                        let r = title_tab_outline_rects(fill, &stack.clone().with_heading(h), b);
+                        assert!(!r.is_empty() && r.iter().all(|(r, _)| r.bottom() <= cap));
+                    }
+                }
             }
         }
     }

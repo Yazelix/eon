@@ -760,6 +760,7 @@ impl PaneTitleTab {
         viewport: SceneRect,
         right: f32,
         stroke: f32,
+        cap_target: f32,
     ) -> Option<Self> {
         let row = pane.rect;
         let card = CardFill {
@@ -794,7 +795,18 @@ impl PaneTitleTab {
             })
             .unwrap_or(f32::NEG_INFINITY)
             .max(viewport.top);
-        let top = (row.top - rise).floor().max(limit.ceil());
+        // Keep the preceding rule pitch on unyielded caps instead of `+ rise - rise` rounding.
+        // Snapping edges can move the row 1 px from its reserve.
+        let expected = above.map_or_else(
+            || viewport.top + rise + first_band_clearance(metrics),
+            |above| above.rect.bottom() + band_cap_clearance(metrics, 0.0),
+        );
+        let top = if (row.top - expected).abs() <= 1.01 {
+            cap_target
+        } else {
+            (row.top - rise).floor()
+        }
+        .max(limit.ceil());
         let tab = FrameTitleTab::at(
             |label, width| FrameTitle::fit(fonts, metrics, label, width),
             metrics,
@@ -859,6 +871,12 @@ impl PaneTitleTab {
                             pane.header_content(metrics).right()
                         };
                         let above = index.checked_sub(1).and_then(|above| panes.get(above));
+                        let rule = |d| index.checked_sub(d).and_then(|i| outlines[i].title_y);
+                        let cap_target = match (rule(2), rule(1), above) {
+                            (Some(earlier), Some(prev), _) => prev + (prev - earlier),
+                            (_, Some(prev), Some(above)) => prev + above.rect.height.floor(),
+                            _ => fill.bounds.top + pane.rect.height.floor(),
+                        };
                         let top = (workspace.header_viewport.top - title_tab_rise(metrics))
                             .max(fill.bounds.top);
                         let viewport = SceneRect {
@@ -876,6 +894,7 @@ impl PaneTitleTab {
                             viewport,
                             right,
                             if current { focus } else { border },
+                            cap_target,
                         )
                     })
                     .collect()
@@ -1256,10 +1275,10 @@ pub(crate) fn bar_edge(metrics: CellMetrics, tab_height: f32, card_top: f32) -> 
     (band.start + band.end) / 2.0
 }
 
-/// Give the cap one snapped title pitch, crediting the rise already supplied by the Stack band.
+/// Give the cap one title pitch, crediting the rise already supplied by the Stack band.
 fn band_cap_clearance(metrics: CellMetrics, provided_rise: f32) -> f32 {
-    let title_height = chrome_title_metrics(metrics).text_height;
-    (title_height.floor() - title_height / 2.0 + (title_tab_rise(metrics) - provided_rise)).ceil()
+    (chrome_title_metrics(metrics).text_height / 2.0 + (title_tab_rise(metrics) - provided_rise))
+        .ceil()
 }
 
 pub(crate) fn first_band_clearance(metrics: CellMetrics) -> f32 {

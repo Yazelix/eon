@@ -313,7 +313,7 @@ fn compact_pane_headers_share_title_height_and_full_row_targets() {
 fn band_space_keeps_one_terminal_height_whichever_pane_is_expanded() {
     // Fractional scales sum fractional rows, so positions compare within a hundredth of a pixel.
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
-    for (scale, cap) in [(1.0, 14.0), (1.125, 16.0), (4.0 / 3.0, 18.0), (2.0, 28.0)] {
+    for (scale, cap) in [(1.0, 14.0), (1.125, 16.0), (4.0 / 3.0, 19.0), (2.0, 28.0)] {
         let metrics = CellMetrics::for_scale(scale);
         let scenes: Vec<_> = (0..4)
             .map(|expanded| {
