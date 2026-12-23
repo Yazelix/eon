@@ -872,9 +872,9 @@ pub(in crate::application) fn close_scope(pane: &str) -> CloseScope {
                 workspace: "s1".into(),
                 tab: "t1".into(),
                 id: TargetId::Pane(pane.into()),
-                terminal: "terminal-3".into(),
+                terminal: format!("terminal-{pane}"),
             },
-            run: "run-a".into(),
+            run: format!("run-{pane}"),
             name: format!("{pane}  shell"),
             busy: false,
         }],
@@ -2270,7 +2270,7 @@ fn a_stack_close_consent_repeats_exactly_what_was_listed() {
         consent_of(&scope),
         CloseConsent {
             generation: "g7".into(),
-            runs: vec!["run-a".into(), "run-b".into(), "run-c".into()],
+            runs: vec!["run-p3".into(), "run-b".into(), "run-c".into()],
             end: CloseEnd::Window,
         }
     );

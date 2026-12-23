@@ -1684,21 +1684,33 @@ fn a_rune_modal_unmount_keeps_a_pending_stack_close_and_terminal_focus() {
         popup: None,
     });
     rig.frames(3);
-    let app = &mut rig.rt.state.app;
-    let prompt = app.close_prompt.as_mut().expect("Close Stack 1? prompt");
-    assert!(matches!(
-        &prompt.target,
-        PromptTarget::CloseColumn { changed: false, .. }
-    ));
+    let close_req = |runs: &[&str]| {
+        Outgoing::Action(WorkspaceAction::CloseColumn {
+            pane: "p1".into(),
+            consent: Some(CloseConsent {
+                generation: "g7".into(),
+                runs: runs.iter().map(|run| run.to_string()).collect(),
+                end: CloseEnd::Column,
+            }),
+        })
+    };
     let backdate = CONFIRM_DELAY + Duration::from_millis(1);
-    let shown = prompt.shown.as_mut().expect("prompt not presented");
-    shown.at = shown.at.checked_sub(backdate).unwrap();
-    let turn = shown.turn;
-    app.turns = turn.wrapping_add(2);
+    let age_prompt = |app: &mut Application| {
+        let shown = app.close_prompt.as_mut().unwrap().shown.as_mut().unwrap();
+        shown.at = shown.at.checked_sub(backdate).unwrap();
+        app.turns = shown.turn.wrapping_add(2);
+    };
+    assert!(matches!(
+        rig.rt.state.app.close_prompt.as_ref().map(|p| &p.target),
+        Some(PromptTarget::CloseColumn { changed: false, .. })
+    ));
+    age_prompt(&mut rig.rt.state.app);
 
     // Confirm with Return: send_close moves focus to Terminal and requests the consented close.
     dialog_enter(&mut rig.rt.state.app);
-    let ticket = queued.try_recv().expect("confirmed request").1.unwrap();
+    let (confirmed, ticket) = queued.try_recv().expect("confirmed request");
+    assert_eq!(confirmed, close_req(&["run-p1"]));
+    let ticket = ticket.unwrap();
     rig.frames(2);
     assert!(
         rig.rt.state.app.pending_close.is_some(),
@@ -1708,8 +1720,11 @@ fn a_rune_modal_unmount_keeps_a_pending_stack_close_and_terminal_focus() {
     assert!(rig.rt.state.app.focused_heading().is_none());
     assert_ne!(ax_focus(&rig.rt), Some(heading.clone()));
 
-    // Runtime's updated Confirm + Answered re-open the prompt as changed with a new terminal.
+    // Runtime's updated Confirm + Answered re-open the prompt as changed on the same generation
+    // with fresh, distinct terminal and run IDs.
     let mut updated = scope.clone();
+    updated.terminals[0].target.terminal = "terminal-p1-next".into();
+    updated.terminals[0].run = "run-p1-next".into();
     updated.terminals.extend(close_scope("p2").terminals);
     rig.rt
         .state
@@ -1720,12 +1735,21 @@ fn a_rune_modal_unmount_keeps_a_pending_stack_close_and_terminal_focus() {
         accepted: false,
         popup: None,
     });
-    let target = rig.rt.state.app.close_prompt.as_ref().map(|p| &p.target);
-    assert!(matches!(
-        target,
-        Some(PromptTarget::CloseColumn { changed: true, scope })
-            if scope.terminals == updated.terminals
-    ));
+    let Some(PromptTarget::CloseColumn {
+        changed: true,
+        scope: shown,
+    }) = rig.rt.state.app.close_prompt.as_ref().map(|p| &p.target)
+    else {
+        panic!("changed CloseColumn prompt missing");
+    };
+    let (terms, runs): (Vec<_>, Vec<_>) = shown
+        .terminals
+        .iter()
+        .map(|t| (t.target.terminal.as_str(), t.run.as_str()))
+        .unzip();
+    assert_eq!(terms, ["terminal-p1-next", "terminal-p2"]);
+    assert_eq!(runs, ["run-p1-next", "run-p2"]);
+    assert_eq!(shown, &updated);
     rig.frames(3);
     let app = &rig.rt.state.app;
     let dialog = app.dialog_scene().expect("changed prompt dialog");
@@ -1740,10 +1764,21 @@ fn a_rune_modal_unmount_keeps_a_pending_stack_close_and_terminal_focus() {
     ));
     assert!(kind.subtitle().contains("This Stack changed."));
     assert!(kind.subtitle().contains("stops 2 terminals."));
+    assert_eq!(dialog.groups[0].rows[0].action, "p1  shell");
     assert_eq!(dialog.groups[0].rows[1].action, "p2  shell");
 
+    // Re-confirming the changed prompt keeps the same generation with only the new run IDs.
+    age_prompt(&mut rig.rt.state.app);
+    dialog_enter(&mut rig.rt.state.app);
+    let (reconfirmed, ticket) = queued.try_recv().expect("reconfirmed request");
+    assert_eq!(reconfirmed, close_req(&["run-p1-next", "run-p2"]));
+    rig.rt.state.app.handle_workspace(WorkspaceEvent::Answered {
+        ticket: ticket.unwrap(),
+        accepted: true,
+        popup: None,
+    });
+
     // Genuine AT focus still moves Venus's focus to the heading outside a modal unmount.
-    escape(&mut rig.rt.state.app);
     rig.frames(4);
     assert!(rig.attested());
     assert!(
