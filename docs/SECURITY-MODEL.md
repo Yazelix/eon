@@ -141,8 +141,10 @@ These controls protect attachment; the management lease holder can still read
 terminal text and send input, and same-user control of that holder remains
 outside Orbit's isolation promise
 (`orbit/src/socket.rs:87`, `orbit/src/management.rs:357`,
-`orbit/src/host.rs:1050`, `orbit/docs/CONTRACTS.md:127`,
-`orbit/docs/CONTRACTS.md:152`). Eon Runtime's upstream caller policy therefore
+`orbit/src/host.rs:1050`,
+[ORB-C3 Result, "Interactive admission"](../orbit/docs/CONTRACTS.md#orb-c3--bounded-interactive-and-metadata-attachment),
+[ORB-C3 Boundary](../orbit/docs/CONTRACTS.md#orb-c3--bounded-interactive-and-metadata-attachment)).
+Eon Runtime's upstream caller policy therefore
 matters even when Orbit enforces its own admission rules.
 
 The Editor popup has a separate IPC boundary. Eon adds a listener to compatible

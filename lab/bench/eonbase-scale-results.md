@@ -138,8 +138,10 @@ Failures:
 - The same cap applies window-wide at `workspace.rs:428-437`.
 
 The cap is documented (`docs/LOCAL-SESSION-RECOVERY.md:156`) and bounded on the wire
-(`docs/CONTRACTS.md:2909` bounds subscription replies to 256 combined pane/popup
-terminals; `:5939` bounds the window's attention list the same way). Raising it is a contract and
+([`EON-C10` Bounds/failures](../../docs/CONTRACTS.md#eon-c10--typed-workspace-control)
+bounds subscription replies to 256 combined pane/popup terminals;
+[`EON-C31`, `attention_queue`](../../docs/CONTRACTS.md#eon-c31--agent-attention)
+bounds the window's attention list the same way). Raising it is a contract and
 wire change.
 
 Next in line, from these measurements and the source:
