@@ -4,12 +4,14 @@
 use orbit_client::protocol::CellWidth;
 use orbit_client::protocol::session::{ClientMessage, PhysicalKey, ServerMessage, SurfaceSize};
 use orbit_client::{Attachment, Error, Launch, socket_directory};
-use std::{io, io::BufRead, thread};
+use std::{io, io::BufRead, io::Write, thread};
 
-fn main() -> Result<(), Error> {
+const ROWS: u16 = 24;
+
+pub fn main() -> Result<(), Error> {
     let socket = match std::env::args_os().nth(1) {
         Some(path) => path.into(),
-        None => socket_directory("ratspace-demo")?.join("term-1.sock"),
+        None => socket_directory("orbit-example")?.join("term-1.sock"),
     };
     let attachment = match Attachment::connect(&socket) {
         Err(Error::Io(error))
@@ -26,7 +28,7 @@ fn main() -> Result<(), Error> {
     let (mut receiver, mut sender) = attachment.split();
     sender.send(&ClientMessage::Resize(SurfaceSize {
         cols: 80,
-        rows: 24,
+        rows: ROWS,
         screen_width: 640,
         screen_height: 384,
         cell_width: 8,
@@ -46,15 +48,17 @@ fn main() -> Result<(), Error> {
                 Ok(()) => {}
                 Err(Error::Io(error)) if error.kind() != io::ErrorKind::InvalidData => break,
                 // The line is not UTF-8, holds a control character such as a tab, or is too long.
-                Err(error) => eprintln!("[line not sent: {error}]"),
+                // The escape sequence clears the row that the message lands on.
+                Err(error) => eprintln!("\x1b[K[line not sent: {error}]"),
             }
         }
     });
-    while let Some(message) = receiver.recv()? {
-        match message {
-            ServerMessage::Frame(frame) => {
-                print!("\x1b[H\x1b[2J");
-                for row in &frame.rows {
+    let below = format!("\x1b[{ROWS};1H\n"); // leaves the shell's rows as they are
+    let end = loop {
+        match receiver.recv().inspect_err(|_| print!("{below}"))? {
+            Some(ServerMessage::Frame(frame)) => {
+                print!("\x1b[2J");
+                for (row, line) in frame.rows.iter().zip(1..) {
                     let cells = row.cells.iter().map(|cell| match cell.width {
                         CellWidth::SpacerTail => "", // the wide cell drew it
                         CellWidth::Wide if cell.style.invisible => "  ",
@@ -62,15 +66,20 @@ fn main() -> Result<(), Error> {
                         _ if cell.text.is_empty() => " ", // unwritten, or a wrapped row's end
                         _ => &cell.text,
                     });
-                    println!("{}", cells.collect::<String>().trim_end());
+                    // A newline after the last row would scroll row 1 out of a window that high.
+                    print!("\x1b[{line};1H{}", cells.collect::<String>().trim_end());
                 }
+                // At the shell's cursor, the terminal shows the line you type behind the prompt.
+                if let Some(at) = frame.cursor.viewport {
+                    print!("\x1b[{};{}H", at.y + 1, at.x + 1);
+                }
+                io::stdout().flush()?;
             }
-            ServerMessage::Exited { code } => {
-                println!("[exited {code}]");
-                break;
-            }
-            _ => {}
+            Some(ServerMessage::Exited { code }) => break format!("exited {code}"),
+            Some(_) => {}
+            None => break "the server closed the connection".into(),
         }
-    }
+    };
+    println!("{below}[{end}]");
     Ok(())
 }

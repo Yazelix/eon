@@ -157,3 +157,9 @@ checks!(
 fn orbit_client_embed_helper() {
     client_embed::helper();
 }
+
+#[test]
+#[ignore = "runs the attach example for client_embed, and does nothing on its own"]
+fn orbit_attach_example_helper() {
+    client_embed::attach_example_helper();
+}

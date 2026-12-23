@@ -14,7 +14,7 @@ use std::{io, thread, time::Duration};
 fn main() -> Result<(), Error> {
     let socket = match std::env::args_os().nth(1) {
         Some(path) => path.into(),
-        None => socket_directory("ratspace-demo")?.join("term-1.sock"),
+        None => socket_directory("orbit-example")?.join("term-1.sock"),
     };
     use io::ErrorKind::{ConnectionRefused, NotFound};
     let attachment = match Attachment::connect(&socket) {

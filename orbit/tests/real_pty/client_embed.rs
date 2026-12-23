@@ -1,22 +1,31 @@
 //! An outside embedder's view of Orbit through `eon-orbit-client` alone: launching, attaching,
-//! refusals, and sessions that outlive their launcher and its terminal (ORB-C19).
+//! refusals, and sessions that outlive their launcher and its terminal (ORB-C19). It also reads the
+//! screen that the `attach` example draws.
 
 use crate::terminal_identity::row_text;
 use crate::{native_process::controlling_pty, stale_socket::leave_socket, support::*};
 use orbit_client::{Attachment, Error, Launch, Receiver, Sender};
-use orbit_protocol::session::{ClientMessage, Modifiers, PhysicalKey, ServerMessage, VERSION};
+use orbit_protocol::session::{
+    ClientMessage, KeyAction, Modifiers, PhysicalKey, ServerMessage, VERSION,
+};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::{net::UnixStream, process::CommandExt, process::ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::{env, ffi::OsString, fs, net::Shutdown, sync::mpsc, thread, time::Instant};
+use std::{env, ffi::OsStr, ffi::OsString, fs, net::Shutdown, sync::mpsc, thread, time::Instant};
+
+#[path = "../../crates/client/examples/attach.rs"]
+mod attach_example;
 
 /// Marks the embedder process this check starts, and names its socket.
 const HELPER: &str = "ORBIT_CLIENT_EMBED_HELPER";
 
 /// That socket, in the embedder's working directory. As a bare argument it would be an option.
 const HELPER_SOCKET: &str = "--resume-stops";
+
+/// Marks the process that runs the `attach` example, and holds the example's socket.
+const ATTACH_SOCKET: &str = "ORBIT_ATTACH_EXAMPLE_SOCKET";
 
 fn launch(socket: &Path) -> Launch {
     let launch = Launch::new(socket).timeout(HANG);
@@ -257,8 +266,83 @@ fn modified_keys(attachment: Attachment) {
     }
 }
 
+/// The process that runs the `attach` example. The example takes its socket from the first argument,
+/// so without this check's own socket there it must not start: it would use a person's default one.
+pub fn attach_example_helper() {
+    let Some(socket) = env::var_os(ATTACH_SOCKET) else {
+        return;
+    };
+    assert_eq!(env::args_os().nth(1), Some(socket), "the first argument");
+    attach_example::main().expect("the example");
+}
+
+/// Reads frames until `ready` accepts the screen, which is its rows and the cursor's column and row.
+fn screen(
+    peer: &mut Peer,
+    ready: impl Fn(&[String], (u16, u16)) -> bool,
+) -> (Vec<String>, (u16, u16)) {
+    let mut rows = Vec::new();
+    loop {
+        match peer.receive_within() {
+            Some(ServerMessage::Frame(frame)) => {
+                rows = (0..24).map(|row| row_text(&frame, row)).collect();
+                let at = frame.cursor.viewport.expect("a cursor");
+                if ready(&rows, (at.x, at.y)) {
+                    return (rows, (at.x, at.y));
+                }
+            }
+            Some(ServerMessage::Accepted) => {}
+            other => panic!("after {rows:#?}: {:?}", other.map(|other| brief(&other))),
+        }
+    }
+}
+
+/// The `attach` example inside an outer session, whose frames are what a person sees in a terminal
+/// of 80 by 24. The example's `bash` is a script that writes the first and the last row. It exits on
+/// the line `x`, and on `c` it stops its server, which then closes the connection without Exited.
+/// `end` is what the example prints then. The script's time limits bound a session that nobody stops.
+fn attach_example_screen(typed: char, end: &str) {
+    let directory = TempDir::new();
+    let shell = "printf '\\e[Hprompt>\\e7\\e[24Hdrawn\\e8'; IFS= read -r -t 30 line\n\
+                 case $line in x) exit 3;; c) kill $PPID; read -r -t 30;; esac";
+    let record = directory.join("server.pid");
+    let (bash, pid) = (bash(), record.display());
+    let shell = format!("#!{}\necho $PPID >'{pid}'\n{shell}\n", bash.display());
+    executable(&directory, "bash", &shell);
+    let orbit = PathBuf::from(env::var_os("ORBIT_BIN").expect("ORBIT_BIN"));
+    let path = env::var_os("PATH").unwrap_or_default();
+    let first = [directory.to_path_buf(), orbit.parent().expect("bin").into()];
+    let path = env::join_paths(first.into_iter().chain(env::split_paths(&path))).expect("PATH");
+    let socket = directory.join("inner.sock");
+    let example = env::current_exe().expect("the test executable");
+    let test = "--ignored --exact orbit_attach_example_helper --nocapture";
+    let mut command = vec![example.as_os_str(), socket.as_os_str()];
+    command.extend(test.split(' ').map(OsStr::new));
+    let env = [(ATTACH_SOCKET, &*socket), ("PATH", Path::new(&path))];
+    let mut outer = Server::launch(&directory, &command, &env, &[], &[]);
+    let _session = Session::new(read_pid(&record), &socket);
+    let mut peer = Peer::attach(&outer.path, HANG.as_secs_f64());
+
+    // The example draws row 24 last and then moves the cursor off it, whether or not that scrolls.
+    let (rows, cursor) = screen(&mut peer, |rows, (_, y)| {
+        let last = rows.iter().position(|row| row == "drawn");
+        last.is_some_and(|last| last != usize::from(y))
+    });
+    assert_eq!([&rows[0], &rows[23]], ["prompt>", "drawn"], "{rows:#?}");
+    assert_eq!(cursor, (7, 0), "a typed line would not follow the prompt");
+    peer.send(&key(typed, KeyAction::Press));
+    peer.send(&crate::support::enter(KeyAction::Press));
+    let ended = |rows: &[String]| rows.iter().position(|row| row == end);
+    let (rows, _) = screen(&mut peer, |rows, _| ended(rows).is_some());
+    assert_eq!(rows[ended(&rows).unwrap() - 1], "drawn", "{rows:#?}");
+    drop(peer);
+    outer.passed(0, 10.0);
+}
+
 pub fn run() {
     failed_launches();
+    attach_example_screen('x', "[exited 3]");
+    attach_example_screen('c', "[the server closed the connection]");
 
     // The launch replaces a stale socket, and the handle names the new one. The shell quotes each
     // line it reads, unprocessed by the terminal, and then turns on the Kitty keyboard protocol.
