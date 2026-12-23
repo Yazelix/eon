@@ -27,10 +27,11 @@ use super::{
 };
 use eon_workspace_protocol::v52::{
     Action, AttentionState, CloseConsent, CloseEnd, CloseScope, Direction, FILES_ENTRY, Failure,
-    InputLock, InvokeIntent, MAX_HISTORY_TEXT_BYTES, MAX_PASTE_BYTES, Pane, PopupTarget, Response,
-    SHIFT, Sent, Side, Snapshot, Tab, TargetId, TerminalHistory, TerminalInput, TerminalKey,
-    VERSION, WorkspaceAction, WorkspaceInfo, WorkspaceTarget as SessionTarget, entry_popup,
-    pane_label_character, valid_caller, validate_paste,
+    InputLock, InvokeIntent, MAX_DETAIL_BYTES, MAX_HISTORY_TEXT_BYTES, MAX_PASTE_BYTES, Pane,
+    PopupTarget, Response, SHIFT, Sent, Side, Snapshot, Tab, TargetId, TerminalHistory,
+    TerminalInput, TerminalKey, VERSION, WorkspaceAction, WorkspaceInfo,
+    WorkspaceTarget as SessionTarget, entry_popup, pane_label_character, valid_caller,
+    validate_paste,
 };
 use serde::Serialize;
 use std::{
@@ -1302,24 +1303,23 @@ fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
             _ => return Err(Error::usage(EON_USAGE)),
         }
     }
-    let records = Registry::new()
-        .map_err(RegistryFailure::into_control)
-        .and_then(|registry| {
-            if let Some(id) = id {
-                registry
-                    .lookup(id)
-                    .map_err(RegistryFailure::into_control)?
-                    .map(|record| vec![record])
-                    .ok_or_else(|| {
-                        failure(
-                            "unknown-session",
-                            format!("session registration ps-{id} is missing"),
-                        )
-                    })
-            } else {
-                registry.list().map_err(RegistryFailure::into_control)
-            }
-        });
+    let control = |error: RegistryFailure| error.bounded(MAX_DETAIL_BYTES, !json);
+    let records = Registry::new().map_err(control).and_then(|registry| {
+        if let Some(id) = id {
+            registry
+                .lookup(id)
+                .map_err(control)?
+                .map(|record| vec![record])
+                .ok_or_else(|| {
+                    failure(
+                        "unknown-session",
+                        format!("session registration ps-{id} is missing"),
+                    )
+                })
+        } else {
+            registry.list().map_err(control)
+        }
+    });
     let records = match records {
         Ok(records) => records,
         Err(error) => return Ok(report_failure(&error, json)?),
@@ -1383,13 +1383,10 @@ fn set_aside_command(arguments: &[OsString]) -> Result<i32, Error> {
         _ => return Err(Error::usage(EON_USAGE)),
     };
     // Local output: the detail keeps the whole moved path, unbounded.
-    let registry = match Registry::new() {
-        Ok(registry) => registry,
-        Err(error) => return Ok(report_failure(&error.bounded(usize::MAX), json)?),
-    };
-    let outcome = match registry.set_aside() {
-        Ok(outcome) => outcome,
-        Err(error) => return Ok(report_failure(&error.bounded(usize::MAX), json)?),
+    let result = Registry::new().and_then(|r| r.set_aside().map(|o| (r, o)));
+    let (registry, outcome) = match result {
+        Ok(pair) => pair,
+        Err(error) => return Ok(report_failure(&error.bounded(usize::MAX, !json), json)?),
     };
     let root = registry.root();
     let shown = |path: &Path| super::workspace::inline_text(&path.display().to_string());

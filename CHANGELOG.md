@@ -123,6 +123,12 @@ names the old key and its replacement.
   now stays within one physical pixel of the spacing of the pane titles above
   it. Before, it could be two pixels off. In a short window the gap still
   shrinks (`eon-1rpqm`).
+- When `eon session registry` or its `set-aside` cannot read or move the
+  registry, the human error is now always one line, with line feeds shown as
+  `\n`. If `set-aside` fails after the move, the `session registry result is
+  uncertain` error shows its paths without quotes, a backslash as `\\` and a
+  byte that is not UTF-8 as `\xNN`. `--json` output does not change
+  (`eon-do2ir`).
 
 ## v0.2.0 (2026-12-21)
 

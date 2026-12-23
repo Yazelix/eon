@@ -13,6 +13,7 @@ use crate::{
     private_file::PrivateLock,
     supervisor::{effective_uid, request_id},
 };
+use eon_workspace_protocol::v52::Failure as ControlFailure;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
@@ -74,6 +75,7 @@ pub(super) struct Failure {
     pub publication: Publication,
     pub reserved_id: Option<String>,
     pub detail: String,
+    human: Option<String>,
     busy: bool,
     damage: bool,
     /// Set by `Registry::hint` on damage that set-aside would move.
@@ -81,19 +83,25 @@ pub(super) struct Failure {
 }
 
 impl Failure {
-    pub(super) fn into_control(self) -> eon_workspace_protocol::v52::Failure {
-        self.bounded(eon_workspace_protocol::v52::MAX_DETAIL_BYTES)
+    pub(super) fn into_control(self) -> ControlFailure {
+        self.bounded(eon_workspace_protocol::v52::MAX_DETAIL_BYTES, false)
     }
 
     /// The control failure with its detail cut to `bound` bytes, keeping `tail()`.
-    pub(super) fn bounded(self, bound: usize) -> eon_workspace_protocol::v52::Failure {
+    pub(super) fn bounded(mut self, bound: usize, human: bool) -> ControlFailure {
+        if human && let Some(detail) = self.human.take() {
+            self.detail = detail;
+        }
         let mut detail = self.to_string();
         if detail.len() > bound {
             let tail = format!("...{}", self.tail());
             detail.truncate(detail.floor_char_boundary(bound - tail.len()));
             detail.push_str(&tail);
         }
-        eon_workspace_protocol::v52::Failure {
+        if human {
+            detail = crate::workspace::inline_text(&detail);
+        }
+        ControlFailure {
             code: if self.publication == Publication::Uncertain {
                 "registry-uncertain"
             } else if self.busy {
@@ -111,6 +119,7 @@ impl Failure {
             publication: Publication::Definitive,
             reserved_id: None,
             detail: detail.into(),
+            human: None,
             busy: false,
             damage: false,
             hint: false,
@@ -135,10 +144,17 @@ impl Failure {
         self
     }
 
-    fn uncertain(path: &Path, error: impl std::fmt::Display) -> Self {
+    /// `why` follows `at`, when given, as `at: why`.
+    fn uncertain(root: &Path, dst: &Path, at: Option<&Path>, why: &dyn std::fmt::Display) -> Self {
+        let line = |show: &dyn Fn(&Path) -> String, to: String| {
+            let root = show(root);
+            let at = at.map_or_else(String::new, |at| show(at) + ": ");
+            format!("session registry {root}: moved to {to}, but {at}{why}; nothing was deleted")
+        };
         Self {
             publication: Publication::Uncertain,
-            ..Self::at(path, error)
+            human: Some(line(&inline_path, inline_path(dst))),
+            ..Self::new(line(&|p| p.display().to_string(), format!("{dst:?}")))
         }
     }
 
@@ -590,12 +606,8 @@ impl Registry {
             ));
         }
         // Moved: every later failure is uncertain, and nothing is renamed back.
-        let uncertain = |why: &dyn std::fmt::Display| {
-            Failure::uncertain(
-                &self.root,
-                format!("moved to {destination:?}, but {why}; nothing was deleted"),
-            )
-        };
+        let uncertain =
+            |at, why: &dyn std::fmt::Display| Failure::uncertain(&self.root, &destination, at, why);
         #[cfg(test)]
         self.pause(Pause::SetAsideAfterRename);
         let inspected = mismatch(OsStr::new(&target), &destination);
@@ -605,17 +617,17 @@ impl Registry {
             _ => inspected,
         };
         if let Some((_, why)) =
-            inspected.map_err(|error| uncertain(&std::io::Error::from(error)))?
+            inspected.map_err(|error| uncertain(None, &std::io::Error::from(error)))?
         {
-            return Err(uncertain(&why));
+            return Err(uncertain(None, &why));
         }
+        let synced = parent.sync_all();
         #[cfg(test)]
-        if self.fault == Some(Fault::SetAsideParentSync) {
-            return Err(uncertain(&"injected parent sync failure"));
-        }
-        parent
-            .sync_all()
-            .map_err(|error| uncertain(&format_args!("{}: {error}", state.display())))?;
+        let synced = match self.fault {
+            Some(Fault::SetAsideParentSync) => Err(std::io::Error::other("injected")),
+            _ => synced,
+        };
+        synced.map_err(|error| uncertain(Some(state), &error))?;
         Ok(SetAside::Moved {
             destination,
             validation_error,
@@ -1162,6 +1174,18 @@ fn later_format(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
         }
         _ => Ok(()),
     }
+}
+
+fn inline_path(path: &Path) -> String {
+    let mut text = String::new();
+    for chunk in path.as_os_str().as_bytes().utf8_chunks() {
+        let valid = chunk.valid().replace('\\', "\\\\");
+        text.push_str(&crate::workspace::inline_text(&valid));
+        for byte in chunk.invalid() {
+            let _ = std::fmt::Write::write_fmt(&mut text, format_args!("\\x{byte:02x}"));
+        }
+    }
+    text
 }
 
 fn random_hex<const N: usize>() -> std::io::Result<String> {

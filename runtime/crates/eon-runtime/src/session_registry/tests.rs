@@ -1707,3 +1707,41 @@ fn c38_set_aside_hint_scoping() {
         control.detail
     );
 }
+
+#[test]
+fn c38_set_aside_uncertain_formats_destination_inline() {
+    use crate::workspace::failure_human;
+    let p = |bytes: &[u8]| inline_path(Path::new(OsStr::from_bytes(bytes)));
+    assert_eq!(p(b"\xff\\xfe"), r"\xff\\xfe");
+    assert_eq!(p(b"\\xff\xfe"), r"\\xff\xfe");
+    assert_eq!(p(b"\\xff"), r"\\xff");
+    let fixture = Fixture::new();
+    let run = |state: PathBuf, name: &str| {
+        let (root, fault) = (state.join("eon/sessions"), None);
+        let mut reg = Registry { root, fault };
+        damage(&reg, &reg.create(None).unwrap().id, "truncated-record");
+        SET_ASIDE_NAME.with(|slot| *slot.borrow_mut() = Some(name.into()));
+        reg.fault = Some(Fault::SetAsideParentSync);
+        reg.set_aside().unwrap_err()
+    };
+    let (base, long) = (fixture.0.display(), r"\u{1b}".repeat(180));
+    let name = &format!("s-\"q\"\\p\n\x7f{}", "\x1b".repeat(180));
+    let h = failure_human(&run(fixture.0.join("state\\\npath"), name).bounded(usize::MAX, true));
+    let r = format!(r"{base}/state\\\npath/eon");
+    let want = format!(r#"{r}/sessions: moved to {r}/s-"q"\\p\n\u{{7f}}{long}, but {r}: injected"#);
+    assert!(h.lines().count() == 1 && h.contains(&want) && !h.contains(['\x1b', '\x7f']));
+    let sj = fixture.0.join("sj\npath");
+    let dj = sj.join("eon").join(name);
+    let jf = run(sj, name).bounded(usize::MAX, false);
+    let exp = format!("sj\npath/eon/sessions: moved to {dj:?}, but ");
+    assert!(jf.code == "registry-uncertain" && jf.detail.contains(&exp));
+    let raw = fixture.0.join(OsStr::from_bytes(b"state-\xff\"q"));
+    assert_eq!(inline_path(&raw), format!("{base}/state-\\xff\"q"));
+    if let Err(err) = fs::create_dir_all(&raw) {
+        assert_eq!(err.raw_os_error(), Some(libc::EILSEQ), "{err}");
+    } else {
+        let rh = failure_human(&run(raw, "s-raw").bounded(usize::MAX, true));
+        let q = format!(r#"{base}/state-\xff"q/eon"#);
+        assert!(rh.contains(&format!("{q}/sessions: moved to {q}/s-raw, but {q}: ")));
+    }
+}

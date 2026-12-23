@@ -10934,11 +10934,11 @@ fn c38_registry_queries_are_read_only_and_independent_of_windows() {
 fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
     let root = temporary_directory();
     let state = root.join("state\npath");
-    let run = |arguments: &[&str]| {
+    let run_in = |state: &Path, arguments: &[&str]| {
         eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
             .args(["session", "registry"])
             .args(arguments)
-            .env("XDG_STATE_HOME", &state)
+            .env("XDG_STATE_HOME", state)
             .env("EON_RUNTIME_DIR", root.join("absent-runtime"))
             .env("EON_CONFIG_HOME", root.join("absent-config"))
             .env("EON_TERMINAL", "invalid caller")
@@ -10947,6 +10947,7 @@ fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
             .output()
             .unwrap()
     };
+    let run = |arguments: &[&str]| run_in(&state, arguments);
     let json =
         |output: &Output| serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
     let hint = "'eon session registry set-aside' moves this registry aside";
@@ -10963,13 +10964,15 @@ fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
         fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
     };
     damage();
-    let failed = run(&[]);
-    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
-    let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(
-        stderr.contains(&record.display().to_string()) && stderr.contains(hint),
-        "{stderr}"
-    );
+    let err_line = |o: Output| {
+        let s = String::from_utf8_lossy(&o.stderr).into_owned();
+        let ok = o.status.code() == Some(1) && o.stdout.is_empty() && s.lines().count() == 1;
+        assert!(ok, "{o:?}");
+        s
+    };
+    let stderr = err_line(run(&[]));
+    let escaped = record.display().to_string().replace('\n', "\\n");
+    assert!(stderr.contains(&escaped) && stderr.contains(hint));
     let moved = run(&["set-aside", "--json"]);
     assert_eq!(moved.status.code(), Some(0), "{moved:?}");
     let value = json(&moved);
@@ -11028,14 +11031,37 @@ fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
     assert_eq!(json(&busy)["error"]["code"], "registry-busy");
     drop(lock);
     assert!(record.exists());
-    let odd = registry.join("bad\u{1b}\x7f\n.json");
+    let long = registry.join(format!("{}.json", "\x1b".repeat(180)));
     fs::remove_file(&record).unwrap();
+    fs::write(&long, b"{}").unwrap();
+    let e = err_line(run(&[]));
+    let ok = e.len() > 1024 && e.contains(".json") && e.contains(hint) && !e.contains('\x1b');
+    assert!(ok, "{e}");
+    let odd = registry.join("bad\u{1b}\x7f\n.json");
+    fs::remove_file(&long).unwrap();
     fs::write(&odd, b"{}").unwrap();
+    let json_has = |out: Output, p: &Path| {
+        let ok = out.status.code() == Some(1) && out.stderr.is_empty();
+        assert!(ok, "{out:?}");
+        let (v, s) = (json(&out), p.display().to_string());
+        matches!(v["error"]["detail"].as_str(), Some(d) if d.contains(&s))
+    };
+    let err = err_line(run(&[]));
+    assert!(err.contains(r"bad\u{1b}\u{7f}\n.json") && !err.contains(['\u{1b}', '\x7f']));
+    assert!(json_has(run(&["--json"]), &odd));
     let text = run(&["set-aside"]);
     assert_eq!(text.status.code(), Some(0), "{text:?}");
     let out = stdout(&text);
     assert!(out.contains(r"bad\u{1b}\u{7f}\n.json"), "{out}");
     assert!(!out.contains('\u{1b}') && !out.contains('\u{7f}'), "{out}");
+    let long = root.join(format!("long\n{}", "\x1b".repeat(180)));
+    let registry = long.join("eon/sessions");
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(&registry, b"x").unwrap();
+    let refused = err_line(run_in(&long, &["set-aside"]));
+    let escaped = format!(r"/long\n{}/eon/sessions", r"\u{1b}".repeat(180));
+    assert!(refused.contains(&escaped), "{refused}");
+    assert!(json_has(run_in(&long, &["set-aside", "--json"]), &registry));
     for arguments in [
         vec!["set-aside", "extra"],
         vec!["set-aside", "--window", "w-default"],
