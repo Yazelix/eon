@@ -1428,7 +1428,6 @@ fn supervise(
             return Err("no live recovery: checkpoint without a private identity".into());
         }
     }
-    recovery::check_live_bound(candidates.len())?;
     let started_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| format!("cannot record supervisor start: {error}"))?
@@ -2937,19 +2936,23 @@ impl SupervisorState {
             .workspaces
             .iter()
             .filter(|member| {
-                member.persistent_id.as_ref().is_some_and(|id| {
-                    !saved.is_some_and(|checkpoint| {
-                        checkpoint
-                            .core
-                            .sessions
-                            .iter()
-                            .any(|s| s.id == member.id && s.persistent_id.as_ref() == Some(id))
-                    }) || (self.start_pump.durability.sync_pending()
-                        && failure
-                            .checkpoint
-                            .as_ref()
-                            .is_some_and(|effect| effect.registrations.contains(id)))
-                })
+                member
+                    .persistent_id
+                    .as_deref()
+                    .and_then(eon_workspace_protocol::ids::persistent_session)
+                    .is_some_and(|id| {
+                        !saved.is_some_and(|checkpoint| {
+                            checkpoint.core.sessions.iter().any(|s| {
+                                s.id == member.id && s.persistent_id.as_deref() == Some(id)
+                            })
+                        }) || (self.start_pump.durability.sync_pending()
+                            && failure.checkpoint.as_ref().is_some_and(|effect| {
+                                effect
+                                    .registrations
+                                    .iter()
+                                    .any(|registered| registered == id)
+                            }))
+                    })
             })
             .map(|member| member.id.as_str())
             .collect();
@@ -7671,7 +7674,7 @@ mod tests {
                 lock,
                 None,
                 &root,
-                &root.join("a").join(&generation),
+                &crate::generation::generation_directory(&root, &generation),
                 None,
                 &[],
                 None,

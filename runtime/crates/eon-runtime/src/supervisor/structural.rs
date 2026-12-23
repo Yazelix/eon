@@ -426,18 +426,19 @@ mod tests {
         );
         assert_eq!(state.sessions.len(), 1);
         let member = state.workspaces.as_ref().unwrap().snapshot();
+        let persistent = format!("ps-{}", other.id);
         assert_eq!(
             member
                 .workspaces
                 .iter()
-                .filter(|m| m.persistent_id.as_ref() == Some(&other.id))
+                .filter(|m| m.persistent_id.as_deref() == Some(persistent.as_str()))
                 .count(),
             1
         );
         let unsaved = member
             .workspaces
             .iter()
-            .find(|m| m.persistent_id.as_ref() == Some(&other.id))
+            .find(|m| m.persistent_id.as_deref() == Some(persistent.as_str()))
             .unwrap();
         let notice = state
             .workspace_snapshot_in(None)
@@ -472,7 +473,7 @@ mod tests {
             id: "select".into(),
             caller: None,
             action: Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: WorkspaceTarget::PersistentId(other.id.clone()),
+                workspace: WorkspaceTarget::PersistentId(persistent.clone()),
             }),
         };
         let reply =
@@ -501,7 +502,7 @@ mod tests {
             id: "back".into(),
             caller: None,
             action: Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: WorkspaceTarget::PersistentId(original.clone()),
+                workspace: WorkspaceTarget::PersistentId(format!("ps-{original}")),
             }),
         };
         dispatch_control_request(back, &mut state, &inputs, &root, &runtime, generation);
@@ -534,7 +535,7 @@ mod tests {
             id: "registry".into(),
             caller: None,
             action: Action::Workspace(WorkspaceAction::RenameWorkspace {
-                workspace: Some(WorkspaceTarget::PersistentId(original.clone())),
+                workspace: Some(WorkspaceTarget::PersistentId(format!("ps-{original}"))),
                 name: "persisted".into(),
             }),
         };

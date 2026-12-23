@@ -4444,7 +4444,8 @@ popup or automatic tutorial launch.
   Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): terminal IDs `terminal-N`.
   Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
   Amended on 2026-12-09 (decided under Lucca's delegation) by `eon-7hvmq`:
-  more than 256 valid live runs, not counting pending pairs, refuse recovery
+  more than 256 valid live runs, not counting pending pairs under the former
+  cleanup policy, refuse recovery
   before any lease, as a partial-acquisition failure, publishing no session.
   Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: Recovery checks typed terminal and run IDs.
   Estimated shared Rust LOC: Child A, +105 production / +132 test.
@@ -4462,7 +4463,8 @@ popup or automatic tutorial launch.
     operation. These are fixed lifecycle budgets; clients consume their
     canonical ceilings rather than independently choosing startup allowances.
   - Replacement eonbase recovers exactly one live run. Full Eon acquires the
-    complete set of at most 256 valid runs before restoring checkpoint slots
+    complete set of at most 256 valid runs, including surviving pending Files
+    runs, before restoring checkpoint slots
     that match both terminal and run identity. Additional runs share a new
     Recovered session. Surviving terminals, including pending pairs, require
     a committed lifetime identity before management acquisition, Stop, or

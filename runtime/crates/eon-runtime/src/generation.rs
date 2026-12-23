@@ -2632,12 +2632,17 @@ pub(crate) mod tests {
             (Some("dds.sock"), "symlink to a dead socket"),
             (Some("DDS.sock"), "dead"),
         ] {
-            let runtime = TempDir::private();
+            let root = TempDir::private();
+            let id = "g1-00000000000000000000000000000001";
+            let runtime = generation_directory(&root, id);
+            crate::supervisor::prepare_runtime(&runtime).unwrap();
             for name in ["eon.sock", "update.sock", "dds.sock"] {
                 drop(UnixListener::bind(runtime.join(name)).unwrap());
             }
             symlink("/old/eon", runtime.join("eon")).unwrap();
-            fs::write(runtime.join("identity"), "identity").unwrap();
+            super::Identity::initial(id, id, None)
+                .publish(&runtime)
+                .unwrap();
             fs::set_permissions(runtime.join("identity"), fs::Permissions::from_mode(0o600))
                 .unwrap();
             let Some(name) = kept else {

@@ -791,6 +791,18 @@ pub(super) fn untracked_runs(
     )
 }
 
+/// Discovery may inspect an additional tombstone. Count only surviving live
+/// candidates, before taking any lease or interpreting a damaged checkpoint.
+pub(super) fn check_live_bound(count: usize) -> Result<(), String> {
+    let limit = MAX_SESSIONS;
+    if count > limit {
+        return Err(format!(
+            "capacity: recovery discovered {count} live terminals; limit is {limit}"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn startup_candidates(
     runtime: &Path,
     mode: LaunchMode,
@@ -802,7 +814,7 @@ pub(super) fn startup_candidates(
         LaunchMode::Workspace => PairCleanup::RecoverySweep,
         LaunchMode::Terminal => PairCleanup::WithRecord,
     };
-    discover_untracked_runs(
+    let candidates = discover_untracked_runs(
         runtime,
         mode,
         component_generation,
@@ -810,7 +822,9 @@ pub(super) fn startup_candidates(
         deadline,
         pair_cleanup,
         |_| {},
-    )
+    )?;
+    check_live_bound(candidates.len())?;
+    Ok(candidates)
 }
 
 /// Reconciles an ended run's tombstone by waiting for its endpoints to go,
@@ -7298,12 +7312,7 @@ pub(crate) mod tests {
                     stream.set_nonblocking(false).unwrap();
                     assert!(matches!(read_request(&mut stream), Req::Acquire { .. }));
                     send(&mut stream, Rep::Lease(host.identity.clone())).unwrap();
-                    if fs::symlink_metadata(super::pending_pair_marker(&host.endpoint)).is_err() {
-                        held.push(stream);
-                        continue;
-                    }
-                    assert_eq!(read_request(&mut stream), Req::Stop);
-                    send(&mut stream, Rep::Stopped(host.stop_explicitly())).unwrap();
+                    held.push(stream);
                 }
             }
         }
@@ -7334,28 +7343,37 @@ pub(crate) mod tests {
         let run = || {
             let mode = super::LaunchMode::Workspace;
             let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-            super::recover_sessions(&root, mode, TEST_GENERATION, None, deadline)
+            let candidates = super::startup_candidates(&root, mode, TEST_GENERATION, deadline)?;
+            let live = super::acquire_runs(candidates, None, deadline)?;
+            super::settle_recovered_sessions(&root, live, deadline, true)
         };
         thread::scope(|scope| {
             let (ctrl, peer) = UnixStream::pair().unwrap();
             scope.spawn(|| serve_hosts(&hosts, peer, &leased));
             let err = run().err().expect("257 live runs must refuse recovery");
-            assert!(err.contains("256-terminal recovery limit"), "{err}");
+            assert!(err.contains("limit is 256"), "{err}");
             assert_eq!(leased.load(Relaxed), 0, "refusal must not lease");
 
             let pending = &hosts[1];
             super::mark_pending_pair(&pending.endpoint).unwrap();
+            let err = run()
+                .err()
+                .expect("pending Files also occupies a live slot");
+            assert!(err.contains("limit is 256"), "{err}");
+            assert_eq!(leased.load(Relaxed), 0);
+            assert!(pending.record.exists());
+
+            // One fixture is absent from discovery; the remaining full set is admissible.
+            fs::remove_file(&hosts[MAX_SESSIONS].record).unwrap();
             let (sessions, recovered_pair) = run().unwrap();
-            assert!(recovered_pair, "expected pending pair cleanup");
+            assert!(!recovered_pair, "verified pending Files must survive");
             assert_eq!(sessions.len(), MAX_SESSIONS, "wrong recovered count");
-            let pending_id = &pending.identity.run_id;
             assert!(
-                !sessions
+                sessions
                     .iter()
-                    .any(|item| &item.identity.run_id == pending_id),
-                "pending pair {pending_id} was adopted"
+                    .any(|item| item.identity.run_id == pending.identity.run_id)
             );
-            assert!(!pending.record.exists(), "pending record was not removed");
+            assert!(pending.record.exists());
 
             let dir = root.to_path_buf();
             let mut panes = Vec::with_capacity(sessions.len());

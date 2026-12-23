@@ -6,18 +6,6 @@ use crate::checkpoint::{
 };
 use eon_workspace_protocol::v53::{Recovery, RecoveryState};
 
-/// Discovery may inspect an additional tombstone. Count only surviving live
-/// candidates, before taking any lease or interpreting a damaged checkpoint.
-pub(super) fn check_live_bound(count: usize) -> Result<(), String> {
-    let limit = eon_workspace_protocol::v53::MAX_SESSIONS;
-    if count > limit {
-        return Err(format!(
-            "capacity: recovery discovered {count} live terminals; limit is {limit}"
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn header(root: &Path, identity: &Identity) -> Result<Header, String> {
     Ok(Header {
         namespace: root
@@ -300,9 +288,9 @@ fn an_extra_live_run_beside_256_saved_slots_preserves_the_old_inode_and_opens_a_
         os::unix::{ffi::OsStringExt, fs::MetadataExt},
     };
     let root = TempDir::private();
-    assert!(check_live_bound(MAX_SESSIONS).is_ok());
+    assert!(sessions::check_live_bound(MAX_SESSIONS).is_ok());
     assert!(
-        check_live_bound(MAX_SESSIONS + 1)
+        sessions::check_live_bound(MAX_SESSIONS + 1)
             .unwrap_err()
             .starts_with("capacity:")
     );
