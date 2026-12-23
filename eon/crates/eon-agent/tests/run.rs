@@ -380,12 +380,14 @@ fn leader_exit_stops_leftover_workers() {
     assert_workers_gone(&f);
 }
 
-/// A spawned `rota` with its go-ahead: dropping it releases the run and waits for `rota`.
-struct Running(std::process::Child, PathBuf);
+/// On drop, release the run's go-ahead if present and reap `rota`.
+struct Running(std::process::Child, Option<PathBuf>);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = fs::write(&self.1, "");
+        if let Some(path) = &self.1 {
+            let _ = fs::write(path, "");
+        }
         let deadline = Instant::now() + Duration::from_secs(60);
         while !matches!(self.0.try_wait(), Ok(Some(_)) | Err(_)) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(50));
@@ -406,7 +408,7 @@ fn grace_applies_to_every_worker() {
     let report = f.dir.join("state/runs/t-1/report.md");
     let term = report.with_extension("md.term");
     let args = ["--name", "t", "--timeout", "1s"];
-    let mut child = Running(spawn_rota(&f, &args), report.with_extension("md.go"));
+    let mut child = Running(spawn_rota(&f, &args), Some(report.with_extension("md.go")));
     assert!(wait_for_file(&term), "no SIGTERM");
     thread::sleep(Duration::from_secs(1));
     assert_eq!(
@@ -424,7 +426,7 @@ fn grace_applies_to_every_worker() {
     let f = fixture("", "", &run_table("brief", command));
     let report = f.dir.join("state/runs/t-1/report.md");
     let term = report.with_extension("md.term");
-    let child = Running(spawn_rota(&f, &args), report.with_extension("md.go"));
+    let child = Running(spawn_rota(&f, &args), Some(report.with_extension("md.go")));
     assert!(wait_for_file(&term), "no SIGTERM");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _child = child;
@@ -444,7 +446,7 @@ fn cleanup_finishes_before_rota_reports() {
     let command = r#"["sh", "-c", "(setsid sh -c 'trap \"\" TERM; echo $$ > \"$1\"; exec sleep 300' x \"$0.setsid\" &); while [ ! -s \"$0.setsid\" ]; do sleep 0.05; done", "{report}"]"#;
     let f = fixture("", "", &run_table("brief", command));
     let start = Instant::now();
-    let mut child = spawn_rota(&f, &["--name", "t", "--timeout", "60"]);
+    let mut child = Running(spawn_rota(&f, &["--name", "t", "--timeout", "30"]), None);
     wait_for(&f.dir.join("state/sessions/t-1.json"));
     // Holding the registry lock keeps rota from writing its final record, so rota is still
     // running while the test checks that cleanup already finished.
@@ -458,13 +460,13 @@ fn cleanup_finishes_before_rota_reports() {
     );
     assert!(scope_empty(&unit), "{unit} still has processes");
     assert_eq!(
-        child.try_wait().unwrap(),
+        child.0.try_wait().unwrap(),
         None,
         "rota exited before the check"
     );
     assert_eq!(record(&f, "t-1")["finished"], serde_json::Value::Null);
-    held.unlock().unwrap();
-    assert_eq!(exit_within_a_minute(&mut child), Some(0));
+    drop(held);
+    assert_eq!(exit_within_a_minute(&mut child.0), Some(0));
     assert!(
         start.elapsed() >= Duration::from_secs(5),
         "no grace before SIGKILL"
@@ -478,10 +480,10 @@ fn a_leader_whose_main_thread_exited_is_still_stopped() {
     // The main thread exits with pthread_exit while another thread keeps the process alive.
     let command = r#"['python3', '-c', 'import ctypes, os, sys, threading, time; open(sys.argv[1], "w").write(str(os.getpid())); threading.Thread(target=time.sleep, args=(300,)).start(); ctypes.CDLL(None).pthread_exit(None)', '{report}']"#;
     let f = fixture("", "", &run_table("brief", command));
-    let mut child = spawn_rota(&f, &["--name", "t", "--timeout", "2s"]);
+    let mut child = Running(spawn_rota(&f, &["--name", "t", "--timeout", "2s"]), None);
     let pid = wait_for(&f.dir.join("state/runs/t-1/report.md"));
     assert!(!pid.is_empty());
-    assert_eq!(exit_within_a_minute(&mut child), Some(124));
+    assert_eq!(exit_within_a_minute(&mut child.0), Some(124));
     assert_eq!(record(&f, "t-1")["outcome"], "timeout");
     assert!(gone(pid.trim()), "leader {pid} survived");
 }
@@ -617,22 +619,40 @@ fn refuses_without_a_systemd_user_manager() {
 #[ignore = "needs a systemd user manager; see DEVELOPMENT.md"]
 fn registry_lock_delays_the_start_not_the_timeout() {
     let command = r#"['sh', '-c', 'sleep 1; echo done > "$0"', '{report}']"#;
-    let f = fixture("", "", &run_table("brief", command));
-    fs::create_dir_all(f.dir.join("state/sessions")).unwrap();
-    let held = fs::File::create(f.dir.join("state/sessions/.lock")).unwrap();
-    held.lock().unwrap();
-    let start = Instant::now();
-    let mut child = spawn_rota(&f, &["--name", "t", "--timeout", "2s"]);
-    thread::sleep(Duration::from_secs(3));
-    // Nothing starts while another command holds the registry lock.
-    assert!(!f.dir.join("state/runs/t-1/report.md").exists());
-    assert!(!f.dir.join("state/sessions/t-1.json").exists());
-    held.unlock().unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(0));
-    assert!(start.elapsed() >= Duration::from_secs(4));
-    assert_eq!(record(&f, "t-1")["outcome"], "exited");
-    let report = fs::read_to_string(f.dir.join("state/runs/t-1/report.md")).unwrap();
-    assert_eq!(report, "done\n");
+    for unwind in [false, true] {
+        let f = fixture("", "", &run_table("brief", command));
+        fs::create_dir_all(f.dir.join("state/sessions")).unwrap();
+        let held = fs::File::create(f.dir.join("state/sessions/.lock")).unwrap();
+        held.lock().unwrap();
+        let start = Instant::now();
+        let result = std::panic::catch_unwind(|| {
+            // Declare child first so unwinding releases the lock before reaping rota.
+            let mut child;
+            let held = held;
+            child = Running(spawn_rota(&f, &["--name", "t", "--timeout", "2s"]), None);
+            thread::sleep(Duration::from_secs(3));
+            // Nothing starts while another command holds the registry lock.
+            assert!(!f.dir.join("state/runs/t-1/report.md").exists());
+            assert!(!f.dir.join("state/sessions/t-1.json").exists());
+            if unwind {
+                panic!("lock held");
+            }
+            drop(held);
+            assert_eq!(exit_within_a_minute(&mut child.0), Some(0));
+        });
+        assert_eq!(result.is_err(), unwind);
+        if let Err(err) = result {
+            assert_eq!(err.downcast_ref::<&str>(), Some(&"lock held"));
+        }
+        assert!((Duration::from_secs(4)..Duration::from_secs(60)).contains(&start.elapsed()));
+        let json = record(&f, "t-1");
+        assert_eq!(json["outcome"], "exited");
+        assert!(gone_within(&json["rota_pid"].to_string(), Duration::ZERO));
+        assert!(gone(&json["pid"].to_string()));
+        assert!(scope_empty(json["unit"].as_str().unwrap()));
+        let report = fs::read_to_string(f.dir.join("state/runs/t-1/report.md")).unwrap();
+        assert_eq!(report, "done\n");
+    }
 }
 
 #[test]
