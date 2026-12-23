@@ -2262,15 +2262,16 @@ arguments. A consumer that closes stdout early leaves the checks' exit status in
   `~/.config/nushell/config.nu` and `env.nu`. Environment variables, secrets
   and hooks set in your own configuration apply in Eon terminals, so look
   there first.
-- **`eon: cannot initialize Atuin` when a shell starts:** the warning names the
-  Atuin that Eon found first on your PATH and what went wrong. Eon does not
+- **`eon: cannot initialize Atuin` when a shell starts:** the warning says what
+  went wrong and, in most cases, names the Atuin that Eon found first on your
+  PATH. Eon does not
   fall back to its bundled Atuin, because an older version can fail on a
   history database that a newer one has migrated. Eon supports Atuin 18.2.0 or
-  later, and `atuin --version` shows yours. If the warning says that `init`
-  failed, `atuin init bash` or `atuin init nu` shows the whole error. If it says
-  that Eon does not support the script, Atuin itself shows no error. Update or
-  remove that Atuin. Set `atuin = false` under `[shell]` to silence the warning.
-  Eon's choice is described under
+  later. If the warning names a program, run it with `--version` to see yours.
+  If `init` failed, run it with `init bash` or `init nu` to see the whole error.
+  If the warning says that Eon does not support the script, Atuin itself shows no
+  error. Update or remove that Atuin. Set `atuin = false` under `[shell]` to
+  silence the warning. Eon's choice is described under
   [Managed tools](CONFIGURATION.md#managed-tools).
 - **A replacement window rejects configuration:** fix `config.toml` and run
   `eon window attach`; the existing terminals remain alive.
