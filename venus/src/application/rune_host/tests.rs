@@ -985,6 +985,69 @@ fn notice_covering_a_link_keeps_hover_and_open_working() {
 }
 
 #[test]
+fn a_busy_pane_title_change_keeps_the_hovered_link_and_its_held_click() {
+    use WindowEvent::{CursorMoved, ModifiersChanged, RedrawRequested};
+    let mut h = busy_host(|| {});
+    h.apply_geometry(NATIVE);
+    on_focus(&mut h, true, &mut Tx::default());
+    h.app.initial_scale_pending = false;
+    let window = h.app.window.as_ref().unwrap();
+    let m = window.renderer.metrics();
+    let size = surface_size(window.grid_screen().unwrap(), m).unwrap();
+    let viewport = window.native.layout.borrow().selected().unwrap().viewport;
+    for mut msg in grid_fixture(0, size) {
+        if let ServerMessage::Frame(f) = &mut msg {
+            f.rows[0].cells[0].hyperlink = "mailto:eon-73u77@example.invalid".into();
+        }
+        h.app.terminal.model.apply(msg).unwrap();
+    }
+    let id = prepare(&mut h);
+    present(&mut h, id);
+    let send = |h: &mut Host, e| {
+        h.dispatch_window_event(&e, || 1.0, || Ok(()), &mut Tx::default())
+            .1
+    };
+    let moved = CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: PhysicalPosition::new(
+            f64::from(viewport.left + m.padding + m.width * 0.5),
+            f64::from(viewport.top + m.padding + m.height * 0.5),
+        ),
+    };
+    let open = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    send(&mut h, moved);
+    let hand = send(&mut h, ModifiersChanged(open.into()));
+    assert_eq!(hand, Some(CursorIcon::Pointer));
+    // A program's title names its pane and its busy terminal in one snapshot.
+    let retitle = |h: &mut Host, title: &str| {
+        let hovered = h.app.links.focus.clone();
+        let mut next = h.app.workspace_model.snapshot().unwrap().clone();
+        next.tabs[0].columns[0].panes[0].label = title.into();
+        next.busy.as_mut().unwrap().terminals[0].name = title.into();
+        h.app.handle_workspace(snapshot_event(next));
+        let placed = h.app.presentation.has_presented_geometry();
+        assert!(placed, "{title}: a title moves nothing");
+        assert_eq!(send(h, RedrawRequested), None, "the hand must stay");
+        let id = prepare(h);
+        present(h, id);
+        assert!(h.app.links.focus == hovered, "{title}: the link must stay");
+    };
+
+    retitle(&mut h, "p1  Hovered");
+    left(&mut h, ElementState::Pressed);
+    retitle(&mut h, "p1  Held");
+    left(&mut h, ElementState::Released);
+    assert_eq!(
+        h.app.links.notice(),
+        Some("Only HTTP and HTTPS links can be opened. Copy other targets explicitly.")
+    );
+}
+
+#[test]
 fn requests_drained_during_a_user_event_reach_the_host_once() {
     let ended = Recorder::default();
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", {

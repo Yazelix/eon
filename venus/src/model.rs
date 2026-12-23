@@ -353,8 +353,8 @@ fn without_attention(tabs: &[Tab]) -> Vec<Tab> {
 }
 
 /// Whether the view differs only in labels, pins, tags or attention, the bar label's badge included,
-/// ignoring workspace metadata the Eon Bar's workspace label does not show. The caller
-/// separately checks pure label changes and moving sidebar rows.
+/// ignoring busy terminals and workspace metadata the Eon Bar's workspace label does not show.
+/// The caller separately checks pure label changes and moving sidebar rows.
 #[must_use]
 pub fn attention_only_change(current: &Snapshot, next: &Snapshot) -> bool {
     let plain = |snapshot: &Snapshot| Snapshot {
@@ -362,6 +362,7 @@ pub fn attention_only_change(current: &Snapshot, next: &Snapshot) -> bool {
         workspaces: Vec::new(),
         active_workspace: String::new(),
         attention_queue: Vec::new(),
+        busy: None,
         ..snapshot.clone()
     };
     (current.tabs != next.tabs || hidden_needs_input(current) != hidden_needs_input(next))
@@ -370,7 +371,8 @@ pub fn attention_only_change(current: &Snapshot, next: &Snapshot) -> bool {
 }
 
 /// Label/pin/tag updates change painted text without changing any input geometry; the workspace
-/// label's text sizes it, so it is geometry.
+/// label's text sizes it, so it is geometry. Busy terminals repeat pane labels, but
+/// only the quit prompt shows them, so they are left out.
 #[must_use]
 pub fn labels_only_change(current: &Snapshot, next: &Snapshot) -> bool {
     let plain = |snapshot: &Snapshot| {
@@ -378,6 +380,7 @@ pub fn labels_only_change(current: &Snapshot, next: &Snapshot) -> bool {
         snapshot.workspaces.clear();
         snapshot.active_workspace.clear();
         snapshot.attention_queue.clear();
+        snapshot.busy = None;
         for pane in snapshot
             .tabs
             .iter_mut()
@@ -1349,7 +1352,11 @@ pub(crate) mod tests {
         assert_eq!(model.notice(), Some("keep this notice"));
         snapshot.tabs[0].columns[0].panes[0].label = "p1  Review · ../repo".into();
         snapshot.tabs[0].columns[0].panes[0].pinned_name = Some("Review".into());
-        assert!(labels_only_change(&before, &snapshot));
+        snapshot.busy = Some(workspace::BusyTerminals {
+            terminals: vec![],
+            omitted: 1,
+        });
+        assert!(labels_only_change(&before, &snapshot), "busy moves nothing");
         assert_eq!(
             model.apply(WorkspaceResponse::Snapshot(snapshot)),
             (true, false)
@@ -1919,6 +1926,20 @@ pub(crate) mod tests {
                 "queue updates move no geometry"
             );
         }
+        // An agent's title also names its attention record.
+        let mut titled = working.clone();
+        titled.busy = Some(workspace::BusyTerminals {
+            terminals: vec![],
+            omitted: 1,
+        });
+        let pane = &mut titled.tabs[1].columns[0].panes[0];
+        pane.label = "pane-2  Review".into();
+        let record = pane.attention.as_mut().unwrap().record.as_mut();
+        record.unwrap().name = "Review".into();
+        assert!(
+            attention_only_change(&working, &titled),
+            "busy moves nothing"
+        );
         working.workspaces.push(workspace::WorkspaceInfo {
             id: "s2".into(),
             persistent_id: Some(format!("ps-{:048x}", 2)),

@@ -48,6 +48,9 @@ names the old key and its replacement.
 - The Nix packages `default` and `no-helix` accept
   `.override { atuinPackage = ...; }` to replace the bundled Atuin.
   `eon versions` reports such a build as `local-override` (`eon-0w5w1`).
+- A link under the pointer stays highlighted and clickable while a program in any
+  pane changes its title. Before, the pointer flipped between hand and arrow, and
+  Ctrl+click (Command+click on macOS) often did nothing (`eon-73u77`).
 
 ## v0.2.0 (2026-12-21)
 
