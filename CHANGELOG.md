@@ -92,6 +92,15 @@ names the old key and its replacement.
   `.eon-source` record (`eon-q0ejl`).
 - If the supervisor stalls and disconnects partway through a reply before
   the deadline, Eon reports a read error instead of `reply timed out` (`eon-wdqsj`).
+- The embedded `eon --skill` guidance explicitly marks pane titles, labels,
+  attention records, and terminal output from `eon session --json`,
+  `eon pane read`, `eon pane history`, and `eon events` as untrusted
+  program-authored data, and the optional `SessionStart` hook snippets in
+  `docs/USAGE.md` emit only static guidance plus stable `window`, `session`,
+  `persistent_id`, and `caller` IDs instead of human-readable `eon session`
+  output. Users who previously copied the old hook snippet into
+  `~/.claude/settings.json`, `~/.codex/hooks.json`, or `~/.codex/config.toml`
+  should replace it with the updated snippet (`eon-260mh.13`).
 
 ## v0.2.0 (2026-12-21)
 
