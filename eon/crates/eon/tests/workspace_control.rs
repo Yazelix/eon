@@ -6987,6 +6987,18 @@ fn recovery_with_dir_keeps_live_terminals_and_opens_a_new_tab() {
         let sessions: Vec<_> = recovered_tab.panes().map(|p| p.session.as_str()).collect();
         assert_eq!(sessions, ["terminal-1", "terminal-2"]);
         assert_eq!(identities(), before);
+        // The start pump may answer Inspects before the attempted new tab has
+        // finished failing. Await the actual diagnostic, not an early snapshot.
+        if fail_orbit {
+            poll_until("failed recovery launch --dir diagnostic", WAIT, |_| {
+                let stderr = fs::read_to_string(&stderr_path).unwrap();
+                stderr
+                    .contains("Cannot open launch --dir tab at")
+                    .then_some(())
+                    .ok_or(stderr)
+            })
+            .unwrap();
+        }
         let stderr = fs::read_to_string(&stderr_path).unwrap();
         let warnings: Vec<_> = stderr
             .lines()
