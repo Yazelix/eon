@@ -639,8 +639,8 @@ Exact winit 0.30.13 line and pixel wheel events support cell-normalized bounded
 native accumulation. AccessKit text runs and text positions, at the exact
 release in `docs/CRATES.md`, support selection derived from the accepted
 scene. On the earlier winit host (releases through `v0.1.29`), exact
-wl-clipboard-rs 0.9.3 supplied the isolated native Wayland text effect, and
-Venus's clipboard worker supplies it through the same package on `edge`
+wl-clipboard-rs 0.9.3 supplied the isolated native Wayland text effect.
+Venus's clipboard worker now supplies it through the same package
 ([Clipboard read deadline](#clipboard-read-deadline),
 [Native text clipboard](CRATES.md#native-text-clipboard)).
 
@@ -712,7 +712,7 @@ message unchanged and keeps no terminal paste policy.
 
 Exact winit 0.30.13 supplies logical Ctrl+Shift+V and `NamedKey::Paste`. On the
 earlier winit host, exact wl-clipboard-rs 0.9.3 returned ordinary Wayland
-clipboard bytes for a selected text MIME; on `edge` Venus's clipboard worker
+clipboard bytes for a selected text MIME. Venus's clipboard worker now
 returns them through the same package. Venus bounds and UTF-8-validates them; empty or non-text content stays
 visible. Mars `21109e3ebc24b63da11bae644dfb9bab28ce0e18` confirms the same Linux
 shortcuts. Venus reuses no Mars binding, clipboard, or terminal code.

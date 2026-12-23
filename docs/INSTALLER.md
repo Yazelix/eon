@@ -193,8 +193,9 @@ so push the tag first and dispatch the workflow on it. The draft is unsigned.
 Before signing, the
 maintainer who holds the release key compares its `SHA256SUMS` with one from
 a local build of `.#release` at the same commit. If
-they differ, do not sign: stop and file a bead, since bit-for-bit parity of the
-hosted and local builds is unproven until a rehearsal shows it. The
+they differ, do not sign: stop and file a bead. A hosted rehearsal on
+2026-11-07 produced the same archive and installer, bit for bit, as the local
+build of its commit (`eon-igae.15.1`), so a difference needs an explanation. The
 [custody policy](DISTRIBUTION.md#release-signing-custody-and-recovery) requires
 the owner to sign in a separate context, with the private key outside the
 development environment (see that record for the dev-host signings of

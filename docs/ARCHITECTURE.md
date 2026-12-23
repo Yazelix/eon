@@ -675,8 +675,6 @@ test path.
 
 ### Upstream engagement
 
-File no Rune issues before v0.2.0 beta, umbrella included.
-
 - **First after-beta step:** open one umbrella issue on `anomalyco/rune`
   describing the whole plan before filing individual pieces.
 - **Scope:** ask strictly for generic primitives (monospace text runs, per-row

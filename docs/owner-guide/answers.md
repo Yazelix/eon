@@ -96,8 +96,11 @@ the terminal caller field routes requests, rather than granting authority.
 Name the revision, artifact, platform and check. Beta (v0.2.0) is current.
 Linux Wayland is supported. Apple Silicon macOS is preview.
 Review complements scoped execution evidence.
-Hosted/local bit-for-bit parity remains unproven. The historical record does
-not identify its independent reviewers; request a change's review ledger.
+The historical record does not identify its independent reviewers; request a
+change's review ledger.
+One hosted rehearsal, on 2026-11-07, matched the local archive and installer of
+its commit bit for bit. Each release still needs its own checksum comparison,
+and a difference stops the signing.
 [Chapter 10](10-packaging-and-proof.md);
 [docs/CONTRACTS.md:22](../CONTRACTS.md),
 [docs/DISTRIBUTION.md:48](../DISTRIBUTION.md), [SECURITY.md:9](../../SECURITY.md),

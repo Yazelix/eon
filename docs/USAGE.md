@@ -208,6 +208,10 @@ nix profile add --refresh github:eonterm/eon/main
 
 `main` always holds the latest release. To get fixes before they are released,
 install `github:eonterm/eon/edge` instead. It gets every change as it lands.
+On a Mac, an `edge` install can build Eon from source, which takes longer. The
+automatic Mac build for the optional
+[binary cache](DISTRIBUTION.md#optional-binary-cache) starts on `v*` tags, not
+on pushes to `edge`, and it uploads only while Mac publishing is on.
 Tags such as `github:eonterm/eon/v0.1.16` name one exact release and never
 update. See [Update](#update).
 

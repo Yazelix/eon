@@ -51,6 +51,8 @@ names the old key and its replacement.
 
 ## v0.2.0 (2026-12-21)
 
+This version was cut on 2026-12-21 and published on 2026-12-22.
+
 ### Upgrading from v0.1.29
 
 - Action needed: Eon's repository moved from `Yazelix/eon` to `eonterm/eon`,

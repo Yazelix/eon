@@ -103,11 +103,15 @@ macOS is a Nix-only preview
 ([product.rs:8](../../eon/crates/eon/src/product.rs),
 [docs/DISTRIBUTION.md:48](../DISTRIBUTION.md), [SECURITY.md:9](../../SECURITY.md)).
 
-Hosted/local bit-for-bit parity remains unproven. The historical record does
-not name its independent reviewers; request the review ledger for the change
-you are assessing. A policy requiring review is not evidence that it happened
-([docs/INSTALLER.md:197](../INSTALLER.md),
-[docs/CONTRACTS.md:28-41](../CONTRACTS.md),
+One hosted rehearsal, on 2026-11-07, produced the same archive and installer,
+bit for bit, as the local build of its commit. That proves parity for that
+commit only. The maintainer still compares the checksums of each release and
+does not sign if they differ ([docs/INSTALLER.md:197](../INSTALLER.md)).
+
+The historical record does not name its independent reviewers; request the
+review ledger for the change you are assessing. A policy requiring review is
+not evidence that it happened
+([docs/CONTRACTS.md:28-41](../CONTRACTS.md),
 [Proof and Review](../AGENT-RULES.md#proof-and-review)).
 
 <!-- owner-only:start -->
