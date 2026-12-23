@@ -468,6 +468,9 @@ pub struct Lockfile {
     pub landed_sha256: Digest,
 }
 
+/// Scorer-owned JUnit output path relative to the task work directory, not the workspace root.
+pub(crate) const SCORER_JUNIT_PATH: &str = "target/.agent-bench-scorer/junit.xml";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Test {
@@ -475,6 +478,8 @@ pub struct Test {
     pub command: Vec<Text>,
     /// The warm build's argv template, at least the program.
     pub build: Vec<Text>,
+    /// Scorer-owned JUnit output relative to the task work directory, always
+    /// [`SCORER_JUNIT_PATH`].
     pub junit_path: Text,
 }
 
@@ -718,15 +723,56 @@ fn validate_config(config: &Config) -> Result<()> {
     }
 }
 
+fn program_basename(text: &str) -> Option<&str> {
+    std::path::Path::new(text).file_name()?.to_str()
+}
+
+/// Whether argument 0's file name is exactly `eon-test`.
+pub(crate) fn uses_eon_test(argv: &[Text]) -> bool {
+    argv.first().map(Text::as_str).and_then(program_basename) == Some("eon-test")
+}
+
+fn check_test_argv(what: &str, argv: &[Text], build: bool) -> Result<()> {
+    let Some(first) = argv.first() else {
+        fail!("{what} needs at least the program");
+    };
+    for (index, arg) in argv.iter().enumerate() {
+        let text = arg.as_str();
+        if text.contains('\0') {
+            fail!("{what}[{index}] contains a NUL byte");
+        }
+        match program_basename(text) {
+            Some("cargo") => fail!("{what} must not invoke cargo: {text}"),
+            Some("eon-test") if index > 0 => {
+                fail!("{what} must invoke eon-test directly, not through {first}")
+            }
+            _ => {}
+        }
+    }
+    if uses_eon_test(argv) {
+        match (build, argv.get(1).map(Text::as_str)) {
+            (true, Some("list")) => {}
+            (true, other) => fail!("{what} must run `eon-test list ...`, not {other:?}"),
+            (false, Some("list" | "--doc")) => {
+                fail!("{what} must run tests, not eon-test list or --doc")
+            }
+            (false, _) => {}
+        }
+    }
+    Ok(())
+}
+
 fn validate_task(task: &Task) -> Result<()> {
     if task.wall_cap_s == 0 {
         fail!("wall_cap_s must be at least 1");
     }
-    if task.test.command.is_empty() {
-        fail!("test.command needs at least the program");
-    }
-    if task.test.build.is_empty() {
-        fail!("test.build needs at least the program");
+    check_test_argv("test.command", &task.test.command, false)?;
+    check_test_argv("test.build", &task.test.build, true)?;
+    if task.test.junit_path.as_str() != SCORER_JUNIT_PATH {
+        fail!(
+            "test.junit_path must be {SCORER_JUNIT_PATH}, not {}",
+            task.test.junit_path
+        );
     }
     if task.scorer.command.is_empty() {
         fail!("scorer.command needs at least the program");
@@ -759,7 +805,7 @@ pub(crate) mod tests {
     const GOLDEN_JUDGE_V1: &str =
         "5b0e5dd30093f54cb9ab26b19bc448dfcf9743ae263ca9fcb9e167a6f5c4a789";
     pub(crate) const GOLDEN_TASK: &str =
-        "78efaa723c7800a15d7cbc4ded905810ccaf1658ded32a4813d94c6b7ce2d6f1";
+        "1c80e93469198669b0c42445b94bed4afcba3cd5789855a0fe0ee5a5d8afe5fb";
 
     fn value(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
@@ -1012,6 +1058,8 @@ pub(crate) mod tests {
                 edited["role"] = json!("builder");
                 edited.as_object_mut().unwrap().remove("rubric_sha256");
             }
+            // A changed build[1] is valid only when build[0] is not eon-test.
+            ".test.build[1]" => edited["test"]["build"][0] = json!("cargo-nextest"),
             _ => {}
         }
     }
@@ -1024,9 +1072,10 @@ pub(crate) mod tests {
             leaves(&original, Vec::new(), &mut paths);
             assert!(paths.len() > 20, "{label}");
             for path in paths {
-                // The schema names the record type; another value is another record, not a
-                // changed field.
-                if dotted(&path) == ".schema" {
+                // The schema names the record type and junit_path is pinned to the scorer
+                // path, another value is another record, not a changed field.
+                let field = dotted(&path);
+                if field == ".schema" || field == ".test.junit_path" {
                     continue;
                 }
                 let leaf = at(&mut original.clone(), &path).clone();
@@ -1290,6 +1339,58 @@ pub(crate) mod tests {
         let mut planner_reviewed = reviewed;
         planner_reviewed["role"] = json!("planner");
         assert!(hash_json(&planner_reviewed).is_ok());
+    }
+
+    #[test]
+    fn eon_test_runtime_socket_task_is_valid_and_wrappers_are_refused() {
+        let mut runtime = value(TASK);
+        runtime["scope_paths"] = json!(["runtime"]);
+        runtime["test"]["command"] = json!(["eon-test", "-p", "eon-runtime"]);
+        runtime["test"]["build"] = json!(["eon-test", "list", "-p", "eon-runtime"]);
+        assert!(hash_json(&runtime).is_ok());
+        for argv in [
+            json!(["cargo", "test"]),
+            json!(["/nix/store/0000-cargo/bin/cargo", "test"]),
+            json!(["nix", "develop", "-c", "cargo", "test"]),
+            json!(["env", "FOO=1", "cargo", "test"]),
+            json!(["nix", "develop", "-c", "eon-test"]),
+        ] {
+            let mut task = runtime.clone();
+            task["test"]["command"] = argv;
+            assert!(hash_json(&task).is_err());
+        }
+        for (command, build) in [
+            (
+                json!(["eon-test", "-p", "eon-runtime"]),
+                json!(["eon-test"]),
+            ),
+            (json!(["eon-test", "list"]), json!(["eon-test", "list"])),
+            (json!(["eon-test", "--doc"]), json!(["eon-test", "list"])),
+            (json!(["eon-test", "-p\0x"]), json!(["eon-test", "list"])),
+        ] {
+            let mut task = runtime.clone();
+            task["test"]["command"] = command;
+            task["test"]["build"] = build;
+            assert!(hash_json(&task).is_err());
+        }
+        for path in [
+            "target/nextest/default/junit.xml",
+            "target/other/junit.xml",
+            "target/../junit.xml",
+            "/target/.agent-bench-scorer/junit.xml",
+        ] {
+            let mut task = runtime.clone();
+            task["test"]["junit_path"] = json!(path);
+            assert!(hash_json(&task).is_err(), "{path} was accepted");
+        }
+        for command in [
+            json!(["cargo-nextest", "nextest", "run"]),
+            json!(["/bin/sh", "-c", "echo hi"]),
+        ] {
+            let mut task = runtime.clone();
+            task["test"]["command"] = command;
+            assert!(hash_json(&task).is_ok());
+        }
     }
 
     #[test]

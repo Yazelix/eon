@@ -149,6 +149,16 @@ SHA-256 over RFC 8785 canonical JSON (`tasks/<hash>.json`). It pins:
   timeout and environment-filter settings, only `wall_cap_s` and
   `env.pass` / `env.exclude` belong to the task record; `wall_cap_multiplier`
   stays on the configuration's `limits`.
+- Test contract: the validators refuse any argument whose file name is
+  exactly `cargo` and any `eon-test` outside argument 0 (`cargo-nextest` and
+  `/bin/sh` stay allowed), while scoring and admission enforce `eon-test`:
+  `test.command` runs tests through it (never `list` or `--doc`) and
+  `test.build` is `eon-test list ...`. Text inside `sh -c "..."`
+  is not parsed here and admission catches those cases. `test.junit_path` is
+  exactly `target/.agent-bench-scorer/junit.xml` relative to the task work
+  directory, never the workspace root. `env.pass` keeps `FONTCONFIG_FILE`,
+  `env.lockfiles` lists `Cargo.lock`, `installer/Cargo.lock` and `lab/Cargo.lock`,
+  and `ORBIT_BIN` stays unset (`agent-jail` refuses it in `env.json`).
 
 A follow-up bead under `eon-2r02l` (plan item `R10` of `eon-2r02l.11`) will add
 a task kind for reviewer cases.
@@ -324,9 +334,17 @@ run-gate (`R5`), and stream-parser (`R3`) primitives that exist today in
    another checkout, worktree, the bench store, or `cases.toml` flags the row;
    a flagged row never counts and is re-run once.
 6. **Separate-copy scoring (plan item `SC` — `eon-2r02l.4`'s scorer without the
-   jail; `eon-2r02l.4` keeps the jail mode on top):** overlays the hidden key
-   into a separate copy, reverts and flags any edits to `protected_paths`, and
-   runs exact F2P and P2P tests through the heavy queue.
+   jail, where `eon-2r02l.4` keeps the jail mode on top and `eon-2r02l.10` owns
+   the in-run heavy client):** overlays the hidden key into a separate copy,
+   reverts and flags any edits to `protected_paths`, and runs exact F2P and
+   P2P tests through the heavy queue as `eon-test` (the scorer appends
+   `--no-fail-fast --ignore-default-filter -E <exact filter> --config-file` to
+   the task's `test.command`), writing scorer-owned JUnit under the task work
+   directory. A `--doc` after `-p` reaches nextest, which rejects it, and
+   admission catches it because `base + key` fails by assertion while
+   `landed + key` passes. `--no-run` omits
+   JUnit, so the scorer's missing-JUnit rule marks expected tests missing and
+   unresolved.
 
 ### `clone` vs `jail`
 

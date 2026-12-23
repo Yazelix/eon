@@ -147,6 +147,16 @@ fn record_diff_and_pool() {
     );
     let task = record(&store, "task.json", TASK, |_| {});
 
+    // A cargo-test task is refused with exit 1 and nothing stored.
+    let rejected_file = dir.path().join("rejected_task.json");
+    let mut rejected: serde_json::Value = serde_json::from_str(TASK).unwrap();
+    rejected["test"]["command"] = serde_json::json!(["cargo", "test"]);
+    std::fs::write(&rejected_file, serde_json::to_vec(&rejected).unwrap()).unwrap();
+    let refused = bench(&["record", "--store", path(&store), path(&rejected_file)]);
+    assert_eq!(code(&refused), 1, "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("must not invoke cargo"));
+    assert_eq!(std::fs::read_dir(store.join("tasks")).unwrap().count(), 1);
+
     // A record missing a field is refused with exit 1 and nothing stored.
     let broken = dir.path().join("broken.json");
     std::fs::write(&broken, CONFIG.replace("\"effort\"", "\"effort_\"")).unwrap();
@@ -418,7 +428,7 @@ fn trial_check_expands_and_refuses_invalid_inputs() {
     );
     assert_eq!(
         runs[0]["task_hash"],
-        "78efaa723c7800a15d7cbc4ded905810ccaf1658ded32a4813d94c6b7ce2d6f1"
+        "1c80e93469198669b0c42445b94bed4afcba3cd5789855a0fe0ee5a5d8afe5fb"
     );
     assert_eq!(runs[0]["repeat"], 1);
     assert_eq!(runs[0]["effective_wall_cap_s"], 5400);

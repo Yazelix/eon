@@ -40,6 +40,64 @@ pub struct Test {
     pub build: Vec<String>,
 }
 
+fn program_basename(text: &str) -> Option<&str> {
+    std::path::Path::new(text).file_name()?.to_str()
+}
+
+fn uses_eon_test(argv: &[String]) -> bool {
+    argv.first().map(String::as_str).and_then(program_basename) == Some("eon-test")
+}
+
+fn check_test_argv(what: &str, argv: &[String], build: bool) -> Result {
+    let Some(first) = argv.first().filter(|arg| !arg.is_empty()) else {
+        return Err(format!("{what} needs a non-empty program"));
+    };
+    for (index, text) in argv.iter().enumerate() {
+        if text.contains('\0') {
+            return Err(format!("{what}[{index}] contains a NUL byte"));
+        }
+        if program_basename(text) == Some("cargo") {
+            return Err(format!("{what} must not invoke cargo: {text}"));
+        }
+        if program_basename(text) == Some("eon-test") && index > 0 {
+            return Err(format!(
+                "{what} must invoke eon-test directly, not through {first}"
+            ));
+        }
+    }
+    if uses_eon_test(argv) {
+        let arg = argv.get(1).map(String::as_str);
+        if build && arg != Some("list") {
+            return Err(format!("{what} must run `eon-test list ...`, not {arg:?}"));
+        }
+        if !build && matches!(arg, Some("list" | "--doc")) {
+            return Err(format!("{what} must run tests, not eon-test list or --doc"));
+        }
+    }
+    Ok(())
+}
+
+/// Validates the test templates' argv shape without looking at variables.
+pub(crate) fn validate_test_argv(test: &Test) -> Result {
+    check_test_argv("test.command", &test.command, false)?;
+    check_test_argv("test.build", &test.build, true)
+}
+
+/// Validates the test templates and the variables they rely on.
+pub(crate) fn validate_test(test: &Test, variables: &BTreeMap<String, String>) -> Result {
+    validate_test_argv(test)?;
+    if variables.contains_key("ORBIT_BIN") {
+        return Err("env.json variables must not set ORBIT_BIN".into());
+    }
+    let fontconfig = variables
+        .get("FONTCONFIG_FILE")
+        .is_some_and(|value| !value.is_empty());
+    if !fontconfig && (uses_eon_test(&test.command) || uses_eon_test(&test.build)) {
+        return Err("env.json variables must keep FONTCONFIG_FILE for eon-test".into());
+    }
+    Ok(())
+}
+
 /// `env.json`. Field order is the file's; every unordered list is sorted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,6 +222,7 @@ impl TaskEnv {
             }
         }
         let (bytes, env) = EnvFile::read(&dir)?;
+        validate_test(&env.test, &env.variables)?;
         let tools = ToolsFile::read(&dir)?;
         let expected: BTreeSet<&str> = env
             .closure
@@ -511,7 +570,14 @@ pub(crate) mod tests {
             dev_shell: "devShells.x86_64-linux.default".into(),
             exclude: vec!["br".into()],
             pass: vec![],
-            variables: [("CC".to_owned(), format!("{}/bin/cc", path("cc")))].into(),
+            variables: [
+                ("CC".to_owned(), format!("{}/bin/cc", path("cc"))),
+                (
+                    "FONTCONFIG_FILE".to_owned(),
+                    format!("{}/fonts.conf", path("cc")),
+                ),
+            ]
+            .into(),
             dropped: vec![],
             path: vec![format!("{}/bin", path("cc"))],
             test: Test {
@@ -537,6 +603,7 @@ pub(crate) mod tests {
         let env = fixture(&dir, &["cc", "tool"]);
         assert!(matches!(env.store(), Store::Task { env_sha256 } if env_sha256.len() == 64));
         assert_eq!(env.template(Template::Build), ["eon-test", "list"]);
+        assert_eq!(env.template(Template::Test), ["eon-test"]);
         // nix copy's .links directory is not a store path.
         std::fs::create_dir(dir.join("store/nix/store/.links")).unwrap();
         assert!(TaskEnv::load(&dir).is_ok());
@@ -557,6 +624,40 @@ pub(crate) mod tests {
         std::fs::remove_dir(dir.join("store/nix/store/.links")).unwrap();
         std::os::unix::fs::symlink("/tmp", dir.join("store/nix/store/.links")).unwrap();
         assert!(TaskEnv::load(&dir).unwrap_err().contains(".links"));
+    }
+
+    #[test]
+    fn validate_test_accepts_runtime_eon_test_and_refuses_cargo_or_missing_fontconfig() {
+        let two = |command: &[&str], build: &[&str]| Test {
+            command: command.iter().map(|arg| (*arg).to_owned()).collect(),
+            build: build.iter().map(|arg| (*arg).to_owned()).collect(),
+        };
+        let test = |command: &[&str]| two(command, &["eon-test", "list"]);
+        let fonts = BTreeMap::from([("FONTCONFIG_FILE".to_owned(), path("fonts"))]);
+        let runtime = test(&["eon-test", "-p", "eon-runtime"]);
+        assert!(validate_test(&runtime, &fonts).is_ok());
+        for bad in [
+            test(&["nix", "develop", "-c", "cargo", "test"]),
+            test(&["env", "FOO=1", "cargo", "test"]),
+            test(&["nix", "develop", "-c", "eon-test"]),
+            two(&["eon-test"], &["eon-test"]),
+            two(&["eon-test", "list"], &["eon-test", "list"]),
+            two(&["eon-test", "--doc"], &["eon-test", "list"]),
+        ] {
+            assert!(validate_test(&bad, &fonts).is_err(), "{bad:?} was accepted");
+        }
+        for good in [
+            test(&["cargo-nextest", "nextest", "run"]),
+            test(&["/bin/sh", "-c", "echo hi"]),
+        ] {
+            assert!(validate_test(&good, &fonts).is_ok());
+        }
+        let missing = validate_test(&runtime, &BTreeMap::new()).unwrap_err();
+        assert!(missing.contains("FONTCONFIG_FILE"), "{missing}");
+        let mut orbit = fonts.clone();
+        orbit.insert("ORBIT_BIN".to_owned(), path("orbit"));
+        let err = validate_test(&runtime, &orbit).unwrap_err();
+        assert!(err.contains("ORBIT_BIN"), "{err}");
     }
 
     #[test]

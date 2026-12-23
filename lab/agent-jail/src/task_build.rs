@@ -366,9 +366,7 @@ pub fn store(
     for pattern in &options.pass {
         check_pattern(pattern)?;
     }
-    if options.test.command.is_empty() || options.test.build.is_empty() {
-        return Err("--test-command and --test-build must each name a command".into());
-    }
+    crate::task_env::validate_test_argv(&options.test)?;
     let sorted = |list: &[String]| -> Vec<String> {
         list.iter()
             .cloned()
@@ -391,6 +389,7 @@ pub fn store(
     ]))?;
     let dev: Value = serde_json::from_slice(&dev).map_err(|err| format!("print-dev-env: {err}"))?;
     let filtered = filter(&dev, &pass, &exclude)?;
+    crate::task_env::validate_test(&options.test, &filtered.variables)?;
     let mut dev_roots = BTreeSet::new();
     for text in filtered.variables.values().chain(&filtered.path) {
         dev_roots.extend(store_paths_in(text));
@@ -832,6 +831,7 @@ mod tests {
         FakeNix {
             dev: dev(json!({
                 "CC": exported(&format!("{}/bin/cc", path("cc"))),
+                "FONTCONFIG_FILE": exported(&format!("{}/fonts.conf", path("cc"))),
                 "PATH": exported(&format!("{}/bin", path("rust"))),
             })),
             closures,
@@ -846,9 +846,9 @@ mod tests {
             dev_shell: "devShells.x86_64-linux.default".into(),
             out: out.to_path_buf(),
             exclude: vec!["bv".into(), "br".into()],
-            pass: vec![],
+            pass: vec!["FONTCONFIG_FILE".into()],
             test: Test {
-                command: vec!["eon-test".into()],
+                command: vec!["eon-test".into(), "-p".into(), "eon-runtime".into()],
                 build: vec!["eon-test".into(), "list".into()],
             },
         }
@@ -901,7 +901,10 @@ mod tests {
         assert_eq!(std::fs::read(out.join("env.json")).unwrap(), bytes);
         // A re-run whose env.json would differ is refused.
         let mut changed = fake(&tool_roots);
-        changed.dev = dev(json!({ "PATH": exported(&format!("{}/bin", path("cc"))) }));
+        changed.dev = dev(json!({
+            "FONTCONFIG_FILE": exported(&format!("{}/fonts.conf", path("cc"))),
+            "PATH": exported(&format!("{}/bin", path("cc"))),
+        }));
         assert!(
             store(&options(&out), &exe, 0, &mut |cmd| changed.run(cmd))
                 .unwrap_err()
@@ -919,6 +922,32 @@ mod tests {
                 .iter()
                 .any(|cmd| cmd.args.contains(&"copy".to_owned()))
         );
+        let mut nix = fake(&tool_roots);
+        let nix_cargo = ["nix", "develop", "-c", "cargo", "test"];
+        let cases: [(&str, &[&str], &[&str]); 4] = [
+            ("cargo", &["cargo", "test"], &["eon-test", "list"]),
+            ("nix", &nix_cargo, &["eon-test", "list"]),
+            ("list", &["eon-test", "-p", "eon-runtime"], &["eon-test"]),
+            ("empty", &[""], &["eon-test", "list"]),
+        ];
+        for (name, command, build) in cases {
+            let mut options = options(&dir.join(name));
+            let test = json!({"command": command, "build": build});
+            options.test = serde_json::from_value(test).unwrap();
+            assert!(store(&options, &exe, 0, &mut |cmd| nix.run(cmd)).is_err());
+        }
+        assert!(nix.commands.is_empty());
+        let mut dropped = options(&dir.join("fonts"));
+        dropped.pass.clear();
+        let err = store(&dropped, &exe, 0, &mut |cmd| nix.run(cmd)).unwrap_err();
+        assert!(err.contains("FONTCONFIG_FILE"), "{err}");
+        let args = nix.commands.iter().flat_map(|cmd| &cmd.args);
+        assert!(!args.into_iter().any(|arg| arg == "copy"));
+        nix.dev["variables"]["ORBIT_BIN"] = exported(&format!("{}/bin/orbit", path("cc")));
+        let mut orbit = options(&dir.join("orbit"));
+        orbit.pass.push("ORBIT_BIN".into());
+        let err = store(&orbit, &exe, 0, &mut |cmd| nix.run(cmd)).unwrap_err();
+        assert!(err.contains("ORBIT_BIN"), "{err}");
     }
 
     #[test]

@@ -444,8 +444,11 @@ mod tests {
             "schema": "agent-jail-task-env/1",
             "dev_shell": "devShells.x86_64-linux.default",
             "exclude": ["br", "bv"],
-            "pass": ["EON_*", "GHOSTTY_*"],
-            "variables": {"CC": "/nix/store/x-cc/bin/cc"},
+            "pass": ["EON_*", "FONTCONFIG_FILE", "GHOSTTY_*"],
+            "variables": {
+                "CC": "/nix/store/x-cc/bin/cc",
+                "FONTCONFIG_FILE": "/nix/store/x-fonts/fonts.conf",
+            },
             "test": {
                 "command": ["eon-test", "-p", "eon-venus"],
                 "build": ["eon-test", "list", "-p", "eon-venus"],
