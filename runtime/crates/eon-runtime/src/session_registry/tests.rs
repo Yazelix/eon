@@ -1709,6 +1709,41 @@ fn c38_set_aside_hint_scoping() {
 }
 
 #[test]
+fn c38_set_aside_error_paths_inline() {
+    let fixture = Fixture::new();
+    for (bytes, shown) in [(b"\\xff".as_slice(), r"\\xff"), (b"\xff", r"\xff")] {
+        let state = fixture.0.join(OsStr::from_bytes(bytes));
+        if let Err(err) = fs::create_dir(&state) {
+            assert_eq!(err.raw_os_error(), Some(libc::EILSEQ), "{err}");
+            continue;
+        }
+        let mut reg = fixture.registry();
+        reg.root = state.join("eon/sessions");
+        damage(&reg, &reg.create(None).unwrap().id, "invalid-filename");
+        reg.fault = Some(Fault::SetAsideRename);
+        for (human, path) in [
+            (false, state.display().to_string()),
+            (true, format!("{}/{shown}", fixture.0.display())),
+        ] {
+            SET_ASIDE_NAME.with(|slot| *slot.borrow_mut() = Some("moved".into()));
+            let lines = [
+                reg.list().unwrap_err(),
+                refused("session registry", &reg.root, &"unsafe"),
+                reg.set_aside().unwrap_err(),
+            ]
+            .map(|e| e.bounded(usize::MAX, human).detail);
+            let root = format!("{path}/eon/sessions");
+            assert!(lines[0].contains(&format!("{root}/junk.txt")), "{lines:?}");
+            assert!(lines[1].contains(&root), "{lines:?}");
+            assert!(
+                lines[2].contains(&format!("{root}: cannot move it to {path}/eon/moved")),
+                "{lines:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn c38_set_aside_uncertain_formats_destination_inline() {
     use crate::workspace::failure_human;
     let p = |bytes: &[u8]| inline_path(Path::new(OsStr::from_bytes(bytes)));

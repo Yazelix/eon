@@ -1375,7 +1375,7 @@ fn set_aside_json(status: &str, root: &Path, moved: Option<(&Path, &Failure)>) -
 
 /// `eon session registry set-aside [--json]` (EON-C38): no window or supervisor.
 fn set_aside_command(arguments: &[OsString]) -> Result<i32, Error> {
-    use super::session_registry::{Registry, SetAside};
+    use super::session_registry::{Registry, SetAside, inline_path};
 
     let json = match arguments {
         [] => false,
@@ -1389,14 +1389,16 @@ fn set_aside_command(arguments: &[OsString]) -> Result<i32, Error> {
         Err(error) => return Ok(report_failure(&error.bounded(usize::MAX, !json), json)?),
     };
     let root = registry.root();
-    let shown = |path: &Path| super::workspace::inline_text(&path.display().to_string());
     let (status, moved) = match outcome {
         SetAside::Moved {
             destination,
             validation_error,
         } => (
             "set-aside",
-            Some((destination, validation_error.into_control())),
+            Some((
+                destination,
+                validation_error.bounded(MAX_DETAIL_BYTES, !json),
+            )),
         ),
         SetAside::Valid => ("valid", None),
         SetAside::Absent => ("absent", None),
@@ -1411,14 +1413,14 @@ fn set_aside_command(arguments: &[OsString]) -> Result<i32, Error> {
         format!(
             "set aside session registry {}\nmoved to {}\nreason: {}\nthe next session starts a fresh \
              registry; sessions in running windows keep their old IDs\n",
-            shown(root),
-            shown(&to),
-            super::workspace::inline_text(&error.detail)
+            inline_path(root),
+            inline_path(&to),
+            error.detail
         )
     } else {
         format!(
             "session registry {} is {status}; nothing was set aside\n",
-            shown(root)
+            inline_path(root)
         )
     })?;
     Ok(0)

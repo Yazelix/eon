@@ -87,15 +87,13 @@ impl Failure {
         self.bounded(eon_workspace_protocol::v52::MAX_DETAIL_BYTES, false)
     }
 
-    /// The control failure with its detail cut to `bound` bytes, keeping `tail()`.
-    /// With `human`, the human detail replaces the detail if there is one, and the text is
-    /// escaped after the cut, so it can be longer than `bound`.
+    /// Bound control details while keeping `tail()`. Cutting a human path can split a byte escape.
     pub(super) fn bounded(mut self, bound: usize, human: bool) -> ControlFailure {
         if human && let Some(detail) = self.human.take() {
             self.detail = detail;
         }
         let mut detail = self.to_string();
-        if detail.len() > bound {
+        if !human && detail.len() > bound {
             let tail = format!("...{}", self.tail());
             detail.truncate(detail.floor_char_boundary(bound - tail.len()));
             detail.push_str(&tail);
@@ -135,8 +133,15 @@ impl Failure {
         }
     }
 
+    fn with_paths(line: impl Fn(fn(&Path) -> String) -> String) -> Self {
+        Self {
+            human: Some(line(inline_path)),
+            ..Self::new(line(|path| path.display().to_string()))
+        }
+    }
+
     fn at(path: &Path, error: impl std::fmt::Display) -> Self {
-        Self::new(format!("session registry {}: {error}", path.display()))
+        Self::with_paths(|show| format!("session registry {}: {error}", show(path)))
     }
 
     /// Marks confirmed on-disk damage, which set-aside moves; an error that
@@ -593,19 +598,19 @@ impl Registry {
         };
         if let Err(errno) = rename() {
             let atomic = [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS];
-            return Err(Failure::at(
-                &self.root,
+            return Err(Failure::with_paths(|show| {
                 format!(
-                    "cannot move it to {}: {}; nothing was moved{}",
-                    destination.display(),
+                    "session registry {}: cannot move it to {}: {}; nothing was moved{}",
+                    show(&self.root),
+                    show(&destination),
                     std::io::Error::from(errno),
                     if atomic.contains(&errno) {
                         ", as this filesystem cannot move it atomically: move it aside by hand"
                     } else {
                         ""
                     }
-                ),
-            ));
+                )
+            }));
         }
         // Moved: every later failure is uncertain, and nothing is renamed back.
         let uncertain =
@@ -1178,7 +1183,7 @@ fn later_format(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
     }
 }
 
-fn inline_path(path: &Path) -> String {
+pub(super) fn inline_path(path: &Path) -> String {
     let mut text = String::new();
     for chunk in path.as_os_str().as_bytes().utf8_chunks() {
         let valid = chunk.valid().replace('\\', "\\\\");
@@ -1211,10 +1216,12 @@ fn changed(path: &Path, why: &str) -> Failure {
 }
 
 fn refused(what: &str, path: &Path, why: &dyn std::fmt::Display) -> Failure {
-    Failure::new(format!(
-        "{what} {}: {why}; set-aside refuses it and moved nothing",
-        path.display()
-    ))
+    Failure::with_paths(|show| {
+        format!(
+            "{what} {}: {why}; set-aside refuses it and moved nothing",
+            show(path)
+        )
+    })
 }
 
 fn io_at(path: &Path, error: rustix::io::Errno) -> Failure {

@@ -10933,7 +10933,7 @@ fn c38_registry_queries_are_read_only_and_independent_of_windows() {
 #[test]
 fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
     let root = temporary_directory();
-    let state = root.join("state\npath");
+    let state = root.join("state\\\npath");
     let run_in = |state: &Path, arguments: &[&str]| {
         eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
             .args(["session", "registry"])
@@ -10950,6 +10950,30 @@ fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
     let run = |arguments: &[&str]| run_in(&state, arguments);
     let json =
         |output: &Output| serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+    let segment = OsStr::from_bytes(&[0xff; 130]);
+    let raw = root.join(segment).join(segment);
+    let dir = raw.join("eon/sessions");
+    if let Err(err) = fs::create_dir_all(&dir) {
+        assert_eq!(err.raw_os_error(), Some(libc::EILSEQ), "{err}");
+    } else {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(dir.join("junk"), b"{}").unwrap();
+        let shown = r"\xff".repeat(130);
+        let path = format!("{}/{shown}/{shown}/eon/sessions", root.display());
+        let err = run_in(&raw, &[]);
+        assert!(String::from_utf8_lossy(&err.stderr).contains(&format!("{path}/junk:")));
+        let out = run_in(&raw, &["set-aside"]);
+        assert!(
+            stdout(&out).starts_with(&format!(
+                "set aside session registry {path}\nmoved to {path}.set-aside-"
+            )),
+            "{out:?}"
+        );
+        assert!(stdout(&out).contains(&format!("reason: session registry {path}/junk:")));
+        let absent = run_in(&raw, &["set-aside", "--json"]);
+        let bytes = serde_json::json!(dir.as_os_str().as_bytes());
+        assert_eq!(json(&absent)["registry"], bytes);
+    }
     let hint = "'eon session registry set-aside' moves this registry aside";
     let absent = run(&["set-aside", "--json"]);
     assert_eq!(absent.status.code(), Some(0), "{absent:?}");
@@ -10971,8 +10995,9 @@ fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
         s
     };
     let stderr = err_line(run(&[]));
-    let escaped = record.display().to_string().replace('\n', "\\n");
-    assert!(stderr.contains(&escaped) && stderr.contains(hint));
+    let escaped = format!(r"{}/state\\\npath/eon/sessions", root.display());
+    let escaped_record = format!("{escaped}/{}", record.file_name().unwrap().display());
+    assert!(stderr.contains(&escaped_record) && stderr.contains(hint));
     let moved = run(&["set-aside", "--json"]);
     assert_eq!(moved.status.code(), Some(0), "{moved:?}");
     let value = json(&moved);
@@ -11007,14 +11032,14 @@ fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
     let text = run(&["set-aside"]);
     assert_eq!(text.status.code(), Some(0), "{text:?}");
     assert!(stdout(&text).starts_with(&format!(
-        "set aside session registry {}\nmoved to ",
-        registry.display().to_string().replace('\n', "\\n")
+        "set aside session registry {escaped}\nmoved to {escaped}.set-aside-"
     )));
+    assert!(stdout(&text).contains(&format!("reason: session registry {escaped_record}:")));
     fs::DirBuilder::new().mode(0o700).create(&registry).unwrap();
     let valid = run(&["set-aside"]);
     assert_eq!(valid.status.code(), Some(0), "{valid:?}");
     assert!(
-        stdout(&valid).ends_with("is valid; nothing was set aside\n"),
+        stdout(&valid).ends_with(&format!("{escaped} is valid; nothing was set aside\n")),
         "{valid:?}"
     );
     fs::write(&record, b"{").unwrap();
@@ -11054,12 +11079,12 @@ fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
     let out = stdout(&text);
     assert!(out.contains(r"bad\u{1b}\u{7f}\n.json"), "{out}");
     assert!(!out.contains('\u{1b}') && !out.contains('\u{7f}'), "{out}");
-    let long = root.join(format!("long\n{}", "\x1b".repeat(180)));
+    let long = root.join(format!("long\\\n{}", "\x1b".repeat(180)));
     let registry = long.join("eon/sessions");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(&registry, b"x").unwrap();
     let refused = err_line(run_in(&long, &["set-aside"]));
-    let escaped = format!(r"/long\n{}/eon/sessions", r"\u{1b}".repeat(180));
+    let escaped = format!(r"/long\\\n{}/eon/sessions", r"\u{1b}".repeat(180));
     assert!(refused.contains(&escaped), "{refused}");
     assert!(json_has(run_in(&long, &["set-aside", "--json"]), &registry));
     for arguments in [
