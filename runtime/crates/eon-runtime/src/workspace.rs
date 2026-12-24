@@ -5603,7 +5603,8 @@ pub(crate) mod tests {
                 .unwrap();
         }
         let commands = leave_commands_paneless(&mut set);
-        for failing in [commands, git] {
+        let both = vec![git.clone(), commands.clone()];
+        for (failing, left) in [(commands, both), (git.clone(), vec![git])] {
             let mut set = set.clone();
             let failure = set
                 .dispatch(
@@ -5619,8 +5620,10 @@ pub(crate) mod tests {
                 )
                 .unwrap_err();
             assert_eq!(failure.code, "popup-stop");
-            let shown = &set.snapshot().tabs[0].selected_popup;
-            assert_eq!(shown.as_ref(), Some(&failing.id), "{}", failing.entry);
+            let tab = &set.snapshot().tabs[0];
+            let shown = tab.selected_popup.as_ref();
+            assert_eq!(shown, Some(&failing.id), "{}", failing.entry);
+            assert_eq!(tab.popups, left);
         }
     }
 
