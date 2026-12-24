@@ -116,7 +116,7 @@ shims require an explicit user decision, a removal condition, and a bead.
 EONW is the one versioned workspace boundary for independently released Eon
 clients. Its dependency-free owner crate defines semantic actions, complete
 snapshots, supervisor lifecycle results, structured failures, and bounded
-framing. EONW v52 carries Eon-owned raw tab launch directories, each tab's
+framing. EONW v53 carries Eon-owned raw tab launch directories, each tab's
 zero to four pane columns, each pane's semantic label, optional pin and tag,
 the popup catalog, tab-scoped popup terminals, explicit retarget actions, which commit a pending tab, and
 an optional pending tab's absent pane selection without interpreting Orbit

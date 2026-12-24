@@ -6808,7 +6808,7 @@ impl Application {
         let socket = self.terminal.orbit_socket.as_deref();
         let generation = socket
             .and_then(|socket| socket.parent()?.file_name()?.to_str())
-            .filter(|name| eon_workspace_protocol::v52::valid_generation(name))
+            .filter(|name| eon_workspace_protocol::ids::valid_generation(name))
             .map_or_else(String::new, |generation| format!(" {generation}"));
         format!("Close this window, then run `eonbase attach{generation}`.")
     }

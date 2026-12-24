@@ -1302,7 +1302,13 @@ max_seconds = 1000";
 
     /// A publication whose directory sync fails after the rename.
     fn unsynced(path: &Path, bytes: &[u8]) -> R<R<()>> {
-        private_file::publish_sync(path, bytes, false, |_| Err(io::Error::other("sync")))
+        private_file::publish_outcome_with(path, bytes, |stage| {
+            if stage == private_file::Stage::DirectorySync {
+                Err(private_file::PublishError::Failed("sync".into()))
+            } else {
+                Ok(())
+            }
+        })
     }
 
     fn g_with(

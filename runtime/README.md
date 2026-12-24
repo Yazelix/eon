@@ -149,7 +149,7 @@ except the `History` response, which carries up to 8 MiB of text plus framing
 (EON-C10). The frozen Reserved Stop in
 `crates/eon-workspace-protocol/src/stop.rs`
 remains usable across versions, and no revision changes its bytes or the
-six-byte prefix (EON-C11). EONW v52 uses tagged session selectors and typed
+six-byte prefix (EON-C11). EONW v53 retains tagged session selectors and typed
 IDs. A different wire version is rejected, never reinterpreted, and live
 generations are not stopped by a wire upgrade. The CLI inspects supervisors
 at its own EONW version, lists any other as incompatible and stops every one
