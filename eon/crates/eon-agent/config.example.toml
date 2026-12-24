@@ -61,6 +61,7 @@ name = "alpha"
 roles = ["implement", "review"]
 guard = ["test", "-f", "/PATH/TO/guard"]
 trusted_settings = "/PATH/TO/agy/settings.json"
+popup_command = ["agy", "--sandbox"]
 [backends.commands]
 medium = ["agy", "-i", "{prompt}", "--model", "MODEL-MEDIUM", "--sandbox"]
 high = ["agy", "-i", "{prompt}", "--model", "MODEL-HIGH", "--sandbox"]

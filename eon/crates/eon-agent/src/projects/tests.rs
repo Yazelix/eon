@@ -440,6 +440,7 @@ fn holds_name_the_cap_and_the_live_pids() {
 #[test]
 fn overlays_by_executable() {
     let text = EXAMPLE
+        .replace("popup_command = [\"agy\", \"--sandbox\"]\n", "")
         .replace("\"--sandbox\"]", "\"--sandbox\", \"{overlay}\"]")
         .replace(
             "[\"claude\", \"{prompt}\"]",

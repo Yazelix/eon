@@ -327,8 +327,8 @@ basename selects its popup argv: `codex` adds `resume --no-daemon`, and
 `agy`, `claude`, `grok`, `opencode` and `pi` add nothing. The executable
 path itself is retained. Other executables are unavailable in popup mode
 until given `popup_command`; normal launch remains available. Popup mode
-does not copy high-command model or permission flags into these defaults.
-Explicit popup argv remains your command choice. A busy admission lock
+does not copy high-command model, sandbox or permission flags into these
+defaults. Explicit popup argv remains your command choice. A busy admission lock
 holds immediately (exit 75); popup mode takes no `--wait`.
 On a real popup-mode failure with terminal input and stderr, the diagnostic
 stays in that terminal until Enter or EOF, then returns its original status.

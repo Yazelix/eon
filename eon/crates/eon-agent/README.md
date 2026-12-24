@@ -32,8 +32,9 @@ first available one, so later backends show `not checked`.
 `launch --popup` shares that admission but takes no prompt file. It uses an
 optional backend `popup_command` argv (whole `{cwd}` substitution, no `{prompt}`)
 or the configured high executable with its built-in popup arguments: Codex
-`resume --no-daemon`, agy/Claude/Grok/OpenCode/Pi no extra arguments.
-Other executable basenames need `popup_command` to be eligible in popup mode.
+`resume --no-daemon`, agy/Claude/Grok/OpenCode/Pi no extra arguments. These
+defaults take no level command flags, such as `--model` or `--sandbox`;
+`popup_command` passes them. Other executable basenames need it in popup mode.
 Ordinary launch still uses its level command and requires a prompt file.
 For a real popup-mode failure with terminal stdin and stderr, the diagnostic
 remains until Enter or EOF, then returns its original status. Dry-run,
@@ -246,9 +247,9 @@ through `quiet-until` only while preserving pressure/load holds.
 Paths in TOML are literal: use absolute paths; shell variables and `~` are not
 expanded. Keep personal state and logs outside the repository.
 
-The example keeps backend permission handling: agy uses `--sandbox`, and
-interactive Codex uses `-s workspace-write -a on-request`, or `-s read-only` in
-the review-only `code-review` backend (commands follow level, not role). Codex
+The example keeps backend permission handling: agy uses `--sandbox`, and Codex's
+level commands use `-s workspace-write -a on-request`, or `-s read-only` in the
+review-only `code-review` backend (commands follow level, not role). Codex
 TUI commands also use `--no-daemon` so command execution retains the launching
 terminal's environment (use it in custom TUI and resume commands). The headless
 `codex exec` examples retain workspace-write for implementation and read-only

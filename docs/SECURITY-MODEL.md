@@ -247,15 +247,17 @@ agent configuration requests no approval or sandbox bypass: its agy commands
 pass `--sandbox`, its Codex TUI commands pass `--no-daemon`, `-s
 workspace-write` or `-s read-only` and `-a on-request`, and its headless
 `codex exec` commands pass `-s workspace-write` or `-s read-only` and omit
-`--no-daemon` (`eon/crates/eon-agent/config.example.toml:65`,
-`eon/crates/eon-agent/config.example.toml:66`,
-`eon/crates/eon-agent/config.example.toml:132`,
+`--no-daemon` (`eon/crates/eon-agent/config.example.toml:66`,
+`eon/crates/eon-agent/config.example.toml:67`,
 `eon/crates/eon-agent/config.example.toml:133`,
-`eon/crates/eon-agent/config.example.toml:154`,
+`eon/crates/eon-agent/config.example.toml:134`,
 `eon/crates/eon-agent/config.example.toml:155`,
-`eon/crates/eon-agent/config.example.toml:194`,
-`eon/crates/eon-agent/config.example.toml:195`). These are example
-configuration choices, not flags imposed on every launch. Eon's usage guide
+`eon/crates/eon-agent/config.example.toml:156`,
+`eon/crates/eon-agent/config.example.toml:195`,
+`eon/crates/eon-agent/config.example.toml:196`). These are example
+configuration choices, not flags imposed on every launch. A managed popup
+without `popup_command` starts its agent without sandbox flags
+(`eon/crates/eon-agent/src/config.rs:460`). Eon's usage guide
 records Codex's per-terminal TUI mode and that a shared daemon can
 retain another terminal's routing environment, including the authority to
 quit that window without asking (`docs/USAGE.md:1887`,
