@@ -5988,8 +5988,8 @@ pub(crate) mod tests {
             assert_eq!(failure.code, code);
             let snapshot = wire_snapshot(set.snapshot());
             let (shown, sessions) = (snapshot.workspace.clone(), snapshot.workspaces.len());
-            let response = eon_workspace_protocol::v52::Response::Snapshot(snapshot);
-            let encoded = eon_workspace_protocol::v52::encode_response(&response);
+            let response = eon_workspace_protocol::v53::Response::Snapshot(snapshot);
+            let encoded = eon_workspace_protocol::v53::encode_response(&response);
             outcomes.push((shown, sessions, encoded.err()));
         }
         assert_eq!(outcomes, vec![("s2".to_owned(), 1, None); 3]);
