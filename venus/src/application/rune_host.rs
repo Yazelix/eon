@@ -907,7 +907,7 @@ impl Host {
                 {
                     self.app.refresh_client_view();
                 }
-                self.trace_presented(candidate, drawn);
+                self.trace_presented(candidate, drawn, dialog.map(|receipt| receipt.bounds));
                 #[cfg(feature = "gpu-recovery-proof")]
                 if let Some(target) = target {
                     recovery_probe::presented(self, target, candidate);
@@ -1419,7 +1419,7 @@ impl Host {
         Ok(candidate)
     }
 
-    fn trace_presented(&self, candidate: PresentationIdentity, drawn: u8) {
+    fn trace_presented(&self, candidate: PresentationIdentity, drawn: u8, rune: Option<SceneRect>) {
         if !bench_tracing() {
             return;
         }
@@ -1485,12 +1485,10 @@ impl Host {
             }
         }
         // Rune attests the dialogs that it draws. Venus paints only the inbox.
-        if let Some(receipt) = window.dialog_receipt.get() {
-            target("dialog", receipt.bounds);
-        } else if let Some(dialog) = painted
-            .as_ref()
-            .and_then(|view| view.dialog.as_ref())
-            .filter(|dialog| *dialog.kind() == DialogKind::AttentionInbox)
+        if let Some(bounds) = rune {
+            target("dialog", bounds);
+        } else if let Some(dialog) = painted.as_ref().and_then(|view| view.dialog.as_ref())
+            && *dialog.kind() == DialogKind::AttentionInbox
         {
             target("dialog", dialog.bounds);
             for chip in &dialog.filters {

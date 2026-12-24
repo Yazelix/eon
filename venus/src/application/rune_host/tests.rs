@@ -2123,14 +2123,10 @@ fn present_at(host: &mut Host, slot: SlotGeometry, identity: PresentationIdentit
     host.receive_frame(&mut Tx::default());
 }
 
-/// `eon-bench response` clicks and captures these places by name.
 #[test]
 fn a_presented_frame_traces_the_places_the_response_bench_uses() {
-    let mut host = busy_host(|| {});
-    let window = host.rune_window().unwrap();
-    window.dialog_font.replace(Some(dialog::test_font().1));
-    host.apply_geometry(NATIVE);
-    let show = |host: &mut Host, count: usize| {
+    let (mut host, ..) = dialog_host(NATIVE);
+    let mut trace = |inbox: bool, count: usize| {
         let ids: Vec<_> = (1..=count).map(|id| format!("p{id}")).collect();
         let panes: Vec<_> = ids.iter().map(String::as_str).collect();
         let mut snapshot = crate::application::tests::chrome::stack_snapshot(&[&panes, &["q1"]]);
@@ -2139,13 +2135,11 @@ fn a_presented_frame_traces_the_places_the_response_bench_uses() {
         tabs.for_each(|(tab, id)| tab.id = id.replace('p', "t"));
         snapshot.active_tab = format!("t{count}");
         host.app.handle_workspace(snapshot_event(snapshot));
-    };
-    let trace = |host: &mut Host| {
-        host.finish(&mut Tx::default());
-        let receipt = prepare(host);
-        host.app.set_shortcut_viewer(true);
-        host.finish(&mut Tx::default());
-        let ((), rows) = crate::transport::capture_bench_trace(|| present(host, receipt));
+        host.app.set_attention_inbox(inbox);
+        let receipt = prepare(&mut host);
+        host.app.set_shortcut_viewer(!inbox);
+        let ((), rows) = crate::transport::capture_bench_trace(|| present(&mut host, receipt));
+        host.app.set_shortcut_viewer(false);
         let targets = rows.iter().filter(|row| row.0 == "target");
         let split = targets.map(|row| row.1.split_once(' ').unwrap());
         let (names, rects): (Vec<_>, Vec<_>) = split.unzip();
@@ -2156,24 +2150,18 @@ fn a_presented_frame_traces_the_places_the_response_bench_uses() {
         let panes = panes.map(|pane| (pane.rect, work.header_viewport));
         let shown = tabs.chain(panes).filter_map(|(r, v)| r.intersection(v));
         let mut places: Vec<_> = shown.chain(work.controls.iter().map(|c| c.rect)).collect();
-        let inbox = view.dialog.iter().filter(|_| host.app.attention_inbox.open);
-        places.extend(inbox.clone().map(|dialog| dialog.bounds));
-        places.extend(inbox.flat_map(|d| &d.filters).map(|f| f.rect));
+        places.extend(view.dialog.iter().map(|dialog| dialog.bounds));
+        places.extend(view.dialog.iter().flat_map(|d| &d.filters).map(|f| f.rect));
         let row = |r: &SceneRect| format!("{} {} {} {}", r.left, r.top, r.width, r.height);
         assert_eq!(rects[1..], places.iter().map(row).collect::<Vec<_>>());
         names.join(" ")
     };
-    show(&mut host, 2);
     let bar = "terminal tab-t1 tab-t2 pane-p1 pane-p2 pane-q1 control-NewTab control-Shortcuts control-CloseTab";
-    assert_eq!(trace(&mut host), bar);
-    host.app.set_attention_inbox(true);
     let filters = "filter-All filter-NeedsInput filter-Error filter-Finished";
-    assert_eq!(trace(&mut host), format!("{bar} dialog {filters}"));
-    host.app.set_attention_inbox(false);
-    show(&mut host, 40);
-    let names = trace(&mut host);
-    let gone = ["tab-t1 ", "pane-p40", "dialog", "filter-"];
-    assert!(!gone.iter().any(|name| names.contains(name)), "{names}");
+    assert_eq!(trace(true, 2), format!("{bar} dialog {filters}"));
+    assert_eq!(trace(false, 2), bar);
+    let names = trace(false, 40);
+    assert!(!["tab-t1 ", "pane-p40"].iter().any(|n| names.contains(n)));
 }
 
 #[test]
@@ -3350,6 +3338,17 @@ fn shortcut_viewer_dismissal_requires_a_draw_even_without_a_terminal_slot() {
     host.app
         .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
     assert!(host.app.rune_dialog_open());
+    // The trace names what Rune drew, although the viewer closes before the frame completes.
+    for (viewer, drew) in [(true, Some(receipt)), (true, None), (false, None)] {
+        host.app.set_shortcut_viewer(viewer);
+        let frame = prepare(&mut host);
+        host.frames.dialog_staged.set(drew);
+        host.app.set_shortcut_viewer(false);
+        let show = || present_at(&mut host, root_slot(FULL.size, 1.0), frame);
+        let ((), mut rows) = crate::transport::capture_bench_trace(show);
+        rows.retain(|row| row.0 == "present" || row.1.starts_with("dialog "));
+        assert_eq!(rows.len(), 1 + usize::from(drew.is_some()), "{rows:?}");
+    }
 }
 
 #[test]
@@ -3707,12 +3706,13 @@ fn rune_draws_the_menu_and_admits_its_click_only_after_the_dialog_receipt() {
         left(host, ElementState::Released);
     };
     assert_ne!(host.frames.staged.get().unwrap().drawn & (1 << OVERLAY), 0);
-    assert!(host.frames.dialog_staged.get().is_some());
+    let r = host.frames.dialog_staged.get().unwrap().bounds;
     click(host);
     assert!(host.app.window_menu.open);
     assert!(host.frames.report(FrameOutcome::Drawn, None));
     let (_, out) = crate::transport::capture_bench_trace(|| host.receive_frame(&mut Tx::default()));
-    assert!(out.iter().any(|row| row.1.starts_with("dialog ")));
+    let row = format!("dialog {} {} {} {}", r.left, r.top, r.width, r.height);
+    assert!(out.contains(&("target".into(), row)));
     click(host);
     assert!(quit_prompt_open(&host.app));
 }
