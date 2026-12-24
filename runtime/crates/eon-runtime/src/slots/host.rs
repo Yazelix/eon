@@ -11,7 +11,7 @@ pub(super) const CLEAR_SPAN_HEADROOM: usize = 320;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sample {
-    /// Boot clock before and after the files: a wall-clock change cannot shorten the interval.
+    /// Boot clock before the files, rounded down, and after them, rounded up: no interval is short.
     pub(super) at_ms: u64,
     pub(super) done_ms: u64,
     /// One-minute average: it decays for a minute or more after work ends and names no job.
@@ -30,22 +30,22 @@ impl Sample {
         proc: &Path,
         clock: impl Fn() -> io::Result<Duration>,
     ) -> Result<Self, String> {
-        let ms = |time: Duration| time.as_millis() as u64;
-        let now = || clock().map(ms).map_err(|e| format!("boot clock: {e}"));
-        let at_ms = now()?;
+        let now = || clock().map_err(|e| format!("boot clock: {e}"));
+        let at = now()?;
         let (total_kib, available_kib) = observe(proc, "meminfo", parse_memory)?;
-        // The fields are read in this order, the clock last.
-        let sample = Self {
-            at_ms,
+        let mut sample = Self {
+            at_ms: at.as_millis() as u64,
+            done_ms: 0,
             load: observe(proc, "loadavg", parse_load)?,
             cpus: observe(proc, "stat", parse_cpus)?,
             total_kib,
             available_kib,
             memory_pressure: observe(proc, "pressure/memory", parse_pressure)?,
             io_pressure: observe(proc, "pressure/io", parse_pressure)?,
-            done_ms: now()?,
         };
-        let fresh = (at_ms..=at_ms + ms(ADMISSION_LOCK_TIMEOUT)).contains(&sample.done_ms);
+        let done = now()?;
+        sample.done_ms = done.as_nanos().div_ceil(1_000_000) as u64;
+        let fresh = (at..=at + ADMISSION_LOCK_TIMEOUT).contains(&done);
         fresh.then_some(sample).ok_or("host sample stalled".into())
     }
 
@@ -103,11 +103,12 @@ pub(super) fn judge(
     let gap_s =
         (policy.poll_seconds.saturating_mul(2)).saturating_add(ADMISSION_LOCK_TIMEOUT.as_secs());
     let unbroken = |last: &&ClearSpan| {
-        let gap_ms = sample.at_ms.checked_sub(last.seen_ms);
+        // Rounded up, the last end can lie 1 ms after a start that follows at once.
+        let gap_ms = (sample.at_ms + 1).checked_sub(last.seen_ms);
         last.boot_id == boot_id
             && last.limits == limits
             && last.since_ms <= last.seen_ms
-            && gap_ms.is_some_and(|gap| gap <= gap_s.saturating_mul(1000))
+            && gap_ms.is_some_and(|gap| gap.saturating_sub(1) <= gap_s.saturating_mul(1000))
     };
     let last = last.filter(unbroken);
     // From the end of the first sample to the start of this one: only that time is known clear.
@@ -165,7 +166,8 @@ fn parse_cpus(text: &str) -> Option<u32> {
     // The line of all CPUs has a space here. Each other one holds its number and ten counters.
     for line in lines.filter(|line| !line.starts_with(' ')) {
         let fields: Option<Vec<u64>> = line.split(' ').map(|field| field.parse().ok()).collect();
-        if !fields.is_some_and(|fields| fields.len() > 10 && cpus.insert(fields[0])) {
+        let fields = fields.filter(|fields| fields.len() > 10)?;
+        if !cpus.insert(u32::try_from(fields[0]).ok()?) {
             return None;
         }
     }
@@ -242,10 +244,9 @@ pub(super) mod tests {
             "some avg10=0 avg60=0 avg300=0 total=0\nsome",
         ];
         let bad_load = [
-            &["nan 1 1 1/1 1", "inf 1 1 1/1 1", "-1 1 1 1/1 1"][..],
-            &["1e-9 1 1 1/1 1", "1 x 1 1/1 1", "1 1 1 garbage 1"],
-            &["1 1 1 1/x 1", "1", "1 1 1 1/1", "1 1 1 1/1 1 1"],
-            &["1 1 1 1/1 1\n9 9 9 1/1 1"],
+            &["1", "nan 1 1 1/1 1", "inf 1 1 1/1 1", "-1 1 1 1/1 1"][..],
+            &["1e-9 1 1 1/1 1", "1 x 1 1/1 1", "1 1 1 x 1", "1 1 1 1/1"],
+            &["1 1 1 1/x 1", "1 1 1 1/1 1 1", "1 1 1 1/1 1\n1"],
         ]
         .concat();
         let bad_stat = [
@@ -253,6 +254,7 @@ pub(super) mod tests {
             "cpu0 4 0 2 40 0 0 0 0 0 0\ncpu0 4 0 2 40 0 0 0 0 0 0",
             "cpux 4 0 2 40 0 0 0 0 0 0",
             "cpu0 4 0 2 40 0 0 0 0 0 0\ncpu1",
+            "cpu0 4 0 2 40 0 0 0 0 0 0\ncpu4294967296 4 0 2 40 0 0 0 0 0 0",
             "cpu0 4 0 2 40 0 0 0 0 0",
             "cpu0 4 0 2 40 0 0 0 0 0 x",
         ];
@@ -266,10 +268,10 @@ pub(super) mod tests {
         for (name, text, _) in files {
             fs::write(root.join(name), text).unwrap();
         }
-        // The clock stands at 0 for the first reading and at `stall` for the second.
-        for (stall, times) in [(2_000, Some((0, 2_000))), (2_001, None)] {
-            let clock = std::cell::Cell::new(0);
-            let read = Sample::read(&root, || Ok(Duration::from_millis(clock.replace(stall))));
+        // The clock stands at 1 ns for the first reading and at `stall` for the second.
+        for (stall, times) in [(2_000_000_001, Some((0, 2_001))), (2_000_000_002, None)] {
+            let clock = std::cell::Cell::new(1);
+            let read = Sample::read(&root, || Ok(Duration::from_nanos(clock.replace(stall))));
             assert_eq!(read.ok().map(|s| (s.at_ms, s.done_ms)), times);
         }
         let read = Sample::read(&root, crate::platform::boot_time).unwrap();
@@ -374,10 +376,10 @@ pub(super) mod tests {
         (resized.cpus, resized.total_kib) = (8, 48 * GIB);
         assert_eq!(resumed(&last, &policy, &resized), kept);
         let spans: [(_, fn(&mut ClearSpan)); 6] = [
-            (kept, |_| {}),
+            (kept, |l| l.seen_ms = 21_001),
             (kept, |l| l.seen_ms = 9_000),
             (anew, |l| l.seen_ms = 8_999),
-            (anew, |l| l.seen_ms = 21_001),
+            (anew, |l| l.seen_ms = 21_002),
             (anew, |l| l.since_ms = 20_001),
             (anew, |l| l.boot_id = "old".into()),
         ];
