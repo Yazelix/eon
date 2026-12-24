@@ -1,10 +1,7 @@
 //! EON-C43 host policy, admission core, and private locked queue persistence.
 #![cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "EON-C43 guard, execution, and CLI follow in .21.7-.21.9"
-    )
+    expect(dead_code, reason = "EON-C43 execution and CLI follow in .21.8-.21.9")
 )]
 
 use crate::{
@@ -22,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod host;
 #[cfg(test)]
 mod sim;
 
@@ -517,11 +515,14 @@ fn validated_home(bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(home)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PersistedState {
     version: u32,
     queue: Queue,
+    /// Absent while the host is not known to be clear, and in state from before the guard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clear: Option<host::ClearSpan>,
 }
 
 struct TicketHandle(u64, PrivateLock);
@@ -595,10 +596,13 @@ impl HostPaths {
         Ok((TicketHandle(seq, lock), marked.err()))
     }
 
+    /// `sample` reads the host under the admission lock and replaces `obs.guard`; its caller keeps
+    /// the facts or the error to show. Waits happen between attempts, without the lock.
     fn try_grant(
         &self,
         t: &TicketHandle,
         obs: Observations<'_>,
+        sample: impl FnOnce() -> Result<host::Sample, String>,
         on: impl FnMut(usize),
         publish: Publish,
     ) -> Result<Grant, String> {
@@ -627,6 +631,14 @@ impl HostPaths {
             st.queue.apply(Input::WrapperLost(s), NO_OBS);
         }
         self.reclaim_dead(&mut st, &boot, Some(t.0), &mut dirty, on)?;
+        let guard = obs.policy.map_or(Gate::Unknown, |policy| {
+            let (gate, clear) =
+                host::judge(sample().ok().as_ref(), policy, &boot, st.clear.as_ref());
+            dirty |= clear != st.clear;
+            st.clear = clear;
+            gate
+        });
+        let obs = Observations { guard, ..obs };
         let (cap, mut next) = (obs.policy.map(|p| p.count), st.queue.clone());
         let grant = match next.apply(Input::TryGrant, obs) {
             Effect::Granted(seq) if seq == t.0 => {
@@ -814,6 +826,7 @@ impl HostPaths {
         let empty = PersistedState {
             version: STATE_VERSION,
             queue: Queue::default(),
+            clear: None,
         };
         let (st, missing) = match private_file::read(&s.join("queue.json"), MAX_STATE_BYTES)? {
             None if required => return Err("slot queue state missing".into()),
@@ -900,7 +913,7 @@ impl HostPaths {
 
 fn encode_state(st: &PersistedState, reserve: bool) -> Result<Vec<u8>, String> {
     let bytes = serde_json::to_vec(st).map_err(|e| format!("slot state: {e}"))?;
-    let mut need = bytes.len();
+    let mut need = bytes.len() + usize::from(reserve) * host::CLEAR_SPAN_HEADROOM;
     for t in st.queue.tickets.values().filter(|_| reserve) {
         need = need.saturating_add(match t.phase {
             Phase::Queued => QUEUED_HEADROOM,
@@ -964,7 +977,10 @@ fn orphan_lock(path: &Path) -> Result<PrivateLock, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        host::{Sample, tests::calm},
+        *,
+    };
     use crate::test_support::TempDir;
     use std::{fs, os::unix::ffi::OsStrExt};
 
@@ -1313,13 +1329,31 @@ max_seconds = 1000";
         publish: Publish,
     ) -> R<Grant> {
         let mut pol = crate::fixtures::inputs().slot_policy;
-        pol.count = cap;
+        (pol.count, pol.guard_clear_seconds) = (cap, 0);
         let obs = Observations {
             now,
             policy: Ok(&pol),
             ..NO_OBS
         };
-        p.try_grant(t, obs, f, publish)
+        p.try_grant(t, obs, || Ok(calm(1)), f, publish)
+    }
+
+    /// One attempt of a waiter under the default policy with one slot.
+    fn guarded(p: &HostPaths, t: &TicketHandle, sample: R<Sample>) -> R<Grant> {
+        let mut pol = crate::fixtures::inputs().slot_policy;
+        pol.count = 1;
+        let obs = Observations {
+            policy: Ok(&pol),
+            ..NO_OBS
+        };
+        p.try_grant(t, obs, || sample, |_| {}, private_file::publish_outcome)
+    }
+
+    fn held(p: &HostPaths, t: &TicketHandle, sample: R<Sample>) -> Option<HoldReason> {
+        match guarded(p, t, sample) {
+            Ok(Grant::Held(reason)) => Some(reason),
+            _ => None,
+        }
     }
 
     fn g_on(p: &HostPaths, t: &TicketHandle, now: u64, cap: u16, f: impl FnMut(usize)) -> R<Grant> {
@@ -1574,6 +1608,51 @@ max_seconds = 1000";
     }
 
     #[test]
+    fn overload_missing_data_and_a_short_dip_take_no_slot_and_recovery_grants_once() {
+        let root = TempDir::new();
+        let p = HostPaths::in_test_home(root.join("home"));
+        let (t1, t2) = (enq(&p, "a", 1), enq(&p, "b", 1));
+        let queue = load(&p, true).unwrap().queue;
+        // Without a span the file has the layout from before the guard.
+        let raw = fs::read_to_string(p.state.join("queue.json")).unwrap();
+        assert!(!raw.contains("clear"), "{raw}");
+        let busy = |at_ms| Sample {
+            io_pressure: 77.0,
+            ..calm(at_ms)
+        };
+        let (wait, unknown) = (Some(HoldReason::GuardHeld), Some(HoldReason::GuardUnknown));
+        for (ticket, sample, expected, spanned) in [
+            (&t1, Ok(busy(1_000)), &wait, false),
+            (&t1, Ok(calm(2_000)), &wait, true),
+            (&t1, Ok(calm(12_000)), &wait, true),
+            (&t1, Err("no PSI".into()), &unknown, false),
+            (&t1, Ok(calm(22_000)), &wait, true),
+            (&t1, Ok(busy(32_000)), &wait, false),
+            (&t1, Ok(calm(42_000)), &wait, true),
+            // The second waiter alone keeps the span, and changes neither order nor ticket.
+            (&t2, Ok(calm(52_000)), &wait, true),
+            (&t2, Ok(calm(61_999)), &wait, true),
+        ] {
+            assert_eq!(&held(&p, ticket, sample), expected);
+            let state = load(&p, true).unwrap();
+            assert_eq!(
+                (state.queue, state.clear.is_some()),
+                (queue.clone(), spanned)
+            );
+        }
+        let second = guarded(&p, &t2, Ok(calm(62_000)));
+        assert!(matches!(second, Ok(Grant::Ahead(1))));
+        assert!(!p.lock_path("slot", 0).exists());
+        let Ok(Grant::Granted(slot, lock)) = guarded(&p, &t1, Ok(calm(62_000))) else {
+            panic!("expected one grant after recovery");
+        };
+        let next = held(&p, &t2, Ok(calm(63_000)));
+        assert_eq!(next, Some(HoldReason::Capacity));
+        rel(&p, t1, slot, lock).unwrap();
+        can(&p, t2).unwrap();
+    }
+
+    #[test]
     fn an_enqueue_without_directory_sync_or_marker_keeps_its_ticket_and_the_queue_moving() {
         let root = TempDir::new();
         let unmarked: Publish = |path, bytes| {
@@ -1725,6 +1804,15 @@ max_seconds = 1000";
         assert!(!p.lock_path("ticket", 5).exists() && cap_held(&p, &t_c, 61));
         assert!(p.lock_path("ticket", 7).exists() && matches!(phase(&p, 7), Phase::Unknown { .. }));
         can(&p, t_c).unwrap();
+        let (guard, _o6) = spawn("guard", "guard 9");
+        let t_g = enq(&p, "after-guard", 70);
+        let wait = Some(HoldReason::GuardHeld);
+        assert_eq!(held(&p, &t_g, Ok(calm(11_000))), wait);
+        // Only the child's sample at 1 s completes the interval; then the lost holder counts.
+        let shared = held(&p, &t_g, Ok(calm(21_000)));
+        assert_eq!(shared, Some(HoldReason::Capacity));
+        guard.finish();
+        can(&p, t_g).unwrap();
     }
 
     #[test]
@@ -1794,12 +1882,14 @@ max_seconds = 1000";
         let has = |s: &u64| p.lock_path("ticket", s).exists();
         let qp = p.state.join("queue.json");
         let probe = enq(&p, "", 1);
-        let max_len = MAX_STATE_BYTES - fs::read(&qp).unwrap().len() - QUEUED_HEADROOM;
+        let max_len = MAX_STATE_BYTES - fs::read(&qp).unwrap().len();
+        let max_len = max_len - QUEUED_HEADROOM - host::CLEAR_SPAN_HEADROOM;
         can(&p, probe).unwrap();
         let big_name = "a".repeat(max_len + 1);
         let err = try_enq(&p, &big_name, 2).err().unwrap();
         assert!(err.contains("exceeds limit") && !has(&2));
         let big = enq(&p, &big_name[..max_len], 2);
+        assert!(held(&p, &big, Ok(calm(1))).is_some());
         let (s, l) = grant(&p, &big, u64::MAX, 1);
         assert!(fs::read(&qp).unwrap().len() <= MAX_STATE_BYTES);
         rel(&p, big, s, l).unwrap();
@@ -1862,6 +1952,11 @@ max_seconds = 1000";
             "wait" => {
                 let _t = enq(&p, "waiter", 50);
                 signal(&format!("wait {}", _t.0));
+            }
+            "guard" => {
+                let t = enq(&p, "guard", 60);
+                assert_eq!(held(&p, &t, Ok(calm(1_000))), Some(HoldReason::GuardHeld));
+                signal(&format!("guard {}", t.0));
             }
             mode => {
                 let f = ["slot-0.lock", "admission.lock"][usize::from(mode == "adm")];
