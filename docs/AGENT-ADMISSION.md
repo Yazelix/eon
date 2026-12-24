@@ -38,8 +38,8 @@ No `eon rota`, rota aliases, old configuration import, or new daemon is added.
   no restriction to a backend, no prompt, and generated attempt name `agent`.
   A supplied brief must be a readable regular UTF-8 file without NUL, at most
   32 KiB; its full content substitutes one `{prompt}` argument. With no brief,
-  that whole argument is omitted. An empty supplied brief remains one empty
-  argument. Validate the brief and each candidate's expanded argv before
+  that whole argument is omitted. A supplied brief that is empty or only white
+  space exits 2. Validate the brief and each candidate's expanded argv before
   admission: at most 256 arguments, each at most 32 KiB, and the encoded command
   within C10's 2 MiB frame bound. No shell/interpolation/prompt truncation;
   an OS argument/environment-size failure is still agent-start, never success.

@@ -5,6 +5,8 @@ see.
 
 ## Unreleased
 
+- `launch` refuses an empty or blank prompt file with exit 2 instead of starting
+  an agent without a task (`eon-eon-agent-lr8sx.50`).
 - `eon agent launch --pane` (experimental, Eon host only; `eon agent --help` now
   lists it, `rota --help` is unchanged) takes `--tab TAB`, and `--project` is
   optional: with neither, the pane opens in the caller's tab. Relative `trusted_settings`,

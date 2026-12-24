@@ -36,6 +36,8 @@ or the configured high executable with its built-in popup arguments: Codex
 defaults take no level command flags, such as `--model` or `--sandbox`;
 `popup_command` passes them. Other executable basenames need it in popup mode.
 Ordinary launch still uses its level command and requires a prompt file.
+It refuses a file that is empty or holds only white space with exit 2, before
+it reads a quota.
 For a real popup-mode failure with terminal stdin and stderr, the diagnostic
 remains until Enter or EOF, then returns its original status. Dry-run,
 nonterminal calls and ordinary launch return immediately.

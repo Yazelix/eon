@@ -1004,7 +1004,7 @@ mod tests {
             Ok(f31.clone())
         };
         let r3 = drive(&pcl, "--pane --project eon --name c3", &s31, &mut no_cli).0;
-        assert_eq!((r3.unwrap_err().0, reads.get()), (wait::HOLD, 2));
+        assert_eq!((r3.unwrap_err().0, reads.replace(0)), (wait::HOLD, 2));
         let (_, f15l) = mk(15 * 60, 5);
         let r4 = drive(
             &pcl,
@@ -1014,6 +1014,19 @@ mod tests {
         )
         .0;
         assert_eq!(r4.unwrap_err().0, wait::HOLD);
+        // An empty or blank brief is refused before any reading or Eon call.
+        let refused = ["", " \t\r\n"].map(|brief| {
+            fs::write(&pcl[3], brief).unwrap();
+            let mut m = Mock::new(&pcl[1], vec![wk("t2", &pcl[1], "p9")]);
+            let s1 = |_: Instant| {
+                reads.set(reads.get() + 1);
+                Ok(mk(60, 50).1)
+            };
+            let r = drive(&pcl, "--pane --name c5", &s1, &mut |a, l| m.step(a, l)).0;
+            (r, reads.replace(0), m.calls.len())
+        });
+        let want = (Err((2, "prompt file is empty".to_string())), 0, 0);
+        assert_eq!(refused, [want.clone(), want]);
     }
 
     #[test]

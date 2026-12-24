@@ -507,6 +507,9 @@ pub(crate) fn prepare(options: &Options, default_cwd: Option<&Path>) -> Result<P
         if prompt.contains('\0') {
             return Err((2, "prompt contains a NUL byte".into()));
         }
+        if prompt.trim().is_empty() {
+            return Err((2, "prompt file is empty".into()));
+        }
         Some((file, prompt))
     };
     let cwd = match (&options.cwd, default_cwd) {

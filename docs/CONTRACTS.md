@@ -8655,7 +8655,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   (`.28`), retaining the built-in popup path on macOS and without agent
   configuration. Slice `.28` extends the moved CLI with `launch --popup`
   and optional backend `popup_command` argv so managed popup starts retain
-  resume behavior without a prompt argument. Other moved CLI behavior is
+  resume behavior without a prompt argument. `launch` refuses a brief that is
+  empty or only white space with exit 2, before it reads a quota or creates a
+  pane. Other moved CLI behavior is
   unchanged. It reads quota from Eon's own facts in process (`.29`). The Trigger and Result below stay the
   later target; each deferred slice, when picked up, is rewritten as an
   improvement on the moved code. Proved clauses are only those the move's
@@ -9145,6 +9147,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-12-24 (approved by eon-desk) by `eon-eon-agent-lr8sx.32`: popup mode
   without `popup_command` starts `agy` with no extra arguments, in place of
   refusing it.
+
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-eon-agent-lr8sx.50`: `launch` refuses a
+  brief that is empty or only white space, in place of starting an agent without
+  a task. Popup mode takes no brief and stays as it is. The checks are
+  `pane::tests` and `tests/gate.rs` in `eon/crates/eon-agent`, and that bead's
+  commit is their revision.
 - **Consumer:** A person or local agent choosing and starting a coding-agent
   CLI, inspecting availability or tracking an attempt, with workspace effects
   governed by C10.

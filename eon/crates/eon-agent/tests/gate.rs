@@ -250,6 +250,15 @@ fn real_launches_take_the_first_available_account_every_time() {
         let stderr = text(&output.stderr);
         assert!(stderr.contains("rota: wrapper-b [not checked]"), "{stderr}");
     }
+    // An empty or blank brief is refused, before the reading that the counter below would show.
+    let refused = ["", " \t\r\n"].map(|brief| {
+        fs::write(root.p("brief"), brief).unwrap();
+        let output = root.rota(&["launch", "brief"]);
+        (output.status.code(), text(&output.stderr))
+    });
+    fs::write(root.p("brief"), "brief text\n").unwrap();
+    let want = (Some(2), "rota: prompt file is empty\n".to_string());
+    assert_eq!(refused, [want.clone(), want]);
     // Each launch read wrapper-a once, never wrapper-b, and recorded acct-1's newest observation.
     assert_eq!(fs::read_to_string(&a).unwrap().trim(), "5");
     assert!(!Path::new(&b).exists(), "wrapper-b's reader ran");
