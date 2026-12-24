@@ -51,9 +51,10 @@ impl<'a> Host<'a> {
     }
 }
 
-const COMMANDS: [&str; 8] = [
+const COMMANDS: [&str; 9] = [
     "launch [--role implement|review|lead] [--level medium|high] [--only BACKEND] [--project NAME] [--name NAME] [--add-dir DIR]... [--wait DURATION] [--dry-run|--json] <prompt-file>",
     "launch --popup [--only BACKEND] [--dry-run]",
+    PANE_LAUNCH,
     "run --brief FILE --name NAME --timeout DURATION [--role implement|review] [--only BACKEND] [--project NAME] [--cwd DIR] [--effort LEVEL] [--add-dir DIR]... [--wait DURATION] [--json]",
     "ps [--json] [--all]",
     "slot run [--class NAME] [--quiet-exempt] [--front] -- COMMAND...",
@@ -61,12 +62,15 @@ const COMMANDS: [&str; 8] = [
     "retire NAME [--project P] [--bead ID] [--target-only] [--dry-run] [--json]",
     "status [--json]",
 ];
+/// Only a host with an `eon` executable can create a pane, so standalone `rota` omits it.
+const PANE_LAUNCH: &str = "launch --pane --name NAME [--tab TAB] [--project NAME] [--role implement|review|lead] [--level medium|high] [--only BACKEND] [--add-dir DIR]... [--wait DURATION] [--json] <prompt-file>";
 const ROTA_CONFIG_HELP: &str =
     "$ROTA_CONFIG or $XDG_CONFIG_HOME/rota/config.toml (default ~/.config/rota/config.toml)";
 
 fn usage(host: &Host<'_>) -> String {
     let mut text = String::new();
-    for (index, command) in COMMANDS.iter().enumerate() {
+    let offered = |command: &&&str| host.eon.is_some() || **command != PANE_LAUNCH;
+    for (index, command) in COMMANDS.iter().filter(offered).enumerate() {
         text += if index == 0 { "Usage: " } else { "\n       " };
         text += host.program;
         text += " ";

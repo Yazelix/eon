@@ -1,10 +1,13 @@
 # Managed-agent CLI, JSON and configuration
 
-**Planned under [EON-C40](CONTRACTS.md#eon-c40--managed-agent-admission-and-execution).**
-The managed-agent commands and launch settings below are accepted intent,
-not implemented behavior. Existing terminal-access/send settings retain
-their current contracts. [Usage](USAGE.md) and [Configuration](CONFIGURATION.md)
-describe delivered behavior; each implementation slice updates them as it lands.
+**A target design, not a manual.** `eon agent` already works on Linux, but its
+commands, settings and exit codes differ from much of this page.
+[Usage](USAGE.md#agent-commands) and
+[Configuration](CONFIGURATION.md#agent-commands) describe what works today, and
+each implementation slice updates them as it lands. Below, only the parts
+marked "delivered" are implemented; the rest is accepted intent under
+[EON-C40](CONTRACTS.md#eon-c40--managed-agent-admission-and-execution).
+Existing terminal-access/send settings retain their current contracts.
 Where this page differs on selection, readings, windows, projects, waiting,
 exit codes, receipts or pane launches, EON-C40's amendment of 2026-11-17
 (`eon-eon-agent-lr8sx.39`) governs.
@@ -45,22 +48,29 @@ No `eon rota`, rota aliases, old configuration import, or new daemon is added.
   cannot promise an exit status record: later inspection may know only that the
   exact process ended. `--json` is allowed here only with `--dry-run`; otherwise
   exit 2 before any launch. Provider output cannot be mixed with machine JSON.
-- `launch --pane` (delivered in `eon-4q2ww`, fleet/experimental, Eon host only,
-  hidden from user `--help`; see EON-C40 clauses 5 and 9) composes rota's
+- `launch --pane --name NAME [--tab TAB] [--project NAME]` (delivered in
+  `eon-4q2ww` and `eon-eon-agent-lr8sx.39.8`, fleet/experimental, Eon host
+  only; see EON-C40 clauses 5 and 9) composes rota's
   in-process pre-check admission (`AdmitMode::Precheck` -> inner
   `AdmitMode::Real`) with Eon's existing unfocused workspace CLI
-  (`eon session --json`, `eon pane create --tab TAB --no-focus --`,
+  (`eon session --json`, `eon pane create [--tab TAB] --no-focus --`,
   `eon tab create --dir REPO --no-focus --`, `eon pane rename --tag`,
-  `eon pane close --yes --json`) bounded by `child::run`. It canonicalizes the
+  `eon pane close --yes --json`) bounded by `child::run`. `--tab` names the
+  tab, `--project` alone picks the project's tab or a new one, and with neither
+  the pane opens in the caller's tab. It canonicalizes the
   selected config before reading it, validates the anchored private state
   directory before precheck touches admission state, forwards canonical config
-  and caller-base paths into the inner pane so relative `state_file` and
-  `log_file` resolve identically across tab directories, uses an owner-only
+  and caller-base paths into the inner pane so relative `state_file`,
+  `log_file`, `trusted_settings`, `required_files` and `excluded_roots` resolve
+  identically across tab directories, and uses an owner-only
   `0o700` no-clobber outcome handback (re-checked before returning any
   post-create failure) so an inner hold or refusal closes the pane and confirms
   it is gone before exiting 75 or 69 (or exits 1 `pane-close-failed` when
-  cleanup cannot be confirmed), reports a create timeout without a receipt as
-  exit 1 (`pane-create-indeterminate`), polls within `[pane].check_seconds`
+  cleanup cannot be confirmed). A create call that never started, or that Eon
+  refused first, created nothing; after any other create failure it says that a
+  pane may exist (exit 4 as Eon gave it, else exit 1
+  `pane-create-indeterminate`). Every later failure names the pane. It polls
+  within `[pane].check_seconds`
   (default 90) reserving `child::REAP` before each CLI call, and registers
   `--bead` launches with the request inbox (`inbox::register_watch`) after
   confirmed `working`.
@@ -127,7 +137,7 @@ Keep Eon meanings, rather than rota's conflicting `3 = refusal`.
 
 | Status | Meaning |
 | --- | --- |
-| 0 | Query succeeds (including no available backend/empty ps), dry-run has a pick, --pane's C10 creation succeeds, or headless exit 0 has confirmed owned-group cleanup. Never task/bead success. |
+| 0 | Query succeeds (including no available backend/empty ps), dry-run has a pick, `--pane`'s agent reports `working`, or headless exit 0 has confirmed owned-group cleanup. Never task/bead success. |
 | 1 | Operational refusal/failure: no eligible backend, guard/account/quota/cap failure, busy admission lock, unsupported platform mechanism, failed spawn, unreadable records, output/write failure. |
 | 2 | Invalid CLI/config/brief/name/timeout, invalid backend or role/mode/effort combination. |
 | 3 | Only --pane forwards C10 missing/stale target or unknown-caller results; standalone admission never uses 3 for refusal. |
@@ -141,7 +151,7 @@ After a headless child starts, pass through its exit status or `128+signal`
 when cleanup and final recording succeed; record distinguishes provider exit
 1/2/3/124/125/130 from Eon's failure. Missing final-record write returns 1
 unless cleanup is unknown, in which case 125 takes precedence. Exec passes
-provider status naturally. --pane returns creation, not backend admission.
+provider status naturally. `--pane` returns after its launch check.
 
 Cutover: scripts branching on rota refusal 3 must switch to Eon refusal 1
 and error.code. Do not translate all 3s: a started backend may itself exit 3.
@@ -172,8 +182,8 @@ warnings and executable basename. No pick exits 1 agent-unavailable. Missing
 native quota is explicitly unavailable, but does not exclude built-ins that
 allow_unknown_quota; no dry-run refresh is performed.
 
-`launch --pane --json` returns the existing C10 pane-create JSON, with no
-new agent-specific receipt schema. `run --json` emits one JSONL `started` receipt after durable
+`launch --pane --json` (delivered) returns `{"pane", "tab", "name", "bead"}`, and
+its errors carry `error.pane` once the pane ID is known. `run --json` emits one JSONL `started` receipt after durable
 registration, then one `finished` result (or an error). Agent output is in the
 private log only. Before registration there is one error object. Closing stdout
 does not abandon cleanup or final recording of a live child.
@@ -297,8 +307,10 @@ equivalence, arbitrary wrapper behavior, sign-out or switches at the same path.
 Headless command arguments allow `{brief}`, `{cwd}`, `{report}`, `{effort}`
 inside arguments in one left-to-right pass, never rescanning substituted data;
 `{add_dirs}` must be a whole argument, never argv[0]. No general templating.
-Config paths are absolute and literal; cwd/brief CLI paths may be relative and
-are canonicalized. A placeholder needing UTF-8 refuses an unrepresentable path
+Config paths are absolute and literal, except that `launch --pane` resolves a
+relative `state_file`, `log_file`, `trusted_settings`, `required_files` or
+`excluded_roots` against the caller's folder; cwd/brief CLI paths may be
+relative and are canonicalized. A placeholder needing UTF-8 refuses an unrepresentable path
 rather than lossy conversion; opaque registry/target paths keep EON-C10 bytes.
 
 Built-in entries (exact proposed defaults for config defaults/docs):

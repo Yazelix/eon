@@ -27,6 +27,7 @@ pub struct Options {
     pub prompt_file: PathBuf,
     pub cwd: Option<PathBuf>,
     pub project: Option<String>,
+    pub tab: Option<String>,
     pub name: Option<String>,
     pub bead: Option<String>,
     pub add_dirs: Vec<PathBuf>,
@@ -51,6 +52,7 @@ fn default_options() -> Options {
         prompt_file: PathBuf::new(),
         cwd: None,
         project: None,
+        tab: None,
         name: None,
         bead: None,
         add_dirs: Vec::new(),
@@ -68,9 +70,9 @@ pub fn parse(args: &[String]) -> Result<Options, Failure> {
     let (mut i, mut role_or_level, mut brief) = (0, false, None::<PathBuf>);
     while let Some(arg) = args.get(i) {
         match arg.as_str() {
-            "--role" | "--level" | "--model" | "--effort" | "--only" | "--project" | "--name"
-            | "--bead" | "--add-dir" | "--wait" | "--brief" | "--cwd" | "--_pane-outcome"
-            | "--_pane-config" | "--_pane-base" => {
+            "--role" | "--level" | "--model" | "--effort" | "--only" | "--project" | "--tab"
+            | "--name" | "--bead" | "--add-dir" | "--wait" | "--brief" | "--cwd"
+            | "--_pane-outcome" | "--_pane-config" | "--_pane-base" => {
                 i += 1;
                 let v = args.get(i).ok_or_else(|| bad("option needs a value"))?;
                 match arg.as_str() {
@@ -89,6 +91,10 @@ pub fn parse(args: &[String]) -> Result<Options, Failure> {
                     "--model" => o.model = Some(v.clone()),
                     "--effort" => o.effort = Some(v.clone()),
                     "--project" => o.project = Some(v.clone()),
+                    "--tab" => {
+                        req(o.tab.is_none(), "launch takes --tab at most once")?;
+                        o.tab = Some(v.clone());
+                    }
                     "--name" => {
                         req(command::valid_name(v), command::BAD_NAME)?;
                         o.name = Some(v.clone());
@@ -138,6 +144,7 @@ pub fn parse(args: &[String]) -> Result<Options, Failure> {
         "launch --json takes neither --popup nor --dry-run",
     )?;
     req(o.bead.is_none() || o.pane, "launch --bead requires --pane")?;
+    req(o.tab.is_none() || o.pane, "launch --tab requires --pane")?;
     if o.popup {
         let mut ok_pop = default_options();
         (ok_pop.popup, ok_pop.only, ok_pop.dry_run) = (true, o.only.clone(), o.dry_run);
@@ -149,10 +156,7 @@ pub fn parse(args: &[String]) -> Result<Options, Failure> {
                 !(o.dry_run || hidden),
                 "launch --pane takes no --dry-run or internal flags",
             )?;
-            req(
-                o.project.is_some() && o.name.is_some(),
-                "launch --pane requires --project and --name",
-            )?;
+            req(o.name.is_some(), "launch --pane requires --name")?;
             let short = o.name.as_deref().is_none_or(|n| n.chars().count() <= 24);
             req(short, "launch --pane --name must be at most 24 characters")?;
         } else {
@@ -951,6 +955,8 @@ mod tests {
         ))
         .unwrap();
         assert!(p.pane && p.json && p.bead.as_deref() == Some("eon-4q2ww"));
+        let p = parse(&sp("--pane --name n --tab t1 t")).unwrap();
+        assert_eq!((p.tab.as_deref(), p.project), (Some("t1"), None));
         assert!(
             parse(&sp(
                 "--_pane-config /c --_pane-base /b --_pane-outcome /o t"
@@ -962,7 +968,8 @@ mod tests {
             "--popup --_pane-config /c",
             "--bead eon-1 t",
             "--pane --project p t",
-            "--pane --name n t",
+            "--tab t1 t",
+            "--pane --name n --tab t1 --tab t2 t",
             "--pane --project p --name 1234567890123456789012345 t",
             "--pane --project p --name n --bead bad\u{200b}t t",
             "--pane --project p --name n --dry-run t",

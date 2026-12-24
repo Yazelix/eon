@@ -3583,7 +3583,7 @@ fn test_foreground() -> Option<Foreground> {
 }
 
 /// The update counter and the root record the file EON_TEST_ORBIT_PROGRAM names gives:
-/// `blocked`, `done` or `error`, else none. Each write is a new report and a new record,
+/// `working`, `blocked`, `done` or `error`, else none. Each write is a new report and a new record,
 /// counted by the file's write time, as Orbit's counters only grow.
 fn test_program() -> (u64, Vec<ProgramRecord>) {
     let path = std::env::var_os("EON_TEST_ORBIT_PROGRAM").map(PathBuf::from);
@@ -3599,6 +3599,7 @@ fn test_program() -> (u64, Vec<ProgramRecord>) {
         .and_then(|path| fs::read_to_string(path).ok())
         .as_deref()
     {
+        Some("working") => ProgramState::Working,
         Some("blocked") => ProgramState::Blocked,
         Some("done") => ProgramState::Done,
         Some("error") => ProgramState::Error,
@@ -16724,6 +16725,108 @@ fn check_agent_auto_popup(primary: bool, relative_in_tab: Option<bool>, pin: boo
     let records = wait_for_lines(&decisions, 2);
     assert_eq!(normalize(&records[1]), expected);
     assert_eq!(wait_for_lines(&launched, 2)[1], lines[0]);
+    window.stop_generation(&mut supervisor);
+}
+
+/// EON-C40 clause 9. One status file serves every terminal and only the fixture agent writes
+/// it, so a `working` result proves that the inner launch ran in the new pane.
+#[cfg(target_os = "linux")]
+#[test]
+fn agent_launch_pane_lands_in_the_named_tab_or_the_callers() {
+    let window = PairWindow::new();
+    let at = |name: &str| window.root.join(name);
+    let (program, launched, brief) = (at("program"), at("launched"), at("brief"));
+    let (agent, root) = (at("agent"), window.root.display());
+    executable(
+        &agent,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s\\n' \"$(pwd -P)\" \"$1\" >> '{root}/launched'\n\
+             cp '{root}/state-to-report' '{root}/program.new' && mv '{root}/program.new' '{root}/program'\n\
+             while [ ! -e '{root}/stop' ]; do sleep 0.01; done\n"
+        ),
+    );
+    let agent = agent.display();
+    fs::write(
+        window.config.join("agent.toml"),
+        format!(
+            "state_file = '{root}/admission/state'\nlog_file = '{root}/admission/log'\n\
+             [[backends]]\nname = 'fixture'\nroles = ['implement']\n\
+             guard = ['test', '-e', '{root}/admit']\nallow_unknown_quota = true\n\
+             [backends.commands]\nmedium = ['{agent}', '{{prompt}}']\nhigh = ['{agent}', '{{prompt}}']\n"
+        ),
+    )
+    .unwrap();
+    fs::write(&brief, "task").unwrap();
+    fs::write(at("foreground"), "child").unwrap();
+    let mut command = window.scrollback_command();
+    command
+        .env("EON_TEST_ORBIT_FOREGROUND", at("foreground"))
+        .env("EON_TEST_ORBIT_PROGRAM", &program);
+    let mut supervisor = window.start_ready(command);
+    window.pair_launch("terminal-2");
+    let (home, other) = (
+        window.home.to_str().unwrap(),
+        window.launch.to_str().unwrap(),
+    );
+    for args in [
+        ["tab", "directory", "t1", "--", home],
+        ["tab", "create", "--no-focus", "--dir", other],
+    ] {
+        let output = window.eon(&args);
+        assert!(output.status.success(), "{output:?}");
+    }
+    let caller = terminal_caller(&window.generation().join("orbit.sock"));
+    let launch = |options: &[&str]| {
+        let _ = fs::remove_file(&program);
+        let mut command = eon_command(&window.binary);
+        window.select(&mut command);
+        command
+            .env("HOME", home)
+            .env("EON_TERMINAL", &caller)
+            .current_dir(home)
+            .args(["agent", "launch", "--pane", "--name", "fix-1", "--json"]);
+        let output = command.args(options).arg(&brief).output().unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+        (output.status.code(), reply)
+    };
+    let before = window.inspect("agent-pane-before");
+    let newest = (before.tabs.iter().flat_map(|tab| tab.panes()))
+        .map(|pane| pane.id[1..].parse::<u32>().unwrap())
+        .max()
+        .unwrap();
+    let pane = |after: u32| format!("p{}", newest + after);
+
+    // Held: no pane. Pane IDs are never reused, so the next launch would show one.
+    let (code, reply) = launch(&["--tab", "t2"]);
+    assert_eq!(code, Some(75), "{reply}");
+    assert_eq!(reply["error"]["code"], "agent-unavailable", "{reply}");
+
+    fs::write(at("admit"), "").unwrap();
+    fs::write(at("state-to-report"), "working").unwrap();
+    let expected = serde_json::json!({"pane": pane(1), "tab": "t2", "name": "fix-1", "bead": null});
+    assert_eq!(launch(&["--tab", "t2"]), (Some(0), expected));
+    let after = window.inspect("agent-pane-named");
+    assert_eq!(after.active_tab, before.active_tab);
+    for (after, before) in after.tabs.iter().zip(&before.tabs) {
+        assert_eq!(after.selected_pane, before.selected_pane);
+    }
+    let named = after.tabs[1].panes().find(|shown| shown.id == pane(1));
+    assert_eq!(named.unwrap().pinned_name.as_deref(), Some("fix-1"));
+    // The agent works in the caller's folder, not in the tab's.
+    assert_eq!(log_lines(&launched), [format!("{home}|task")]);
+
+    // Neither flag: the caller's tab. The agent asks for input, so the pane stays open.
+    fs::write(at("state-to-report"), "blocked").unwrap();
+    let (code, reply) = launch(&[]);
+    assert_eq!(code, Some(1), "{reply}");
+    assert_eq!(reply["error"]["code"], "agent-not-working", "{reply}");
+    assert_eq!(reply["error"]["pane"], pane(2).as_str(), "{reply}");
+    let detail = reply["error"]["detail"].as_str().unwrap();
+    assert!(detail.contains("needs-input"), "{reply}");
+    let after = window.inspect("agent-pane-caller");
+    let open = after.tabs[0].panes().find(|shown| shown.id == pane(2));
+    assert!(open.unwrap().live);
     window.stop_generation(&mut supervisor);
 }
 

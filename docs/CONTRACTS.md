@@ -8656,7 +8656,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-11-20 (approved by eon-lead under Lucca's delegation) by `eon-eon-agent-lr8sx.39.4`: clause 7's waiting and exit codes and the popup
   exit text below take effect, proved by `tests/wait.rs` and the
   `wait::tests` unit tests in `eon/crates/eon-agent`; that bead's commit is
-  its revision. Clause 7's `--pane` forwarding stays pending with `.39.8`.
+  its revision.
 
   Clause 7's `--json` hold and refusal reasons and clause 8's headless
   receipts take effect with `eon-eon-agent-lr8sx.39.5`. The
@@ -8760,46 +8760,61 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   8. **Receipts** (`.39.5`). `run` prints a JSON started receipt and then a
      finished receipt on stdout, naming the run, its log path and its exit
      code; its own exit carries the provider's status, and 124 on timeout.
-  9. **Panes** (`eon-4q2ww`, fleet/experimental, Eon host only, hidden from
-     user `--help`). `eon agent launch --pane --project NAME --name NAME
-     (--brief FILE | <prompt-file>) [--bead ID] [--json]`, with `launch`'s
-     other options (`--role builder|reviewer|lead|implement|review`,
-     `--model ID --effort LEVEL`, `--level medium|high`, `--cwd DIR`,
+  9. **Panes** (`eon-4q2ww`, fleet/experimental, Eon host only, marked
+     experimental in `eon agent --help`). `eon agent launch --pane --name NAME
+     [--tab TAB] [--project NAME] (--brief FILE | <prompt-file>) [--bead ID]
+     [--json]`, with `launch`'s other options
+     (`--role builder|reviewer|lead|implement|review`, `--model ID --effort LEVEL`, `--level medium|high`, `--cwd DIR`,
      `--only BACKEND`, `--add-dir DIR`..., `--wait DURATION`), starts one
      agent in a new pane. It validates `--name` (`<= 24` chars) and `--bead`
      (when given, matching Eon's pane-tag rules), resolves the brief, `--cwd`
      (default current directory), and each `--add-dir` against the caller,
      canonicalizes the selected config file before reading it, and validates
-     the anchored private state directory before touching admission state. It
-     then pre-checks admission before creating any tab or pane — including
-     quota floors, configured refresh and stale `>= 30 min` re-reads, caps,
+     the anchored private state directory before touching admission state.
+     Relative `state_file`, `log_file`, `trusted_settings`, `required_files` and
+     `excluded_roots` paths resolve against the caller's directory in both
+     processes. An empty path is left as it is. The brief and `--cwd` are
+     canonicalized against the caller's directory before pane creation, a
+     resolution failure precedes it, and `--pane` with `--dry-run` is invalid
+     before creating anything. It then pre-checks admission before creating any
+     tab or pane — including quota floors, configured refresh and stale
+     `>= 30 min` re-reads, caps,
      and decision-log recording of early `69` refusals and `75` holds
      synchronized under the admission lock (without spending an observation,
      recording a pick, or applying `trusted_settings`/`prepare`); a hold exits
-     75 and a refusal 69, and neither creates a pane. On pre-check admission,
-     it locates the first non-pending (`pending == false`) tab whose directory
-     canonicalizes to `[projects.NAME].repo` and runs `eon pane create --tab T
-     --json --no-focus -- <argv>`, or if none exists runs `eon tab create
-     --dir REPO --json --no-focus -- <argv>` (spawning no default shell pane),
-     leaving the active tab, selection, shown popup, and desktop focus
-     unchanged. `<argv>` is the configured `[pane].wrapper` (with `{name}`,
-     `{bead}`, `{model}`, and `{effort}` filled, empty when omitted), if any,
-     followed by `eon agent launch` with the canonical config, caller base,
+     75 and a refusal 69, and neither creates a pane. On pre-check admission it
+     reads the session and places the pane. `--tab T`, given at most once, runs
+     `eon pane create --tab T --json --no-focus -- <argv>`, and `--project` then
+     only selects the profile. `--project` without `--tab` runs the same command
+     for the first non-pending (`pending == false`) tab whose directory
+     canonicalizes to `[projects.NAME].repo`, or, if none exists, `eon tab
+     create --dir REPO --json --no-focus -- <argv>` (spawning no default shell
+     pane). With neither it runs `eon pane create --json --no-focus -- <argv>`,
+     which EON-C10 places in the caller's tab, and the profile follows the
+     working directory's repository. Placement never changes `<argv>`. The
+     active tab, selection, shown popup and desktop focus stay unchanged, with
+     EON-C10's first-pane exception in an empty tab. `<argv>` is the configured
+     `[pane].wrapper` (with `{name}`, `{bead}`, `{model}`, and `{effort}`
+     filled, empty when omitted), if any, followed by `eon agent launch` with the canonical config, caller base,
      and resolved paths and without `--pane`, `--json`, `--bead`, or `--wait`;
      that inner launch admits (non-blocking lock) and execs as `launch` does.
-     The create call uses a timeout covering Runtime's full create lifecycle;
-     a create timeout or missing receipt without a pane ID exits 1
-     (`pane-create-indeterminate`) noting that Eon may still have created a
-     pane. The command pins `--name` as the pane's name and `--bead` (when
-     given) as its tag via `eon pane rename`, then polls `eon session --json`
-     up to `[pane].check_seconds` (2 to 3600, default 90) for
+     The create call uses a timeout covering Runtime's full create lifecycle. A
+     create call that cannot start `eon`, exits 2 or 3, or fails with
+     `caller-required` or `choose-directory-first` created nothing, and keeps
+     its exit status, with `eon`'s own code when it gave one. After any other
+     failure a pane may exist. Exit 4 keeps its code and status, and the rest
+     exit 1 (`pane-create-indeterminate`). Both say that a pane may exist and
+     that a retry can start a second agent. The command pins `--name` as the
+     pane's name and `--bead` (when given) as its tag via `eon pane rename`,
+     then polls `eon session --json` up to `[pane].check_seconds` (2 to 3600, default 90) for
      `attention.state == "working"`. Eon CLI failures exiting 3 or 4 are
-     forwarded verbatim, except `unknown-pane` from `pane rename` (which
-     checks the inner outcome first and otherwise maps to exit 1
+     forwarded with its code and exit status, except `unknown-pane` from `pane
+     rename` (which checks the inner outcome first and otherwise maps to exit 1
      `agent-not-working`) and any post-create failure where an inner outcome
-     handback was already written. A pane that stays open in `needs-input`,
-     `error`, or `finished`, or does not report `working` in time, stays open
-     for inspection; a pane whose command exits is removed by Eon (EON-C10);
+     handback was already written. Every failure after the pane ID is known
+     names the pane in its detail and, with `--json`, in `error.pane`. A pane
+     that stays open in `needs-input`, `error`, or `finished`, or does not
+     report `working` in time, stays open for inspection; a pane whose command exits is removed by Eon (EON-C10);
      both exit 1 naming the pane and state, with `--json` as
      `{"error": {"code": "agent-not-working", "detail", "pane"}}`. If the
      inner admission holds or refuses (reported through an owner-only,
@@ -9078,7 +9093,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     (`[slots.quiet]` and `slot quiet`). Any release may change or remove them
     without a deprecation period; `CHANGELOG.md` still names each change.
     They stay out of user `--help`, apart from `slot run`, which may route to
-    Boat.
+    Boat, and `launch --pane`, which `eon agent --help` lists as experimental
+    without its `--bead`, `--brief`, `--cwd`, `--model` and `--effort` options.
   - **Strict keys, readers first:** under `eon agent`, every fixed-key table
     in `agent.toml` rejects a key the reading build does not know and fails
     the whole file with exit 2; keys a build removes get Configurability's
@@ -9094,6 +9110,15 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-12-22 (approved by Lucca 2026-12-22) by `eon-agent-popup-resume-p681`: popup mode
   without `popup_command` starts Claude with no extra arguments, in place of
   `--resume`.
+
+  Amended on 2026-12-23 (approved by eon-desk) by `eon-eon-agent-lr8sx.39.8`: clause 9 places the
+  pane in any tab, resolves five relative path settings against the caller,
+  says when a failed creation left nothing, and names the pane in every later
+  failure. `eon agent --help` lists `launch --pane` as experimental. The checks are
+  `pane::tests`, `launch::tests` and `config::tests` in `eon/crates/eon-agent`
+  and, in an isolated window, `tests/workspace_control.rs` in `eon/crates/eon`;
+  that bead's commit is their revision. A launch into another tab of an
+  installed Eon is not observed yet.
 - **Consumer:** A person or local agent choosing and starting a coding-agent
   CLI, inspecting availability or tracking an attempt, with workspace effects
   governed by C10.
@@ -9183,17 +9208,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     argv remains the user's choice. With exec, provider stdin/output and exit
     status remain the provider's; structured output is permitted only for
     dry-run, before exec.
-  - **Pane convenience.** `launch --pane` is exactly `eon pane create
-    --no-focus -- eon agent launch <same launch arguments without --pane and
-    --json>`, spawned in the caller's tab under C10's non-focusing placement,
-    empty-tab and refusal rules, with no other placement flags. It retains
-    the session's active tab, selection and shown popup, including C10's
-    existing first-pane exception in an empty tab.
-    --json formats the outer C10 receipt rather than the child's interactive
-    output; --pane with --dry-run is invalid before creating anything. Before
-    forwarding, the outer command canonicalizes --brief, --cwd and the default
-    cwd against the caller's cwd, passing explicit absolute paths; resolution
-    failure precedes pane creation. Creation success is not backend admission.
+  - **Pane convenience.** Clause 9 defines `launch --pane`.
   - **Agent popup.** `auto` admits implement/high at the tab's launch
     directory, with no brief. If its keep-alive terminal exists, showing or
     hiding it reuses that terminal without a new pick. EON-C10 owns built-in
@@ -9259,8 +9274,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     may run. No brief content, arbitrary argv or environment values are printed.
   - **CLI/configuration projection.** Human and JSON output reflect the same
     typed result. Existing failures use `error.code`/`error.detail`. New
-    successful JSON objects carry `schema: 1` except --pane's existing C10
-    receipt. Attempt records expose nullable lifecycle identities
+    successful JSON objects carry `schema: 1` except `--pane`'s result
+    (clause 9). Attempt records expose nullable lifecycle identities
     and outcomes without account secrets, prompt contents or transcripts.
     Unix paths use EON-C10's string-or-byte-array rule; a provider argv
     placeholder requiring UTF-8 refuses an unrepresentable path. Times are

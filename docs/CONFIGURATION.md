@@ -90,8 +90,9 @@ This is a separate file with rota's existing TOML schema; it is outside
 output and keys may change in any release, and `CHANGELOG.md` names each
 change. EON-C37's upgrade promise does not cover them. Fleet controls are
 experimental: they may change or go without a deprecation period, though
-`CHANGELOG.md` still names each change, and stay out of user `--help`. They
-are `launch --pane` and `[pane]`, `inbox` and `[inbox]`, the model catalog
+`CHANGELOG.md` still names each change, and stay out of user `--help`, except
+that `eon agent --help` lists `launch --pane` as experimental. They are
+[`launch --pane`](USAGE.md#opening-an-agent-in-a-tab) and `[pane]`, `inbox` and `[inbox]`, the model catalog
 (`catalog`, `launch --model`), Boat slot routing
 ([remote heavy builds](#remote-heavy-builds)) and `[slots.quiet]`.
 
@@ -264,13 +265,19 @@ configuration tables (serializing canonically as `implement` and `review`;
 duplicate canonical and alias keys in a role-keyed table exit 2).
 Builds before `catalog` reject the file.
 
-Optional `[pane]` (fleet/experimental; Eon host only, hidden from user
-`--help`, EON-C40 clause 9) configures `eon agent launch --pane`: `wrapper`
+Optional `[pane]` (fleet/experimental; Eon host only, EON-C40 clause 9)
+configures `eon agent launch --pane`: `wrapper`
 (argv array, default empty, expanding `{name}`, `{bead}`, `{model}`, and
 `{effort}` in non-executable arguments before the inner `eon agent launch`
 command) and `check_seconds` (integer from 2 to 3600, default 90; how long the
 launch check polls `eon session --json` for `working` attention before failing
 with exit 1). Builds before it reject the file.
+
+With `launch --pane`, a relative `state_file`, `log_file`, `trusted_settings`,
+`required_files` or `excluded_roots` path means the folder you launch from, in
+whichever tab the pane opens. An empty path stays empty. A relative `wrapper`
+program is looked up from the new pane's folder instead, so give it an absolute
+path or a bare name on `PATH`.
 
 Each backend may set `account = "NAME"`, the subscription account it draws
 on; it defaults to the backend's `name`. Backends that use one account under

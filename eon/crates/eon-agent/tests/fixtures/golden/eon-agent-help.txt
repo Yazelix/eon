@@ -1,5 +1,6 @@
 Usage: eon agent launch [--role implement|review|lead] [--level medium|high] [--only BACKEND] [--project NAME] [--name NAME] [--add-dir DIR]... [--wait DURATION] [--dry-run|--json] <prompt-file>
        eon agent launch --popup [--only BACKEND] [--dry-run]
+       eon agent launch --pane --name NAME [--tab TAB] [--project NAME] [--role implement|review|lead] [--level medium|high] [--only BACKEND] [--add-dir DIR]... [--wait DURATION] [--json] <prompt-file>
        eon agent run --brief FILE --name NAME --timeout DURATION [--role implement|review] [--only BACKEND] [--project NAME] [--cwd DIR] [--effort LEVEL] [--add-dir DIR]... [--wait DURATION] [--json]
        eon agent ps [--json] [--all]
        eon agent slot [--config FILE] run [--class NAME] [--quiet-exempt] [--front] -- COMMAND...
@@ -7,4 +8,4 @@ Usage: eon agent launch [--role implement|review|lead] [--level medium|high] [--
        eon agent retire NAME [--project P] [--bead ID] [--target-only] [--dry-run] [--json]
        eon agent status [--json]
 Config: <eon config dir>/agent.toml; when absent, $ROTA_CONFIG or $XDG_CONFIG_HOME/rota/config.toml (default ~/.config/rota/config.toml)
-Status: Linux preview; commands, flags, output and agent.toml keys may change in any release. Boat slot routing is experimental.
+Status: Linux preview; commands, flags, output and agent.toml keys may change in any release. launch --pane and Boat slot routing are experimental.

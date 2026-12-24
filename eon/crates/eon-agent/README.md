@@ -313,15 +313,18 @@ Custom popup and headless argv remain your explicit command choices too.
   a role is accepted (CLI and config; duplicate canonical and alias keys in a
   role-keyed table exit 2). Older builds reject `catalog`: upgrade
   every binary that reads a shared config before setting it.
-- Optional `[pane]` (fleet/experimental, Eon host only, hidden from user
-  `--help`; EON-C40 clause 9) configures `eon agent launch --pane`:
+- Optional `[pane]` (fleet/experimental, Eon host only, so `rota --help` omits
+  it; EON-C40 clause 9) configures `eon agent launch --pane`:
   `wrapper` (argv array, default `[]`, expanding `{name}`, `{bead}`,
   `{model}`, and `{effort}` in non-executable arguments before the inner
   `eon agent launch` command) and `check_seconds` (2 to 3600, default `90`).
   `launch --pane` pre-checks admission (including quota floors, refresh,
   stale-reading rules, caps, and decision-log recording on holds/refusals)
-  before creating an unfocused pane in the project's first non-pending tab or
-  a single-pane unfocused project tab, pins `--name` (`<= 24` chars) and
+  before creating an unfocused pane in the tab `--tab TAB` names, else in the
+  first non-pending tab of `--project` or a single-pane unfocused project tab,
+  else in the caller's tab. It resolves relative `state_file`, `log_file`,
+  `trusted_settings`, `required_files` and `excluded_roots` paths against the
+  caller's folder, pins `--name` (`<= 24` chars) and
   optional `--bead` tag, closes and confirms gone any pane whose inner
   admission holds or refuses (`75`/`69`, or exit `1` `pane-close-failed` if
   unconfirmed), polls for `working` attention within `check_seconds`, and

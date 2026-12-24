@@ -123,7 +123,7 @@ surface, and one marked preview pin, in the test suite and flake checks.
 | `eon config schema --json` metadata, `eon import nova`, `eon anima` and Anima config keys/styles, `eonbase`, default shortcuts | Preview | Both |
 | Nix `packages.helix-full-grammars` | Preview | x86_64 Linux and `aarch64-darwin` (evaluation parity, native verification pending) |
 | `eon agent` and `agent.toml` ([EON-C40](CONTRACTS.md#eon-c40--managed-agent-admission-and-execution)) | Preview | x86_64 Linux only |
-| Fleet controls: `launch --pane`, `inbox`, the model catalog, Boat routing, quiet slots (EON-C40) | Experimental | x86_64 Linux only |
+| `eon agent launch --pane`, and the fleet controls `inbox`, the model catalog, Boat routing, quiet slots (EON-C40) | Experimental | x86_64 Linux only |
 | `eon pane wait`: its flags, `--json` output, `error.code` values and exit statuses ([EON-C39](CONTRACTS.md#eon-c39--session-events-from-the-cli)) | Experimental | x86_64 Linux; on macOS as far as `eon events` runs there (preview) |
 | Standalone Orbit ([ORB-C19](../orbit/docs/CONTRACTS.md#orb-c19--standalone-embedder-distribution)) | Experimental | x86_64 Linux and `aarch64-darwin` |
 | Human-readable output and help text, EONW and ORBM frames, `orbit_protocol::management`, every other use of ORBS and ORBF frames, every other component argument, the socket paths, sockets and terminals that Eon itself runs, runtime and state paths, `EON_WINDOW_RUNTIME_DIR`, other Nix outputs and checks | Internal | Both |

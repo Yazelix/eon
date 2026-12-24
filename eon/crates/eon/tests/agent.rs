@@ -605,7 +605,7 @@ fn boat_route_is_wired_into_eon_agent() {
 }
 
 #[test]
-fn pane_launch_wires_host_guards_shared_ledger_and_hides_help() {
+fn pane_launch_wires_host_guards_and_shared_ledger() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let r = dir.path();
@@ -615,8 +615,6 @@ fn pane_launch_wires_host_guards_shared_ledger_and_hides_help() {
     }
     let brief = r.join("b.md");
     fs::write(&brief, "work\n").unwrap();
-    let help = run(r, &["--help"]);
-    assert!(help.status.success() && !String::from_utf8_lossy(&help.stdout).contains("--pane"));
 
     let (hcfg, rd, bs) = (r.join("h.toml"), r.display(), brief.to_str().unwrap());
     let ht = format!(

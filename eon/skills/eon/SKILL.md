@@ -133,8 +133,8 @@ that agent; give it other folders with its `--add-dir DIR` (Claude Code,
 Codex), not a broader start folder. Before sending the new agent text,
 `--enter` or `--key`, wait until `eon pane read` shows its normal input prompt: right
 after launch the prompt may not be drawn yet. A folder-trust prompt needs the
-person: leave it and tell them. Current Claude Code reports that prompt as
-needs input; Codex reports nothing and preselects "Trust and continue", so
+person: leave it and tell them. Eon shows that prompt as needs input for
+current Claude Code and Codex. Codex preselects "Trust and continue", so
 Enter there trusts the folder. Never grant trust for the person: no answering
 the prompt, no editing an agent's trust records, no option that skips
 permission checks. `eon agent launch` changes trust only where a backend the

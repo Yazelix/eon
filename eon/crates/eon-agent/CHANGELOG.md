@@ -5,6 +5,15 @@ see.
 
 ## Unreleased
 
+- `eon agent launch --pane` (experimental, Eon host only; `eon agent --help` now
+  lists it, `rota --help` is unchanged) takes `--tab TAB`, and `--project` is
+  optional: with neither, the pane opens in the caller's tab. Relative `trusted_settings`,
+  `required_files` and `excluded_roots` paths now resolve against the caller's
+  folder, as `state_file` and `log_file` do, instead of the tab's folder. Exit 2,
+  `caller-required` and `choose-directory-first` are passed on as refusals that
+  created nothing, a lost answer (exit 4) warns that a pane may exist, and every
+  failure after the pane ID is known names the pane
+  (`eon-eon-agent-lr8sx.39.8`).
 - `launch --popup` starts Claude Code in a new session when its backend has no
   `popup_command`, instead of `claude --resume`. To keep the session picker, set
   `popup_command = ["claude", "--resume"]` (`eon-agent-popup-resume-p681`).

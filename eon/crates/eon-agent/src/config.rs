@@ -743,11 +743,15 @@ impl Config {
     }
 
     pub(crate) fn anchor_relative_paths(&mut self, base: &Path) {
-        if !self.state_file.is_absolute() {
-            self.state_file = base.join(&self.state_file);
+        let mut paths = vec![&mut self.state_file, &mut self.log_file];
+        for backend in &mut self.backends {
+            paths.extend(&mut backend.trusted_settings);
+            paths.extend(&mut backend.required_files);
+            paths.extend(&mut backend.excluded_roots);
         }
-        if !self.log_file.is_absolute() {
-            self.log_file = base.join(&self.log_file);
+        // Joining an empty path would name `base` itself.
+        for path in paths.into_iter().filter(|p| !p.as_os_str().is_empty()) {
+            *path = base.join(&*path);
         }
     }
 }
@@ -1199,10 +1203,19 @@ mod tests {
         let st = EXAMPLE.replace("\"claude\", \"{prompt}\"", "\"{bead}\", \"{prompt}\"");
         Config::parse(&st, "rota").unwrap();
         (cfg.state_file, cfg.log_file) = ("r/s".into(), "/a/l".into());
+        let backend = &mut cfg.backends[0];
+        backend.trusted_settings = Some("t".into());
+        backend.required_files = ["f", "/a/f", ""].map(PathBuf::from).into();
+        backend.excluded_roots = vec!["x".into()];
         cfg.anchor_relative_paths(Path::new("/b"));
         assert_eq!(
             (cfg.state_file, cfg.log_file),
             ("/b/r/s".into(), "/a/l".into())
         );
+        let backend = &cfg.backends[0];
+        assert_eq!(backend.trusted_settings, Some("/b/t".into()));
+        let files = ["/b/f", "/a/f", ""].map(PathBuf::from);
+        assert_eq!(backend.required_files, files);
+        assert_eq!(backend.excluded_roots, [PathBuf::from("/b/x")]);
     }
 }

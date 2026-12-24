@@ -31,6 +31,17 @@ names the old key and its replacement.
     always be null.
   - The Nix command has no check-only form. It changes nothing when the entry is
     already current or pinned to a tag or commit.
+- `eon agent launch --pane` (experimental, Linux only) opens an agent in any
+  tab: name one with `--tab TAB`, or give neither `--tab` nor `--project` to use
+  your own tab. `eon agent --help` now lists it (EON-C40,
+  `eon-eon-agent-lr8sx.39.8`).
+  - Its errors say whether a pane may exist, and name the pane once its ID is
+    known (`error.pane` with `--json`). After a lost answer, check `eon session`
+    before you launch again, because a retry can start a second agent.
+  - Relative `trusted_settings`, `required_files` and `excluded_roots` paths in
+    agent.toml now mean the folder you launch from. Before, they followed the
+    tab's folder, so a folder-trust entry could go into another file and an
+    excluded account could be used.
 - The Agent popup starts Claude Code in a new session instead of its
   `claude --resume` picker, which was empty in a folder with no history and
   closed the popup on Esc. Type `/resume` in Claude to open an earlier session.

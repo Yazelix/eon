@@ -94,12 +94,13 @@ On Linux, `eon agent` runs rota's existing commands in process, without a
 running Eon window. Configure its separate
 [agent.toml](CONFIGURATION.md#agent-commands) first. Both are a Linux
 preview: commands, flags, output and keys may change in any release, and
-`CHANGELOG.md` names each change. Fleet controls hidden from `--help` and Boat
-slot routing are experimental.
+`CHANGELOG.md` names each change. `launch --pane`, Boat slot routing and the
+fleet controls hidden from `--help` are experimental.
 
 ```text
 eon agent launch [--role implement|review|lead] [--level medium|high] [--only BACKEND] [--project NAME] [--name NAME] [--add-dir DIR]... [--wait DURATION] [--dry-run|--json] <prompt-file>
 eon agent launch --popup [--only BACKEND] [--dry-run]
+eon agent launch --pane --name NAME [--tab TAB] [--project NAME] [--role implement|review|lead] [--level medium|high] [--only BACKEND] [--add-dir DIR]... [--wait DURATION] [--json] <prompt-file>
 eon agent run --brief FILE --name NAME --timeout DURATION [--role implement|review] [--only BACKEND] [--project NAME] [--cwd DIR] [--effort LEVEL] [--add-dir DIR]... [--wait DURATION] [--json]
 eon agent ps [--json] [--all]
 eon agent slot run [--class NAME] [--quiet-exempt] [--front] -- COMMAND...
@@ -195,6 +196,52 @@ An interactive popup-mode error stays visible until Enter or EOF, then exits
 with its original status. Dry-run, piped calls and ordinary launch are unchanged.
 EON-C40's fuller Trigger/Result describes the later clean port, not additional
 flags supported by this initial move.
+
+### Opening an agent in a tab
+
+`eon agent launch --pane --name NAME PROMPT-FILE` opens the agent in a new pane
+and leaves your view and focus where they are. It is experimental and Linux
+only.
+
+| Given | The pane opens in |
+| --- | --- |
+| `--tab TAB` | That tab. `--project` then only picks the project's profile |
+| `--project NAME` alone | The project's tab, or a new one when it has none |
+| Neither | The caller's own tab, as with `eon pane create` |
+
+The agent works in the folder you launch from, whichever tab it opens in. NAME
+becomes the pane's name, at most 24 characters. The command waits up to
+`[pane].check_seconds` (default 90) for the agent to report `working`, then
+prints the pane ID, or with `--json`
+`{"pane":"p9","tab":"t3","name":"fix-1","bead":null}`. That proves that the
+agent started a turn, not that it understood the task.
+
+When it fails, the exit code and the text say whether a pane may exist:
+
+| Exit | Pane |
+| --- | --- |
+| Any, naming a pane (`error.pane` with `--json`) | That pane may still run, except after 75 or 69, when Eon has closed it |
+| 1 or 4, naming no pane | One may exist if the text says so, otherwise none was created. With `--json`, exit 1 then has the code `pane-create-indeterminate` |
+| Any other failure | None was created |
+
+When a pane may exist, check `eon session` before you launch again: a retry can
+start a second agent, and a later refusal does not prove that the first request
+created nothing.
+
+If the agent asks whether to trust the folder, Eon never answers. The launch
+fails with the question as its reason when Eon recognises it, and otherwise
+when the wait ends. The pane stays open. Answer there and the agent carries on,
+so do not launch again.
+
+To learn when the agent stops, run
+[`eon pane wait PANE --until settled`](#waiting-for-a-pane-or-popup). It also
+returns when the agent asks for input, reports an error or closes, so it does
+not mean that the work is done. Name a report file in the prompt if you need
+one.
+
+A sandboxed caller needs access to the Eon socket, and the new agent then runs
+outside that sandbox. Codex commands that run through its shared daemon may act
+for another terminal, so start Codex with `--no-daemon` or pass `--tab`.
 
 ## Install and start
 

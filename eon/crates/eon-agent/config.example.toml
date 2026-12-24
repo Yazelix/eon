@@ -18,7 +18,7 @@ fallback = "main"
 # Optional (fleet/experimental): absolute path to a model-catalog TOML file,
 # read only when --model is passed (default unset). Older builds reject this key.
 # catalog = "/PATH/TO/models.toml"
-# Optional (fleet/experimental, Eon host only): interactive `launch --pane` settings.
+# Optional (experimental, `eon agent` only): interactive `launch --pane` settings.
 # Older builds reject [pane]: upgrade every reader of a shared config first.
 # [pane]
 # wrapper = [] # optional prefix argv expanding {name}, {bead}, {model}, {effort}

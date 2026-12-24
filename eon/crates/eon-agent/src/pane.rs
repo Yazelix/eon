@@ -16,10 +16,12 @@ const CLI_LIMIT: Duration = Duration::from_secs(15);
 const CREATE_LIMIT: Duration = Duration::from_secs(80);
 const POLL: Duration = Duration::from_secs(2);
 const NO_START: &str = "cannot start eon";
+const MAYBE: &str = "Eon may still have created a pane. Check eon session before trying again, because a retry can start a second agent";
 type ReadFn<'a> = dyn FnMut(&Backend, &Path, QuotaMode, &Ledger) -> Reading + 'a;
 type CliOut = Result<(Option<u8>, Vec<u8>), String>;
 type CliFn<'a> = dyn FnMut(&[String], Duration) -> CliOut + 'a;
-type CliErr = (u8, Option<String>, String, Option<Value>);
+/// Exit status, Eon's own error code when it gave one, and the detail.
+type CliErr = (u8, Option<String>, String);
 
 enum Poll {
     Work,
@@ -42,26 +44,34 @@ struct Io<'a> {
 }
 
 impl Io<'_> {
-    fn out_json(&mut self, v: Value) {
+    /// Prints an error object, naming `pane` once its ID is known.
+    fn out_json(&mut self, mut v: Value, pane: Option<&str>) {
+        if let Some(p) = pane {
+            v["error"]["pane"] = p.into();
+        }
         if self.json {
             (self.emit)(true, &v.to_string());
         }
     }
-    fn cli_err(&mut self, (exit, _, d, raw): CliErr) -> Failure {
-        let fb = || json!({"error":{"code":"eon-cli-failed","detail":d}});
-        self.out_json(raw.unwrap_or_else(fb));
-        (exit, d)
+    fn cli_err(&mut self, e: CliErr, pane: Option<&str>) -> Failure {
+        let at = pane.map_or(String::new(), |p| format!("pane {p}: "));
+        let code = e.1.as_deref().unwrap_or("eon-cli-failed");
+        let v = json!({"error":{"code":code,"detail":format!("{at}{}", e.2)}});
+        self.out_json(v, pane);
+        (e.0, at + &human(&e))
     }
-    fn admit_err(&mut self, code: u8, d: &str, reasons: &[Value]) {
+    fn admit_err(&mut self, code: u8, d: &str, reasons: &[Value], pane: Option<&str>) {
         let tag = match code {
             wait::HOLD => "agent-unavailable",
             wait::REFUSED => "agent-unsupported",
             _ => return,
         };
-        self.out_json(json!({"error":{"code":tag,"detail":d,"reasons":reasons}}));
+        let v = json!({"error":{"code":tag,"detail":d,"reasons":reasons}});
+        self.out_json(v, pane);
     }
     fn not_working(&mut self, pane: &str, d: String) -> Failure {
-        self.out_json(json!({"error":{"code":"agent-not-working","detail":d,"pane":pane}}));
+        let v = json!({"error":{"code":"agent-not-working","detail":d}});
+        self.out_json(v, Some(pane));
         (1, d)
     }
     fn handle_inner(&mut self, pane: &str, o: InnerOutcome, close: bool) -> Failure {
@@ -79,16 +89,17 @@ impl Io<'_> {
             };
             return match gone {
                 Ok(()) => {
-                    self.admit_err(o.code, &o.detail, &o.reasons);
-                    (o.code, o.detail)
+                    let d = format!("pane {pane}: {}", o.detail);
+                    self.admit_err(o.code, &d, &o.reasons, Some(pane));
+                    (o.code, d)
                 }
                 Err(ce) => {
                     let d = format!(
                         "inner launch exited {} ({}), but pane {pane} could not be confirmed closed: {ce}",
                         o.code, o.detail
                     );
-                    let v = json!({"error":{"code":"pane-close-failed","detail":d,"pane":pane,"inner_code":o.code,"reasons":o.reasons}});
-                    self.out_json(v);
+                    let v = json!({"error":{"code":"pane-close-failed","detail":d,"inner_code":o.code,"reasons":o.reasons}});
+                    self.out_json(v, Some(pane));
                     (1, d)
                 }
             };
@@ -98,6 +109,20 @@ impl Io<'_> {
         let detail = format!("pane {pane} inner launch exited {}{sep}{clean}", o.code);
         self.not_working(pane, detail)
     }
+}
+
+fn human((_, code, d): &CliErr) -> String {
+    code.as_ref().map_or(d.clone(), |c| format!("{c}: {d}"))
+}
+
+/// Whether a failed create call certainly created nothing: `eon` never started, or it refused
+/// before starting anything.
+fn created_nothing((exit, code, d): &CliErr) -> bool {
+    let refused = matches!(
+        code.as_deref(),
+        Some("caller-required" | "choose-directory-first")
+    );
+    matches!(exit, 2 | 3) || refused || d.starts_with(NO_START)
 }
 
 fn sv(items: &[&str]) -> Vec<String> {
@@ -165,40 +190,34 @@ fn exec_eon(eon: &Path, args: &[String], lim: Duration) -> Result<(Option<u8>, V
 }
 
 fn call(cli: &mut CliFn<'_>, args: &[String], lim: Duration) -> Result<Value, CliErr> {
-    let (code, out) = cli(args, lim).map_err(|d| (1, None, d, None))?;
+    let (code, out) = cli(args, lim).map_err(|d| (1, None, d))?;
     if code == Some(0) {
-        return serde_json::from_slice(&out)
-            .map_err(|e| (1, None, format!("bad eon JSON: {e}"), None));
+        return serde_json::from_slice(&out).map_err(|e| (1, None, format!("bad eon JSON: {e}")));
     }
     let exit = code.filter(|&c| c != 0).unwrap_or(1);
     if let Ok(v) = serde_json::from_slice::<Value>(&out)
         && let (Some(c), Some(d)) = (v["error"]["code"].as_str(), v["error"]["detail"].as_str())
     {
-        return Err((
-            exit,
-            Some(c.into()),
-            format!("{c}: {d}"),
-            Some(json!({"error":{"code":c,"detail":d}})),
-        ));
+        return Err((exit, Some(c.into()), d.into()));
     }
     let line = readings::reason_line(&out[..out.len().min(4096)]);
     let sep = if line.is_empty() { "" } else { ": " };
-    Err((exit, None, format!("eon exited {exit}{sep}{line}"), None))
+    Err((exit, None, format!("eon exited {exit}{sep}{line}")))
 }
 
 fn confirm_gone(pane: &str, cli: &mut CliFn<'_>) -> Result<(), String> {
     let close = sv(&["pane", "close", pane, "--yes", "--json"]);
     match call(cli, &close, CLI_LIMIT) {
         Ok(_) => Ok(()),
-        Err((3, Some(ref c), _, _)) if c == "unknown-pane" => Ok(()),
-        Err((_, _, close_err, _)) => {
+        Err((3, Some(ref c), _)) if c == "unknown-pane" => Ok(()),
+        Err(e) => {
             if let Ok(snap) = call(cli, &sv(&["session", "--json"]), CLI_LIMIT)
                 && snap["tabs"].is_array()
                 && find_pane(&snap, pane).is_none_or(|p| p["live"].as_bool() != Some(true))
             {
                 return Ok(());
             }
-            Err(close_err)
+            Err(human(&e))
         }
     }
 }
@@ -211,7 +230,6 @@ fn inner_argv(
     p: [&str; 4],
 ) -> Vec<String> {
     let name = o.name.as_deref().unwrap_or("");
-    let proj = o.project.as_deref().unwrap_or("");
     let fills = [
         (command::NAME, name),
         (command::BEAD, o.bead.as_deref().unwrap_or("")),
@@ -239,14 +257,10 @@ fn inner_argv(
     if let Some(only) = &o.only {
         a.extend(sv(&["--only", only]));
     }
-    a.extend(sv(&[
-        "--project",
-        proj,
-        "--name",
-        name,
-        "--cwd",
-        &prep.cwd_text,
-    ]));
+    if let Some(project) = &o.project {
+        a.extend(sv(&["--project", project]));
+    }
+    a.extend(sv(&["--name", name, "--cwd", &prep.cwd_text]));
     for d in &prep.dirs {
         a.extend(sv(&["--add-dir", d]));
     }
@@ -320,20 +334,27 @@ fn run_with(o: &Options, host: &Host<'_>, mut io: Io<'_>) -> Result<(), Failure>
         Err((c, d)) => {
             match (c, d.as_str()) {
                 (1, "unsafe-pane-state-directory") => {
-                    io.out_json(json!({"error":{"code":"unsafe-pane-state-directory","detail":d}}));
+                    let v = json!({"error":{"code":"unsafe-pane-state-directory","detail":d}});
+                    io.out_json(v, None);
                 }
                 (1, "pane-state-directory") => {
-                    io.out_json(json!({"error":{"code":"pane-state-error","detail":d}}));
+                    let v = json!({"error":{"code":"pane-state-error","detail":d}});
+                    io.out_json(v, None);
                 }
-                _ => io.admit_err(c, &d, &pre_r),
+                _ => io.admit_err(c, &d, &pre_r, None),
             }
             return Err((c, d));
         }
     };
-    let proj_n = o.project.as_deref().expect("--pane requires --project");
-    let repo = fs::canonicalize(&cfg.projects[proj_n].repo)
-        .map_err(|e| io_failure(format!("bad project repo: {e}")))?;
-    let repo_s = utf8_path(&repo, "project repo")?;
+    // The project's own tab matters only when no tab is named.
+    let repo = match (&o.tab, &o.project) {
+        (None, Some(name)) => {
+            let repo = fs::canonicalize(&cfg.projects[name].repo)
+                .map_err(|e| io_failure(format!("bad project repo: {e}")))?;
+            Some((utf8_path(&repo, "project repo")?, repo))
+        }
+        _ => None,
+    };
     let cfg_s = utf8_path(&cfg_path, "config")?;
     let mut tb = tempfile::Builder::new();
     tb.prefix("pane-")
@@ -344,30 +365,37 @@ fn run_with(o: &Options, host: &Host<'_>, mut io: Io<'_>) -> Result<(), Failure>
     let inner = inner_argv(&cfg, o, &prep, host, [&eon_s, &cfg_s, &base_s, &op_s]);
 
     let sess = sv(&["session", "--json"]);
-    let snap = call(io.cli, &sess, CLI_LIMIT).map_err(|e| io.cli_err(e))?;
-    let hit = snap["tabs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|t| {
+    // Read for every placement: a caller that cannot reach Eon learns here that nothing exists.
+    let snap = call(io.cli, &sess, CLI_LIMIT).map_err(|e| io.cli_err(e, None))?;
+    let project_tab = repo.as_ref().and_then(|(_, repo)| {
+        let mut tabs = snap["tabs"].as_array()?.iter();
+        let hit = tabs.find(|t| {
             t["pending"].as_bool() == Some(false)
                 && tab_dir(&t["directory"]).is_some_and(|d| {
-                    d == repo || fs::canonicalize(&d).ok().as_deref() == Some(repo.as_path())
+                    d == *repo || fs::canonicalize(&d).ok().as_deref() == Some(repo.as_path())
                 })
-        })
-        .and_then(|t| t["id"].as_str());
-    let (k, f, v) = hit.map_or(("tab", "--dir", repo_s.as_str()), |t| ("pane", "--tab", t));
-    let mut create = sv(&[k, "create", f, v, "--json", "--no-focus", "--"]);
+        })?;
+        hit["id"].as_str()
+    });
+    let mut create = match (o.tab.as_deref().or(project_tab), &repo) {
+        (Some(tab), _) => sv(&["pane", "create", "--tab", tab]),
+        (None, Some((dir, _))) => sv(&["tab", "create", "--dir", dir]),
+        (None, None) => sv(&["pane", "create"]),
+    };
+    create.extend(sv(&["--json", "--no-focus", "--"]));
     create.extend(inner);
     let indet = |why: String, io: &mut Io<'_>| -> Failure {
-        let d = format!("{why}; Eon may still have created a pane");
-        io.out_json(json!({"error":{"code":"pane-create-indeterminate","detail":d}}));
+        let d = format!("{why}; {MAYBE}");
+        let v = json!({"error":{"code":"pane-create-indeterminate","detail":d}});
+        io.out_json(v, None);
         (1, d)
     };
     let cr = match call(io.cli, &create, CREATE_LIMIT) {
         Ok(v) => v,
-        Err(e) if matches!(e.0, 3 | 4) || e.2.starts_with(NO_START) => return Err(io.cli_err(e)),
-        Err((.., d, _)) => return Err(indet(d, &mut io)),
+        Err(e) if created_nothing(&e) => return Err(io.cli_err(e, None)),
+        // The request may have been sent before Eon stopped answering.
+        Err((4, c, d)) => return Err(io.cli_err((4, c, format!("{d}; {MAYBE}")), None)),
+        Err(e) => return Err(indet(human(&e), &mut io)),
     };
     let (Some(tab), Some(pane)) = (
         cr["created"]["tab"].as_str(),
@@ -388,10 +416,10 @@ fn run_with(o: &Options, host: &Host<'_>, mut io: Io<'_>) -> Result<(), Failure>
         &opath, "pane",
     ) {
         Ok(Some(inc)) => io.handle_inner(&pane, inc, cl),
-        Err(m) => io.not_working(&pane, m),
+        Err(m) => io.not_working(&pane, format!("pane {pane}: {m}")),
         Ok(None) => match fb {
             Ok(msg) => io.not_working(&pane, msg),
-            Err(e) => io.cli_err(e),
+            Err(e) => io.cli_err(e, Some(&pane)),
         },
     };
     if let Err(e) = call(io.cli, &ren, CLI_LIMIT) {
@@ -423,7 +451,7 @@ fn run_with(o: &Options, host: &Host<'_>, mut io: Io<'_>) -> Result<(), Failure>
             att.retry_every(POLL);
             match slots::private::read(&opath, "pane") {
                 Ok(Some(inc)) => return Ok(Poll::Inner(inc)),
-                Err(m) => return Ok(Poll::Dead(m)),
+                Err(m) => return Ok(Poll::Dead(format!("pane {pane}: {m}"))),
                 Ok(None) => {}
             }
             let left = deadline.saturating_duration_since((io.now)());
@@ -490,7 +518,11 @@ mod tests {
     fn okj(v: Value) -> Result<(Option<u8>, Vec<u8>), String> {
         Ok((Some(0), v.to_string().into_bytes()))
     }
+    /// An `eon` failure: its JSON, or plain text when it gives no code.
     fn errj(e: u8, c: &str, d: &str) -> Result<(Option<u8>, Vec<u8>), String> {
+        if c.is_empty() {
+            return Ok((Some(e), d.into()));
+        }
         Ok((
             Some(e),
             json!({"error":{"code":c,"detail":d}})
@@ -636,6 +668,9 @@ mod tests {
             if let (Some(code), Some(op)) = (self.outcome, &self.opath)
                 && self.outcome_at == step
             {
+                if code == 0 {
+                    return fs::write(op, "not a record").unwrap();
+                }
                 let rec = InnerOutcome {
                     code,
                     detail: "why".into(),
@@ -790,9 +825,15 @@ mod tests {
             (&tab_c.map(String::from)[..], &["p10".into()][..])
         );
 
-        // Lost receipts after spawn are indeterminate; genuine exits 3/4 and spawn failure are not.
+        // Only a refusal before anything starts promises that no pane exists.
         let ind = "pane-create-indeterminate";
-        let cases: [(CliOut, u8, &str); 7] = [
+        let (caller, choose) = ("caller-required", "choose-directory-first");
+        let cases: [(CliOut, u8, &str); 12] = [
+            (errj(1, "terminal-start", "x"), 1, ind),
+            (errj(1, caller, "x"), 1, caller),
+            (errj(1, choose, "x"), 1, choose),
+            (errj(2, "invalid-arguments", "x"), 2, "invalid-arguments"),
+            (errj(2, "", "x"), 2, "eon-cli-failed"),
             (Err("eon pane timed out".into()), 1, ind),
             (okj(json!({})), 1, ind),
             (Ok((Some(0), b"{".to_vec())), 1, ind),
@@ -810,10 +851,50 @@ mod tests {
             let mut mt = Mock::new(&p[1], vec![]);
             mt.create_res = Some(bad);
             let (rt, ot, _, _) = run_m(&p, "--pane --project eon --name t1 --json", &mut mt);
-            let e = rt.unwrap_err();
-            let got = (e.0, jv(&ot[0])["error"]["code"].clone(), mt.calls.len());
+            let (e, v) = (rt.unwrap_err(), jv(&ot[0]));
+            let got = (e.0, v["error"]["code"].clone(), mt.calls.len());
             assert_eq!(got, (ex, json!(code), 2), "{}", e.1);
-            assert_eq!(e.1.contains("may still have created a pane"), code == ind);
+            for text in [&e.1, v["error"]["detail"].as_str().unwrap()] {
+                assert_eq!(text.contains(MAYBE), code == ind || ex == 4, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn placement_changes_only_the_create_call() {
+        let (_d, p) = mk_env(OK_B, false);
+        fs::create_dir(p[1].join(".git")).unwrap();
+        let inner = |options: &str, place: &str, project: &str| {
+            let mut m = Mock::new(&p[1], vec![wk("t2", &p[1], "p9")]);
+            let (r, _, errs, _) = run_m(&p, &format!("--pane --name n1 {options}"), &mut m);
+            r.unwrap();
+            assert_eq!(m.calls.len(), 4, "read, create, rename, poll");
+            let at = m.calls[1].iter().position(|x| x == "--").unwrap();
+            let mut inner = m.calls[1].split_off(at);
+            let want = format!("{place} --json --no-focus");
+            assert_eq!(m.calls[1].join(" "), want, "{options}");
+            let mut lines = errs.iter().filter_map(|l| l.split_once("project: "));
+            assert_eq!(lines.next().map_or("", |l| l.1), project, "{options}");
+            let outcome = inner.iter().position(|x| x == "--_pane-outcome").unwrap();
+            inner.remove(outcome + 1);
+            inner
+        };
+        let repo = format!("--cwd {}", p[1].display());
+        let by_cwd = "eon (from the working directory's repository)";
+        for (options, default, project) in [
+            (
+                "--project eon",
+                "pane create --tab t2",
+                "eon (from --project)",
+            ),
+            ("", "pane create", ""),
+            (&repo, "pane create", by_cwd),
+        ] {
+            let named = format!("{options} --tab t7");
+            let named = inner(&named, "pane create --tab t7", project);
+            assert_eq!(named, inner(options, default, project), "{options}");
+            let passed = named.iter().any(|x| x == "--project");
+            assert_eq!(passed, options.contains("--project"));
         }
     }
 
@@ -998,10 +1079,15 @@ mod tests {
         let check = |tag: &str, mut mi: Mock, w_ex: u8, w_code: &str, w_cl: usize| {
             let (res, out, errs, sl) = run_m(&p, "--pane --project eon --name c1 --json", &mut mi);
             let v = jv(&out[0]);
-            let got = (res.unwrap_err().0, mi.closes, sl.is_empty(), out.len());
+            let e = res.unwrap_err();
+            let got = (e.0, mi.closes, sl.is_empty(), out.len());
             assert_eq!(got, (w_ex, w_cl, true, 1), "{tag}: {v}");
             assert_eq!(v["error"]["code"].as_str(), Some(w_code), "{tag}: {v}");
-            if w_code != "agent-not-working" {
+            assert_eq!(v["error"]["pane"], "p9", "{tag}: {v}");
+            for text in [&e.1, v["error"]["detail"].as_str().unwrap()] {
+                assert!(text.contains("pane p9"), "{tag}: {text}");
+            }
+            if mi.outcome.is_some() && w_code != "agent-not-working" {
                 assert_eq!(v["error"]["reasons"][0]["backend"], "b1", "{tag}: {v}");
                 assert!(
                     errs.iter().any(|l| l.contains("eon agent: b1 [cap]")),
@@ -1009,10 +1095,7 @@ mod tests {
                 );
             }
             if w_code == "pane-close-failed" {
-                assert_eq!(
-                    (&v["error"]["pane"], &v["error"]["inner_code"]),
-                    (&json!("p9"), &json!(75))
-                );
+                assert_eq!(v["error"]["inner_code"], 75);
             }
         };
         let mk_m = |ic, at, poll| {
@@ -1055,6 +1138,17 @@ mod tests {
         let mut mi = mk_m(Some(75), 4, empty.clone());
         mi.poll_err = down;
         check("poll-cli-75", mi, 75, "agent-unavailable", 1);
+        // Eon is lost without an inner outcome, with and without JSON of its own.
+        for (code, w_code) in [("lost", "lost"), ("", "eon-cli-failed")] {
+            let mut mi = mk_m(None, 2, empty.clone());
+            mi.rename_err = Some((4, code));
+            check("ren-lost", mi, 4, w_code, 0);
+            let mut mi = mk_m(None, 2, empty.clone());
+            mi.poll_err = Some((4, code));
+            check("poll-lost", mi, 4, w_code, 0);
+        }
+        let bad_record = mk_m(Some(0), 2, empty.clone());
+        check("bad-record", bad_record, 1, "agent-not-working", 0);
         let mf = mk_m(Some(75), 4, ps("finished"));
         check("poll-fat-75", mf, 75, "agent-unavailable", 1);
 
