@@ -9005,7 +9005,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Popup mode uses optional backend `popup_command` argv. Without that
   field, a configured high command whose executable basename is `codex` uses
   that executable with `resume --no-daemon`, and one whose basename is
-  `claude`, `grok`, `opencode` or `pi` uses it with no extra arguments.
+  `agy`, `claude`, `grok`, `opencode` or `pi` uses it with no extra arguments.
   No empty prompt argument is passed. Other executables need explicit
   `popup_command` and are unavailable in popup mode without one; ordinary
   launch is unchanged. Explicit popup argv retains its declared environment
@@ -9141,6 +9141,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   and, in an isolated window, `tests/workspace_control.rs` in `eon/crates/eon`;
   that bead's commit is their revision. A launch into another tab of an
   installed Eon is not observed yet.
+
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-eon-agent-lr8sx.32`: popup mode
+  without `popup_command` starts `agy` with no extra arguments, in place of
+  refusing it.
 - **Consumer:** A person or local agent choosing and starting a coding-agent
   CLI, inspecting availability or tracking an attempt, with workspace effects
   governed by C10.

@@ -40,6 +40,7 @@ fn popup_dry_run_composes_resume_without_a_prompt_argument() {
     let root = tempfile::tempdir().unwrap();
     for (program, command) in [
         ("codex", "codex resume --no-daemon"),
+        ("agy", "agy"),
         ("claude", "claude"),
         ("grok", "grok"),
         ("opencode", "opencode"),

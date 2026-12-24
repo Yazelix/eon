@@ -52,6 +52,11 @@ names the old key and its replacement.
   To keep the picker, set `[popups.agent] command = ["claude", "--resume"]`, or
   `popup_command` in agent.toml. Open windows keep the old command
   (`eon-agent-popup-resume-p681`).
+- On Linux with an agent.toml, an `agy` backend without `popup_command` becomes
+  eligible in the Agent popup. Before, the popup skipped it. It starts plain
+  `agy`, which opens a new conversation, without the flags of its level command,
+  such as `--sandbox`. To choose the flags, set `popup_command`, for example
+  `["agy", "--sandbox"]` (EON-C40, `eon-eon-agent-lr8sx.32`).
 - Corrected advice about logging out: detaching with Alt+Shift+D, or logging
   out of GNOME or COSMIC, does not guarantee that your terminals outlive the
   logout. Eon does not stop them, but your system may. Save your work first.

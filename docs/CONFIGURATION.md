@@ -324,7 +324,7 @@ or merge histories across stores or change accounts after admission.
 
 When `popup_command` is absent, the configured high command's executable
 basename selects its popup argv: `codex` adds `resume --no-daemon`, and
-`claude`, `grok`, `opencode` and `pi` add nothing. The executable
+`agy`, `claude`, `grok`, `opencode` and `pi` add nothing. The executable
 path itself is retained. Other executables are unavailable in popup mode
 until given `popup_command`; normal launch remains available. Popup mode
 does not copy high-command model or permission flags into these defaults.

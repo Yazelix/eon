@@ -17,6 +17,9 @@ see.
 - `launch --popup` starts Claude Code in a new session when its backend has no
   `popup_command`, instead of `claude --resume`. To keep the session picker, set
   `popup_command = ["claude", "--resume"]` (`eon-agent-popup-resume-p681`).
+- `launch --popup` can pick an `agy` backend that has no `popup_command`. It was
+  skipped before; it now starts plain `agy`, a new conversation, without the
+  level command's flags such as `--sandbox` (`eon-eon-agent-lr8sx.32`).
 - The default configuration path ignores an empty or relative `HOME` instead of
   using `.config/rota/config.toml` under the current directory (eon-bhnoj).
 - A backend `cap` scan takes `NotFound` and `ESRCH` as the end of a matching

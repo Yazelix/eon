@@ -464,7 +464,7 @@ impl Backend {
         let executable = self.commands.get(&Level::High)?.first()?;
         let tail: &[&str] = match Path::new(executable).file_name()?.to_str()? {
             "codex" => &["resume", "--no-daemon"],
-            "claude" | "grok" | "opencode" | "pi" => &[],
+            "agy" | "claude" | "grok" | "opencode" | "pi" => &[],
             _ => return None,
         };
         Some(
