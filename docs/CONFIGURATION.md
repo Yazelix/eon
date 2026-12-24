@@ -1706,7 +1706,11 @@ session; type `/resume` in it to open an earlier one. To choose a command
 directly, set `[popups.agent] command` to its argv, for example
 `["claude", "--resume"]` for Claude's session picker. A window reads its popup
 commands when its supervisor starts, and `eon window reload` keeps them, so
-open a new window to use an edited command. Showing a live Agent reuses
+open a new window to use an edited command. On Linux with an agent
+configuration, keep the picker with the backend's `popup_command` in agent.toml
+instead, because `[popups.agent] command` bypasses the managed launch and its
+checks. An edited `popup_command` applies to the next Agent popup that starts,
+without a new window. Showing a live Agent reuses
 its terminal without another choice. The built-in Codex popup disables its
 shared daemon so its `eon` commands act for the popup's own terminal (see
 [Codex's shared daemon](USAGE.md#sending-to-a-terminal)).
