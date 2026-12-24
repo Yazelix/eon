@@ -2281,17 +2281,19 @@ yourself:
    whether to trust the folder, only you can answer. It starts once you trust the
    folder. If the command or a look fails, or the reply is lost or has no
    `created.pane`, a successor may already run. Look once in `eon session --json`.
-   If it stays unclear, wait and start no second one.
+   If it stays unclear, wait and start no second one. Without `created.pane`, that
+   look cannot prove which pane is the successor, so keep the old agent open and
+   start no second one because of it.
 4. Keep the old agent open until you have seen `working` and no longer need it.
    When you close its pane, the successor keeps running.
 
-These steps are for Claude Code and Codex. `working` means that a turn started.
-Eon does not check that the brief was understood or that the conversation is new.
-Repeat settings such as model and effort, but no option that resumes a
-conversation or skips permission questions. The successor gets Eon's environment,
-not the one of your shell, so a variable, alias or dev shell of that pane is
-missing. The default sandbox modes of both tools block the Eon socket, so you may
-have to start the successor yourself. For an agent in the Agent popup, the
+These steps are for Claude Code and Codex. `working` means that the pane reported
+that a turn started. Eon does not check that the brief was understood or that the
+conversation is new. Repeat settings such as model and effort, but no option that
+resumes a conversation or skips permission questions. The successor gets Eon's
+environment, not the one of your shell, so a variable, alias or dev shell of that
+pane is missing. The default sandbox modes of both tools block the Eon socket, so
+you may have to start the successor yourself. For an agent in the Agent popup, the
 successor is a new agent in a pane behind the popup. The old one runs until you
 end it, also while the popup is hidden.
 

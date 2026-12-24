@@ -357,9 +357,10 @@ successor in a new pane. Two rules hold in every case:
    permission questions. The successor gets Eon's environment, not the one of
    your shell, so a variable, alias or dev shell of your pane is missing.
 3. Read `created.pane`, then look at that pane in `eon session --json` every few
-   seconds for up to a minute. At first it shows no state.
-   - `working`: a turn started. It does not show that the brief was understood.
-     Tell the person the pane ID and end your turn.
+   seconds for up to a minute. While the pane is live and shows no state, keep
+   looking for up to a minute.
+   - `working`: the pane reported that a turn started. It does not show that the
+     brief was understood. Tell the person the pane ID and end your turn.
    - Anything else: `needs-input`, `error`, `finished`, a pane that is gone or has
      `live: false`, no `working` after a minute, a failed command or a lost reply.
      Look once more if you have no pane ID, tell the person what you saw, and
