@@ -15506,6 +15506,7 @@ fn quit_command(root: &Path) -> Command {
         .env("EON_TEST_ORBIT_FOREGROUND", root.join("foreground"))
         .env("EON_TEST_ORBIT_PROGRAM", root.join("program"))
         .env("EON_TEST_EXIT_INITIAL", root.join("exit-initial"))
+        .env("EON_TEST_INPUT_LOG", root.join("input.log"))
         .env_remove("EON_WINDOW_RUNTIME_DIR")
         .env_remove("EON_TERMINAL");
     command
@@ -15557,6 +15558,71 @@ fn quit_workspace_with_config(extra_config: &str) -> (PathBuf, TestProcess) {
     );
     wait_for_ready(&generation_runtime(&root.join("r")).join("eon.sock"));
     (root, supervisor)
+}
+
+#[test]
+fn pane_send_if_agent_needs_a_state_and_a_busy_pane() {
+    let (root, supervisor) = quit_workspace_with_config("[agents]\nsend_enter_delay_ms = 3000");
+    let send = |arguments: &str| {
+        let mut command = quit_command(&root);
+        command.args(["pane", "send"]).args(arguments.split(' '));
+        command.stdin(Stdio::null()).stdout(Stdio::piped());
+        command.stderr(Stdio::piped()).spawn().unwrap()
+    };
+    let refused = |output: Output, code: &str, status| -> serde_json::Value {
+        json_error(&output, code, status);
+        let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["delivery_uncertain"], false, "{reply}");
+        reply
+    };
+    let input = || log_lines(&root.join("input.log"));
+    // The status reply that shows a new foreground also shows the program written before it.
+    let show = |program: &str, foreground: &str, busy: &[&str]| {
+        pane_wait_program(&root, program, SystemTime::now());
+        fs::write(root.join("foreground"), foreground).unwrap();
+        wait_for_busy_panes(&root, None, busy);
+    };
+    // The shell of an agent that cleared its state, then of one killed after `done`.
+    for program in ["none", "done"] {
+        show(program, "other", &["p1"]);
+        show(program, "child", &[]);
+        let mut log = input();
+        for rest in ["-- a", "--enter -- a", "--enter", "--force -- a", "--key a"] {
+            let output = send(&format!("p1 --if-agent --json {rest}")).wait_with_output();
+            refused(output.unwrap(), "no-agent", 1);
+        }
+        assert_eq!(input(), log, "{program}");
+        assert!(send("p1 -- plain").wait().unwrap().success());
+        log.push("terminal-1 Paste(\"plain\")".into());
+        assert_eq!(input(), log, "{program}");
+    }
+    let gone = send("p9 --if-agent --enter --json").wait_with_output();
+    refused(gone.unwrap(), "unknown-target", 3);
+    // The agent ends between the paste and its Enter, then the state cannot be read there.
+    for code in ["no-agent", "supervisor-unavailable"] {
+        show("working", "other", &["p1"]);
+        assert!(send("p1 --if-agent --key a").wait().unwrap().success());
+        let sent = input().len() + 1;
+        let late = send("p1 --if-agent --enter --json -- late");
+        let pasted = wait_for_lines(&root.join("input.log"), sent);
+        assert_eq!(pasted[sent - 1], "terminal-1 Paste(\"late\")");
+        let owner = Pid::from_child(&supervisor.child);
+        if code == "no-agent" {
+            show("done", "child", &[]);
+        } else {
+            // The supervisor answers this after it has answered the paste.
+            wait_for_busy_panes(&root, None, &["p1"]);
+            rustix::process::kill_process(owner, Signal::STOP).unwrap();
+        }
+        let reply = refused(late.wait_with_output().unwrap(), code, 1);
+        rustix::process::kill_process(owner, Signal::CONT).unwrap();
+        assert_eq!(
+            (&reply["enter"], &reply["bytes"]),
+            (&false.into(), &4.into())
+        );
+        assert_eq!(input().len(), sent, "Enter went out");
+    }
+    stop_pane_wait_window(root, supervisor);
 }
 
 fn pane_wait_window() -> (PathBuf, TestProcess) {

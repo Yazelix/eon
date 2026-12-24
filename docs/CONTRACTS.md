@@ -7597,11 +7597,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: a live pre-v52 owner refuses pane send before any
   input is sent. Estimated shared Rust LOC: Child B, +362 production /
   +288 test. Typed send guard and mixed-version refusal proof remains open.
+  Amended on 2026-12-24 (approved by eon-desk under Lucca's delegation) by `eon-t8uh9`: `--if-agent`.
 - **Consumer:** An agent or script running as the person's user, in an Eon
   terminal or outside one.
 - **Trigger:**
-  - Text/Enter form: `eon pane send TARGET [--enter] [--force] [--stdin] [--json] [-- TEXT]`;
-  - Named-key form: `eon pane send TARGET --key KEY [--key KEY ...] [--force] [--json]`,
+  - Text/Enter form: `eon pane send TARGET [--enter] [--if-agent] [--force] [--stdin] [--json] [-- TEXT]`;
+  - Named-key form: `eon pane send TARGET --key KEY [--key KEY ...] [--if-agent] [--force] [--json]`,
   where:
   - TARGET is a pane or popup ID as `eon session --json` names them, or the
     literal `focused` (above);
@@ -7666,7 +7667,21 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     session or popup, scroll position or desktop focus. A hidden popup
     receives the input and stays hidden. The send leaves no trace beyond what
     the program shows.
-  - On success the command exits 0. JSON carries:
+  - With `--if-agent` the CLI first reads the target's state from the EON-C39
+    stream. It sends only if the target has an EON-C31 attention state that is
+    neither unavailable nor stale, and a pane is also busy under EON-C11. If the
+    CLI cannot read the state, it sends no further input and reports that error.
+    It checks before the first input and again before the Enter that follows
+    TEXT. The state can be older than the program, so an agent that ended within
+    that time can be missed. A leftover idle, finished or error state also passes
+    while its pane counts as busy for another reason, such as another program in
+    that shell, a nested shell, SSH, or a shell started as an explicit command. A
+    popup is judged by its state alone. An agent that reports no state is
+    refused. `--force` does not bypass this check. `--if-agent` with `focused` is
+    a usage error. The stream leaves the calling terminal out, so a send to the
+    caller's own terminal with `--if-agent` also fails with `no-agent`.
+  - On success the command exits 0. This says that Orbit accepted the input, not
+    that a program read it. JSON carries:
     - the target: `session`, `tab`, `pane` or `popup`, and `terminal`;
     - `caller`, `generation` and `window`, as EON-C35;
     - `bytes`: the acknowledged TEXT's length, or 0;
@@ -7720,6 +7735,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       `--enter`, or other invalid arguments.
   - Exit 1 (first-operation structured failure, zero requests acknowledged):
     - `terminal-access-off`: refused before Orbit, writing nothing;
+    - `no-agent`: `--if-agent` was given and Eon sees no agent in the target.
+      Nothing was sent. If only the check before Enter fails, the reply carries
+      `enter: false` and the text stays in the terminal;
     - `unbracketed-newline`: TEXT has a line feed or carriage return and the
       program has not enabled bracketed paste. Refused by Orbit before any
       PTY write (writes nothing);
@@ -7755,7 +7773,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     first `--key` (zero acknowledgments, `delivery_uncertain: false` in JSON).
   - Exit 1 also when the paste succeeds and the Enter then fails, or when
     `k >= 1` `--key` requests have been acknowledged and key `k + 1` fails
-    (including `person-typing`, `window-unfocused`, `terminal-unfocused`,
+    (including `person-typing`, `no-agent`, `window-unfocused`, `terminal-unfocused`,
     `focus-changed`, `terminal-ended`, `terminal-unavailable`,
     `supervisor-unavailable` or `unrepresentable-state`). The CLI stops
     immediately and never submits keys after key `k + 1`. The JSON reply
@@ -7763,7 +7781,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     guarantee that Enter never arrived on a post-dispatch uncertain failure)
     or `keys: k` (count of acknowledged key requests, for `--key`) plus
     `error` and `delivery_uncertain`. A confirmed refusal or incomplete send
-    on Enter or key `k + 1` (supervisor refusal before Orbit, pre-send
+    on Enter or key `k + 1` (`no-agent` or a state that `--if-agent` cannot read
+    before Enter, supervisor refusal before Orbit, pre-send
     `terminal-ended`, pre-connect or incomplete-write `supervisor-unavailable`,
     pre-send drainer-start or prior-request drain failure, incomplete ORBM
     write, or an explicit Orbit refusal before any PTY write such as `person-typing`,
@@ -7812,7 +7831,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     transport is not trust authorization);
   - automatic interrupt-key selection (`eon pane interrupt` is deferred from
     `eon-0um2b`; callers send `--key escape` or `--key ctrl+c` explicitly)
-    or `--if-idle` / `--if-blocked` status gating;
+    or `--if-idle` / `--if-blocked` status gating (`--if-agent` asks only
+    whether an agent is there);
   - waiting for the program to consume or answer the input; reading back is
     EON-C35;
   - per-agent tokens, grants, expiry or audit log;
@@ -7835,6 +7855,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       exit (Orbit's refusals from a fake Orbit), an Enter that fails after
       its paste, and that refusals send nothing and a send changes no
       workspace state.
+    - From `eon-t8uh9`, `pane_send_if_agent_needs_a_state_and_a_busy_pane` in the same file.
     - From `eon-agent-parity-a9g0.16`, the EONW v26 codec tests, which
       refuse invalid and oversized text on both sides, the lease tests,
       which map every Orbit answer to its failure code and show lease input

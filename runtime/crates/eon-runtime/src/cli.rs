@@ -1564,8 +1564,9 @@ pane rename PANE --clear [--json]",
         (
             "pane send", "Paste text or press keys",
             "PANE|POPUP|focused [--enter]
-  [--force] [--json] [--stdin | -- TEXT]
-pane send PANE|POPUP|focused --key KEY [--key KEY ...] [--force] [--json]",
+  [--if-agent] [--force] [--json] [--stdin | -- TEXT]
+pane send PANE|POPUP|focused --key KEY [--key KEY ...]
+  [--if-agent] [--force] [--json]",
         ),
         ("column close", "Close the column (Stack) holding a pane", "PANE [--yes] [--json]"),
     ]),
@@ -1672,6 +1673,8 @@ timeout. Exits 1 on wait-timeout and 3 on target-gone, as when the window ends."
 refusal only. focused targets the person's keyboard-focused terminal. Eon
 refuses an unknown or unfocused window or missing terminal focus. Enter after
 a focused send requires the same focused terminal after the delay.
+--if-agent sends only while Eon sees an agent there, else exits 1 (no-agent).
+It checks again before the Enter that follows TEXT and refuses focused.
 Use up to 64 --key options, in order, without TEXT, --stdin or --enter.
 KEY is escape, enter, tab, backspace, space, up, down, left, right, home, end,
 pageup, pagedown, insert, delete, f1-f12 or one character. It can begin with
@@ -2599,6 +2602,14 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
             Err((failure, dispatched))
         }
     };
+    // The first input and each Enter need the agent; the check itself sends nothing.
+    let request = |input, expected: Option<String>| {
+        if send.if_agent && (expected.is_none() || input == TerminalInput::Enter) {
+            events::has_agent(&resolved.socket, caller.clone(), &send.target)
+                .map_err(|failure| (failure, false))?;
+        }
+        request(input, expected)
+    };
     let reply = |sent| reply_json(&resolved.generation, resolved.window.as_deref(), sent);
     if !keys.is_empty() {
         // Keys after the first stay on the terminal that took it, so a
@@ -3403,7 +3414,7 @@ fn parse_workspace_target_arguments(
     Ok((values, target))
 }
 
-/// `pane send TARGET [--enter] [--force] [--stdin] [--json] [-- TEXT]`, or
+/// `pane send TARGET [--enter] [--if-agent] [--force] [--stdin] [--json] [-- TEXT]`, or
 /// with `--key KEY` flags in place of TEXT, `--stdin` and `--enter` (EON-C36).
 #[derive(Debug, PartialEq)]
 struct PaneSend {
@@ -3411,6 +3422,7 @@ struct PaneSend {
     text: SendText,
     keys: Vec<OsString>,
     enter: bool,
+    if_agent: bool,
     force: bool,
     json: bool,
 }
@@ -3431,6 +3443,7 @@ fn parse_pane_send_arguments(arguments: &[OsString]) -> Result<Option<PaneSend>,
     }
     let (mut target, mut keys, mut operands) = (None, Vec::new(), None);
     let (mut enter, mut force, mut stdin, mut json) = (false, false, false, false);
+    let mut if_agent = false;
     let mut rest = rest.iter();
     while let Some(option) = rest.next() {
         let flag = match option.to_str() {
@@ -3444,6 +3457,7 @@ fn parse_pane_send_arguments(arguments: &[OsString]) -> Result<Option<PaneSend>,
                 continue;
             }
             Some("--enter") => &mut enter,
+            Some("--if-agent") => &mut if_agent,
             Some("--force") => &mut force,
             Some("--stdin") => &mut stdin,
             Some("--json") => &mut json,
@@ -3463,7 +3477,9 @@ fn parse_pane_send_arguments(arguments: &[OsString]) -> Result<Option<PaneSend>,
         (Some([text]), false) => SendText::Operand(text.clone()),
         _ => return Err(Error::usage(EON_USAGE)),
     };
-    if !keys.is_empty() && (enter || text != SendText::None) {
+    if !keys.is_empty() && (enter || text != SendText::None)
+        || if_agent && target.as_deref() == Some("focused")
+    {
         return Err(Error::usage(EON_USAGE));
     }
     Ok(Some(PaneSend {
@@ -3471,6 +3487,7 @@ fn parse_pane_send_arguments(arguments: &[OsString]) -> Result<Option<PaneSend>,
         text,
         keys,
         enter,
+        if_agent,
         force,
         json,
     }))
@@ -7126,6 +7143,7 @@ mod tests {
                 text,
                 keys: Vec::new(),
                 enter,
+                if_agent: false,
                 force: false,
                 json,
             }))
@@ -7157,6 +7175,8 @@ mod tests {
             &["pane", "send", "u2", "--enter", "--enter"],
             &["pane", "send", "u2", "--force", "--force", "--enter"],
             &["pane", "send", "u2", "--no-focus", "--", "text"],
+            &["pane", "send", "u2", "--if-agent", "--if-agent", "--enter"],
+            &["pane", "send", "focused", "--if-agent", "--enter"],
             &["pane", "send", "u2", "--key"],
             &["pane", "send", "u2", "--key", "a", "--enter"],
             &["pane", "send", "u2", "--key", "a", "--stdin"],

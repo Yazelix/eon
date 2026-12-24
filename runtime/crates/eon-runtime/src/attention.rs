@@ -4425,6 +4425,40 @@ done
         crate::sessions::stop_managed_sessions(&mut sessions, Duration::from_secs(5)).unwrap();
     }
 
+    /// What `pane send --if-agent` relies on (EON-C36): a killed agent's shell is not busy.
+    #[test]
+    fn a_killed_agent_leaves_its_state_in_a_shell_that_is_not_busy() {
+        let root = TempDir::new();
+        let mut guard = sessions::tests::OrbitSessions::default();
+        guard.sessions.push(sessions::tests::leased_orbit(
+            &root,
+            "set -m; sh -c 'echo $$ > agent.pid; printf \"\\033]7501;state=done:app=a\\007\"; \
+             exec sleep 30'; exec sleep 30",
+        ));
+        let sessions = &mut guard.sessions;
+        sessions[0].default_shell = true;
+        let (targets, _) = targets(&[snapshot("t", vec![tab("t", &["terminal-1"], &[], None)])]);
+        let mut attention = Attention::new(true);
+        for foreground in [Foreground::Other, Foreground::Child] {
+            poll_until(&mut attention, &targets, sessions, |attention| {
+                let shown = attention.terminals.first();
+                shown.is_some_and(|shown| {
+                    shown.foreground == foreground && !shown.records.is_empty()
+                })
+            });
+            let now = Instant::now();
+            let current = state(&attention, &targets, "terminal-1", now);
+            assert_eq!(current, Some(State::Finished));
+            let busy = attention.is_busy(&sessions[0], None, now);
+            assert_eq!(busy, foreground == Foreground::Other);
+            if busy {
+                let agent = std::fs::read_to_string(root.join("agent.pid")).unwrap();
+                let agent = Pid::from_raw(agent.trim().parse().unwrap()).unwrap();
+                rustix::process::kill_process(agent, rustix::process::Signal::KILL).unwrap();
+            }
+        }
+    }
+
     struct Probe<'a> {
         att: &'a mut Attention,
         targets: &'a [Target],

@@ -31,6 +31,10 @@ names the old key and its replacement.
     always be null.
   - The Nix command has no check-only form. It changes nothing when the entry is
     already current or pinned to a tag or commit.
+- `eon pane send --if-agent` sends only while Eon sees an agent in the pane or
+  popup. Otherwise it exits 1 with `no-agent` and sends nothing, so a message for
+  an agent that has ended does not run in its shell. Without the option nothing
+  changes ([limits](docs/USAGE.md#sending-to-a-terminal), EON-C36, `eon-t8uh9`).
 - `eon agent launch --pane` (experimental, Linux only) opens an agent in any
   tab: name one with `--tab TAB`, or give neither `--tab` nor `--project` to use
   your own tab. `eon agent --help` now lists it (EON-C40,

@@ -1,5 +1,6 @@
 use super::super::{
-    control as endpoint, sessions::bound_io, supervisor::request_id, workspace as projection,
+    attention::STALE_AFTER, control as endpoint, sessions::bound_io, supervisor::request_id,
+    workspace as projection,
 };
 use super::*;
 use eon_workspace_protocol::v52::{self as wire, EventKind, Filter, Resume};
@@ -653,6 +654,18 @@ fn print(json: bool, output: &mut dyn Write, errors: &mut dyn Write, item: Item<
     Ok(None)
 }
 
+/// Each pane and popup of `tabs`: its ID, its terminal and its attention.
+fn holders(
+    tabs: &[wire::Tabs],
+) -> impl Iterator<Item = (&String, &String, &Option<wire::Attention>)> {
+    tabs.iter().flat_map(|group| &group.tabs).flat_map(|tab| {
+        let panes = tab.columns.iter().flat_map(|column| &column.panes);
+        let panes = panes.map(|pane| (&pane.id, &pane.session, &pane.attention));
+        let popups = tab.popups.iter();
+        panes.chain(popups.map(|popup| (&popup.id, &popup.session, &popup.attention)))
+    })
+}
+
 /// `pane wait`: its condition, its target's terminal, and the last attention that terminal
 /// reported; a close's report of none (`closed`) leaves it, as the target went, not its state.
 #[derive(Default)]
@@ -670,12 +683,7 @@ impl Waiter {
         let target = &self.target;
         let (code, detail) = match item {
             Item::Snapshot(_, gap, tabs) => {
-                let mut holders = tabs.iter().flat_map(|group| &group.tabs).flat_map(|tab| {
-                    let panes = tab.columns.iter().flat_map(|column| &column.panes);
-                    let panes = panes.map(|pane| (&pane.id, &pane.session, &pane.attention));
-                    let popups = tab.popups.iter();
-                    panes.chain(popups.map(|popup| (&popup.id, &popup.session, &popup.attention)))
-                });
+                let mut holders = holders(tabs);
                 // The snapshot finds the target by ID, a gap by its terminal (EON-C39 `--target`).
                 let found = if self.terminal.is_empty() {
                     holders.find(|(id, ..)| *id == target)
@@ -812,6 +820,51 @@ fn read_tabs(
         groups.push(group);
     }
     Ok(TabRead::Complete(groups))
+}
+
+/// `pane send --if-agent` (EON-C36): a new subscription's first snapshot must show an agent in
+/// `id`. The read ends within the age that makes a state stale, so no send hangs on it.
+pub(super) fn has_agent(socket: &Path, caller: Option<String>, id: &str) -> Result<(), Failure> {
+    let (stdout, deadline) = (Output::default(), Some(Instant::now() + STALE_AFTER));
+    let read = || {
+        let (after, mut filter) = (None, Filter::default());
+        filter.targets.push(id.into());
+        let (id, action) = (request_id(), Action::Subscribe { filter, after });
+        let request = wire::encode_request(&wire::Request { id, caller, action });
+        let stream = endpoint::connect_control(socket);
+        let mut stream = stream.map_err(|error| invalid(&error.detail))?;
+        stream.write_all(&request.map_err(std::io::Error::other)?)?;
+        let head = match read_message(&mut stream, &stdout, deadline)? {
+            wire::SubscriptionMessage::Subscribed(head) => head,
+            wire::SubscriptionMessage::Failure(failure) => return Ok(Err(failure)),
+            _ => return Err(invalid("expected SUBSCRIBED")),
+        };
+        match read_tabs(&mut stream, &stdout, head.snapshot.as_ref(), deadline)? {
+            TabRead::Complete(tabs) => Ok(Ok((head, tabs))),
+            TabRead::End(_) => Err(invalid("the window ended")),
+        }
+    };
+    let (head, tabs) = read().unwrap_or_else(|error| {
+        let detail = format!("cannot tell whether an agent is in {id}: {error}");
+        Err(failure("supervisor-unavailable", detail))
+    })?;
+    let detail = "Eon sees no agent there; one without a state or started with exec is not seen";
+    let there = agent_there(&head, &tabs, id).then_some(());
+    there.ok_or_else(|| failure("no-agent", detail))
+}
+
+/// Whether `target`, unless it is the caller's own, has a fresh state and, as a pane, is busy:
+/// an idle shell keeps the state of an agent that was killed.
+fn agent_there(head: &wire::Subscribed, tabs: &[wire::Tabs], target: &str) -> bool {
+    let mut busy = head.snapshot.iter().flat_map(|state| &state.busy).flatten();
+    let own = head.caller.as_ref().map(|own| &own.terminal);
+    holders(tabs).any(|(id, terminal, state)| {
+        let record = state.as_ref().and_then(|state| state.record.as_ref());
+        id == target
+            && record.is_some_and(|record| !record.stale)
+            && own != Some(terminal)
+            && (id.starts_with('u') || busy.any(|entry| entry.target.terminal == *terminal))
+    })
 }
 
 fn counts(
@@ -1998,6 +2051,43 @@ pub(super) mod tests {
                 (Some(expected.0), (expected.1.into(), case < 2)),
                 "{case}"
             );
+        }
+    }
+    #[test]
+    fn an_agent_is_a_fresh_state_and_in_a_pane_a_busy_terminal() {
+        use super::super::super::events::tests::{attention, popup};
+        use AttentionState::{Finished, Idle, Unavailable, Working};
+        let unavailable = wire::Attention {
+            state: Unavailable,
+            record: None,
+        };
+        let shown = |state| Some(attention(state, false));
+        for (id, attention, busy, own, there) in [
+            ("p1", shown(Working), true, false, true),
+            ("p1", shown(Finished), false, false, false),
+            ("p1", None, true, false, false),
+            ("p1", Some(attention(Working, true)), true, false, false),
+            ("p1", shown(Working), true, true, false),
+            ("u1", shown(Idle), false, false, true),
+            ("u1", Some(unavailable), true, false, false),
+            ("u1", shown(Idle), false, true, false),
+            // A known limit: an editor now runs in the shell of an agent that was killed.
+            ("p1", shown(Idle), true, false, true),
+        ] {
+            let (mut snapshot, mut tabs) = state();
+            let case = format!("{id} {attention:?} busy {busy} own {own}");
+            // The one busy terminal is the target's or another.
+            for entry in snapshot.busy.iter_mut().flatten().filter(|_| !busy) {
+                entry.target.terminal = "terminal-2".into();
+            }
+            tabs.tabs[0].popups = vec![popup("u1", "agent", "terminal-1")];
+            tabs.tabs[0].popups[0].attention = attention.clone();
+            tabs.tabs[0].columns[0].panes[0].attention = attention;
+            let wire::SubscriptionMessage::Subscribed(mut head) = subscribed(Some(snapshot)) else {
+                unreachable!()
+            };
+            head.caller = head.caller.filter(|_| own);
+            assert_eq!(agent_there(&head, &[tabs], id), there, "{case}");
         }
     }
     #[test]

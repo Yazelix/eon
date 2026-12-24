@@ -1439,8 +1439,8 @@ line points agents to `eon --skill`.
 | `eon pane read TARGET [--json]` | Print the visible text of pane or popup TARGET, in any session of the window, without changing anything; see [Reading a terminal](#reading-a-terminal) |
 | `eon pane history TARGET [--json]` | Print pane or popup TARGET's retained history followed by its visible text, in any session of the window, without changing anything; see [Reading a terminal](#reading-a-terminal) |
 | `eon pane history TARGET --edit [--json]` | Open that text in the configured editor in a Scrollback popup over TARGET's tab, as Alt+Shift+E does, when the tab is the shown session's active tab; see [Reading a terminal](#reading-a-terminal) |
-| `eon pane send TARGET [--enter] [--force] [--stdin] [--json] [-- TEXT]` | Paste TEXT, or standard input with `--stdin`, into pane or popup TARGET in any session of the window, then with `--enter` press Enter; see [Sending to a terminal](#sending-to-a-terminal) |
-| `eon pane send TARGET --key KEY [--key KEY ...] [--force] [--json]` | Press up to 64 named keys in order, such as `shift+left`, `escape` or `ctrl+c`; see [Sending keys](#sending-keys) |
+| `eon pane send TARGET [--enter] [--if-agent] [--force] [--stdin] [--json] [-- TEXT]` | Paste TEXT, or standard input with `--stdin`, into pane or popup TARGET in any session of the window, then with `--enter` press Enter; see [Sending to a terminal](#sending-to-a-terminal) |
+| `eon pane send TARGET --key KEY [--key KEY ...] [--if-agent] [--force] [--json]` | Press up to 64 named keys in order, such as `shift+left`, `escape` or `ctrl+c`; see [Sending keys](#sending-keys) |
 | `eon popup show ENTRY [--tab TAB] [--json]` | Start an enabled catalog entry only when its tab has no instance; --tab may name a background tab, and omission uses the addressed session's active tab; active tab and shown session stay as they are |
 | `eon popup hide POPUP [--json]` | Hide popup `uN` of the session as its window's dismissal would: a keep-alive popup keeps running, a transient one stops, and a pending tab's Files starts the tab's first terminal at its starting directory |
 | `eon files reveal PATH [--tab TAB] [--json]` | Select Files in the caller's tab, or the addressed session's active tab without a caller. `--tab` targets any tab in that session |
@@ -1894,16 +1894,29 @@ success.
 
 Exit 0 means that the terminal took the text. It does not mean that an agent
 read it. If the agent has ended and its shell is back, the shell gets the text,
-and with `--enter` it runs it. Before you send to another agent, run
-`eon session --json`, or `eon session ps-ID --json` for a pane in another
-session. The pane's `attention` must not be null, its `stale` must be false,
-and `busy.terminals` must list the pane. A state alone is not enough, because
-a killed agent can leave `idle` behind. The list names at most 32 terminals, so
-with `busy.omitted` above 0 a missing pane is not proof that its agent ended.
-The check can still be wrong if the agent ends right after it, or if another
-program, such as an editor, now runs in the shell where a killed agent left its
-state. The safest way is to start the agent as the pane's own command, as
-`eon agent launch --pane` does. Then no shell is left when it ends.
+and with `--enter` it runs it. The safest way is to start the agent as the
+pane's own command, as `eon agent launch --pane` does. Then no shell is left
+when it ends.
+
+Add `--if-agent` when you write to an agent. Eon then sends only while the
+target shows an agent state and, for a pane, something other than its idle shell
+runs there. Otherwise the command exits 1 with `no-agent` and sends nothing. It
+checks again before the Enter that follows TEXT. If that check fails, the text
+stays in the terminal with `enter: false`. `--force` does not skip the check,
+and `focused` cannot be combined with it. The check has limits:
+
+- It can miss an agent that ended a moment ago.
+- A killed agent can leave its state behind. That state still counts while
+  another program, such as an editor, a nested shell or SSH, runs in the pane,
+  in a shell that was started as an explicit command, and in a popup.
+- It refuses an agent that reports no state, that has only just started or that
+  took its shell's place with `exec`, and it refuses your own terminal.
+
+v0.2.0 does not know `--if-agent` and exits 2. There, run `eon session --json`
+first, or `eon session ps-ID --json` for another session. The pane's `attention`
+must not be null, its `stale` must be false, and `busy.terminals` must list the
+pane. The list names at most 32, so with `busy.omitted` above 0 a missing pane
+is not proof that its agent ended. This check has the same limits.
 
 Orbit refuses each paste or Enter while a person's typing is queued or
 within [`[agents] send_typing_quiet_ms`](CONFIGURATION.md#configuration-behavior)
