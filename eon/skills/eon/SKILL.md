@@ -327,18 +327,23 @@ be null; Codex in Eon needs `codex --no-daemon`.
 ## Hand yourself off
 
 Do this only when the person or the project's rules ask for it. You start a
-successor in a new pane and stay until it works. If your sandbox blocks the Eon
-socket, as the default sandbox modes of Claude Code and Codex do, ask the person
-to start the successor.
+successor in a new pane. Two rules hold in every case:
+
+- Stop your own work before you start the successor, and do no more of it unless
+  the person tells you to.
+- Start one successor, once. If anything fails or is unclear, one may already
+  run: tell the person what you saw, and wait.
 
 1. Write a brief to a new file that the successor can read: the goal, what is
    done, what is open, decisions that wait for the person, jobs that still run,
-   and your own conversation ID if you know it (`CLAUDE_CODE_SESSION_ID` in Claude
-   Code). Leave passwords and keys out. Check it with `test -s "/ABS/FILE"`, and
-   stop if that fails.
-2. Run `eon session --json`. If `caller` is not surely your own terminal, ask the
-   person to start the successor. If your folder is the `directory` of your tab,
-   start the successor as your last piece of work. For Codex, put
+   and your own conversation ID if you know it. Leave passwords and keys out.
+   Check it with `test -s "/ABS/FILE"`, and stop if that fails.
+2. Run `eon session --json`. Ask the person to start the successor, and stop here,
+   if your sandbox blocks the Eon socket (the default sandbox modes of Claude Code
+   and Codex do), if `caller` is not surely your own terminal, or if you are Codex
+   and not surely started with `--no-daemon`.
+
+   If your folder is the `directory` of your tab, run this. For Codex, put
    `codex --no-daemon` in place of `claude`:
    ```sh
    eon pane create --no-focus --json -- claude "Read /ABS/FILE and continue from it."
@@ -352,28 +357,16 @@ to start the successor.
    permission questions. The successor gets Eon's environment, not the one of
    your shell, so a variable, alias or dev shell of your pane is missing.
 3. Read `created.pane`, then look at that pane in `eon session --json` every few
-   seconds for up to a minute:
+   seconds for up to a minute. At first it shows no state.
    - `working`: a turn started. It does not show that the brief was understood.
-   - The pane is gone or has `live: false`: tell the person. You still have the
-     work.
-   - `needs-input`, `error` or `finished`, or no `working` after a minute: tell
-     the person the pane ID and what you saw. Never answer a trust question.
-   - The create command failed, its reply is lost or has no `created.pane`, or a
-     look failed: a successor may exist. Look once more, then tell the person.
+     Tell the person the pane ID and end your turn.
+   - Anything else: `needs-input`, `error`, `finished`, a pane that is gone or has
+     `live: false`, no `working` after a minute, a failed command or a lost reply.
+     Look once more if you have no pane ID, tell the person what you saw, and
+     wait. Never answer a trust question.
 
-   In the last two cases, wait. Do no more of the work and start no second
-   successor.
-4. Once it works, tell the person the new pane ID and end your turn. Do no more
-   of this work, because two agents would then change the same files. You keep
-   running until the person ends you. If you are in the Agent popup, the
-   successor is in a pane behind it.
-
-On Linux with an agent configuration, there is another, experimental way:
-`eon agent launch --pane --name NAME --json "/ABS/FILE"`. It sends the brief's text
-as the prompt, keeps your folder and waits for `working`. The configuration picks
-the backend by `--role` and `--level`, so pass yours (default `implement` and
-`high`). If it fails, do not launch again, because a pane may exist. Tell the
-person.
+You keep running until the person ends you. If you are in the Agent popup, the
+successor is in a pane behind it.
 
 Do not send `/clear` and a prompt to your own terminal. The prompt can reach the
 old conversation first, and the text can land behind something the person typed
