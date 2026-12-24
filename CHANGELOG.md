@@ -71,8 +71,9 @@ names the old key and its replacement.
   `popup_command` in agent.toml. Open windows keep the old command
   (`eon-agent-popup-resume-p681`).
 - On Linux with an agent.toml, an `agy` backend without `popup_command` becomes
-  eligible in the Agent popup. If it stands before the backend that your popup
-  started, the popup now starts `agy` instead. To keep the other one, set
+  eligible in the Agent popup. If `popup_backend` is not set, the popup now
+  starts an available `agy` where it stands before the backend that your popup
+  started, or where that one was the fallback. To keep the other one, set
   `popup_backend = "NAME"`; while that one is unavailable, the popup starts none.
   This `agy` runs without `--sandbox` unless its backend sets
   `popup_command = ["agy", "--sandbox"]` (EON-C40, `eon-eon-agent-lr8sx.32`).

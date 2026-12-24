@@ -21,8 +21,9 @@ see.
 - `launch --popup` starts Claude Code in a new session when its backend has no
   `popup_command`, instead of `claude --resume`. To keep the session picker, set
   `popup_command = ["claude", "--resume"]` (`eon-agent-popup-resume-p681`).
-- `launch --popup` no longer skips an `agy` backend without `popup_command`, so
-  it starts `agy` where that backend stands before the one it started. This `agy`
+- `launch --popup` no longer skips an `agy` backend without `popup_command`. If
+  `popup_backend` is not set, it starts an available `agy` where that backend
+  stands before the one it started, or where that one was the fallback. This `agy`
   has no `--sandbox` unless `popup_command` sets it, as the example now does
   (`eon-eon-agent-lr8sx.32`).
 - The default configuration path ignores an empty or relative `HOME` instead of
