@@ -1077,17 +1077,17 @@ impl WorkspaceSet {
                 }));
             }
             super::editor::EditCommand::Popup(command) => {
-                return workspace
-                    .open_popup(
-                        &mut self.ids,
-                        allowance,
-                        target,
-                        "editor",
-                        &mut |_, _| Ok(command.clone()),
-                        &mut operate,
-                        false,
-                    )
-                    .map(|()| None);
+                let result = workspace.open_popup(
+                    &mut self.ids,
+                    allowance,
+                    target,
+                    "editor",
+                    &mut |_, _| Ok(command.clone()),
+                    &mut operate,
+                    false,
+                );
+                self.prune_empty();
+                return result.map(|()| None);
             }
             super::editor::EditCommand::Pane(command) => command,
         };
@@ -1107,6 +1107,7 @@ impl WorkspaceSet {
         {
             workspace.restore(previous);
         }
+        self.prune_empty();
         result.map(|()| None)
     }
 
@@ -2379,8 +2380,10 @@ impl Workspace {
                     .iter()
                     .position(|item| item.id == popup.id)
                     .expect("the popup being replaced remains live");
-                self.stop_popup(tab_index, index, operate)?;
-                if let Err(error) = Self::start_popup(ids, launch, operate) {
+                if let Err(error) = self
+                    .stop_popup(tab_index, index, operate)
+                    .and_then(|()| Self::start_popup(ids, launch, operate))
+                {
                     self.remove_empty_tab(tab_index);
                     return Err(error);
                 }
@@ -5529,6 +5532,115 @@ pub(crate) mod tests {
             assert_eq!(tab.selected_pane.as_deref(), Some("p1"));
             assert_eq!(tab.panes().count(), 1);
         }
+    }
+
+    #[test]
+    fn a_failed_edit_leaves_no_empty_session() {
+        use super::super::editor::EditCommand;
+        let mut set = two_workspace_set(|_| Ok(()));
+        let mut editor = set.workspaces[0].catalog.entries[1].clone();
+        editor.id = "editor".into();
+        editor.command = PopupCommand::Editor;
+        editor.shortcut = PopupKey::Unbound;
+        set.workspaces[0].catalog.entries.push(editor);
+        let commands = leave_commands_paneless(&mut set);
+        let mut hidden = set.clone();
+        let workspace = WorkspaceTarget::LocalId("s2".into());
+        let away = Action::Workspace(WorkspaceAction::SwitchWorkspace { workspace });
+        hidden
+            .dispatch("away", None, away, prepared, |_| Ok(()))
+            .unwrap();
+        let caller = Some(commands.session.as_str());
+        let mut outcomes = Vec::new();
+        let popup: fn(PreparedCommand) -> EditCommand = EditCommand::Popup;
+        for (mut set, caller, route, code) in [
+            (set.clone(), None, popup, "popup-start"),
+            (set, None, EditCommand::Pane, "terminal-start"),
+            (hidden, caller, popup, "popup-start"),
+        ] {
+            let command = prepared(&PopupCommand::Editor, Path::new("/")).unwrap();
+            let failure = set
+                .edit(
+                    "edit",
+                    caller,
+                    b"/src/main.rs".to_vec(),
+                    |_, _, _, _| Ok(route(command.clone())),
+                    |operation| match operation {
+                        SessionOperation::Stop(_) => Ok(()),
+                        _ => Err("start failed".into()),
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(failure.code, code);
+            let snapshot = wire_snapshot(set.snapshot());
+            let (shown, sessions) = (snapshot.workspace.clone(), snapshot.workspaces.len());
+            let response = eon_workspace_protocol::v52::Response::Snapshot(snapshot);
+            let encoded = eon_workspace_protocol::v52::encode_response(&response);
+            outcomes.push((shown, sessions, encoded.err()));
+        }
+        assert_eq!(outcomes, vec![("s2".to_owned(), 1, None); 3]);
+    }
+
+    #[test]
+    fn a_failed_popup_stop_shows_a_survivor() {
+        let root = TempDir::new();
+        let mut set = two_workspace_set(|_| Ok(()));
+        set.dispatch("git", None, invoke("t1", "git"), prepared, |_| Ok(()))
+            .unwrap();
+        let git = set.snapshot().tabs[0].popups[0].clone();
+        let toggle = Action::InvokePopup {
+            tab: "t1".into(),
+            entry: "git".into(),
+            expected_instance: Some(git.id.clone()),
+            intent: InvokeIntent::Toggle,
+        };
+        let directory = Action::Workspace(WorkspaceAction::SetTabDirectory {
+            tab: "t1".into(),
+            directory: root.as_os_str().as_bytes().to_vec(),
+        });
+        for (id, action) in [("hide", toggle.clone()), ("directory", directory)] {
+            set.dispatch(id, None, action, prepared, |_| Ok(()))
+                .unwrap();
+        }
+        let commands = leave_commands_paneless(&mut set);
+        for failing in [commands, git] {
+            let mut set = set.clone();
+            let failure = set
+                .dispatch(
+                    "toggle",
+                    None,
+                    toggle.clone(),
+                    prepared,
+                    |operation| match operation {
+                        SessionOperation::Stop(id) if id != failing.session => Ok(()),
+                        SessionOperation::Stop(_) => Err("stop failed".into()),
+                        _ => panic!("nothing starts after a failed stop"),
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(failure.code, "popup-stop");
+            let shown = &set.snapshot().tabs[0].selected_popup;
+            assert_eq!(shown.as_ref(), Some(&failing.id), "{}", failing.entry);
+        }
+    }
+
+    /// Shows Commands in t1 and ends its last pane as the supervisor settles
+    /// it: a running Commands is busy and a hidden Git is not, so both stay.
+    fn leave_commands_paneless(set: &mut WorkspaceSet) -> SnapshotPopup {
+        set.dispatch("commands", None, invoke("t1", "commands"), prepared, |_| {
+            Ok(())
+        })
+        .unwrap();
+        let affected = [set.paneless_after_end("terminal-1").unwrap()];
+        set.session_ended("terminal-1", SessionEnd::Exited, |_| Ok(()))
+            .unwrap();
+        let stops = set.settle_paneless(&affected, true, |_, entry| entry == "commands");
+        assert!(stops.is_empty());
+        let tab = set.snapshot().tabs[0].clone();
+        assert!(tab.columns.is_empty());
+        let commands = tab.popups.last().unwrap().clone();
+        assert_eq!(tab.selected_popup.as_ref(), Some(&commands.id));
+        commands
     }
 
     fn two_workspace_set(
