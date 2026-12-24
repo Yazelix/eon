@@ -6170,6 +6170,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   folder-trust and `--add-dir` dialog classification while no OSC 7501 record
   exists, and the `ORB-C4` synchronized-output watchdog note for in-flight
   `ReadVisible` probes.
+  Amended on 2026-12-24 (approved by eon-desk for Lucca) by `eon-bjl3a`: the `--add-dir`
+  dialog's newer wording, and its `Adding: ` line in a pane too short to show
+  the header.
 - **Consumer:** One person supervising coding agents across the tabs and sessions (EON-C33)
   of one full-Eon window.
   eonbase has no poller and no sidebar; its `sidebar` is `Off`.
@@ -6247,9 +6250,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     and add-directory dialogs and normalizes a match to `needs input` with
     `kind = permission`:
 
-    1. Claude Code `--add-dir` (`Adding a new directory:`, choices `Yes, add it`
-       and `No, exit`, footer `Enter to confirm` … `Esc to cancel`,
-       `app = "claude-code"`);
+    1. Claude Code `--add-dir` (`Adding a new directory:`, choice `Yes, add it`
+       with either `No, exit` and footer `Enter to confirm` … `Esc to cancel`,
+       or `No, start without it` and footer `enter to confirm` … `esc to exit`,
+       `app = "claude-code"`). In a pane too short for the dialog, Claude Code
+       adds a line with `Adding: ` and the folder's absolute path under the
+       footer, and that line stands in for the header;
     2. Claude Code folder-trust (`Quick safety check:`, choices
        `Yes, I trust this folder` and `No, exit`, footer `Enter to confirm` …
        `Esc to cancel`, `app = "claude-code"`);
@@ -6261,8 +6267,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
        `↑/↓ Navigate` … `enter Confirm`, `app = "antigravity"`).
 
     A dialog match requires the key-hint footer as the last non-empty,
-    non-border line of the visible viewport, so editors and pagers (such as `hx`
-    or `less`) showing the same text stay `attention = none`. It yields
+    non-border line of the visible viewport, or directly above dialog 1's
+    `Adding: ` line when that line is last, so editors and pagers (such as `hx`
+    or `less`) showing the same text stay `attention = none`. Choices and footer
+    alone never match. Nor does a pane so short that it shows only one choice,
+    or a footer or an `Adding: ` line that wraps in a narrow pane. A match yields
     immediately without raising a `finished` when any OSC 7501 record arrives
     (`idle` included), when a later visible read no longer matches, or when a
     default shell regains foreground. Any later dialog kind requires its own

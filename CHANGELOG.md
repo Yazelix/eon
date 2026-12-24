@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- A pane where Claude Code asks whether to trust an `--add-dir` folder now shows
+  as needing input with the newer wording of Claude Code 2.1.348 and 2.1.354, and
+  when the pane is too short to show the top of the question but still shows both
+  choices (`eon-bjl3a`, EON-C31).
 - Action needed: if you ran `nix profile upgrade`, `add` or `remove` with
   `--profile ~/.nix-profile` (with XDG directories `~/.local/state/nix/profile`), as
   `eon update --check` and the v0.2.0 migration steps suggested,

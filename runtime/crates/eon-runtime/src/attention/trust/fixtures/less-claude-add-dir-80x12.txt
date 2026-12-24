@@ -1,0 +1,14 @@
+~
+~
+ /tmp/cap/extra
+ This session hasn't worked here before. Is this a directory you created or one
+ you trust?
+ Claude Code'll be able to read, edit, and execute files here. Its skills,
+ commands, and agents load and can run commands, and so can the git settings of
+ its repository. Your answer holds for this session.
+ Learn more
+ ❯ No, start without it
+   Yes, add it
+ enter to confirm · esc to exit
+ Adding: /tmp/cap/extra
+claude-add-dir-80x12.txt (END)
