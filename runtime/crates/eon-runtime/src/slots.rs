@@ -16,7 +16,7 @@ use std::{
     io::{self, Read},
     ops::Bound,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 mod host;
@@ -655,8 +655,13 @@ impl HostPaths {
             Effect::Held(reason) => Grant::Held(reason),
             _ => return Err("unexpected grant effect".into()),
         };
+        let path = self.state.join("queue.json");
+        // The old span must not outlive a busy sample that was seen here but not written.
+        let date_back = |_: &String| {
+            let _ = File::open(&path).and_then(|file| file.set_modified(SystemTime::UNIX_EPOCH));
+        };
         if dirty
-            && let Err(e) = publish(&self.state.join("queue.json"), &encode_state(&st, false)?)?
+            && let Err(e) = publish(&path, &encode_state(&st, false)?).inspect_err(date_back)?
         {
             return match grant {
                 Grant::Granted(slot, lock) => Ok(Grant::Unsynced(slot, lock, e)),
@@ -838,7 +843,10 @@ impl HostPaths {
                 if hdr.version != STATE_VERSION {
                     return Err(format!("unsupported slot state version {}", hdr.version));
                 }
-                let st: PersistedState = serde_json::from_slice(&bytes).map_err(bad)?;
+                let mut st: PersistedState = serde_json::from_slice(&bytes).map_err(bad)?;
+                // `try_grant` dates the file back when it could not write what it saw of the host.
+                let dated = fs::metadata(s.join("queue.json")).and_then(|meta| meta.modified());
+                st.clear = (st.clear).filter(|_| dated.is_ok_and(|at| at > SystemTime::UNIX_EPOCH));
                 let mut used = BTreeSet::new();
                 if st.queue.last_sequence == 0
                     || !st.queue.tickets.iter().all(|(&seq, t)| {
@@ -1343,10 +1351,15 @@ max_seconds = 1000";
         let mut pol = crate::fixtures::inputs().slot_policy;
         pol.count = 1;
         let obs = Observations {
+            now: u64::MAX,
             policy: Ok(&pol),
             ..NO_OBS
         };
-        p.try_grant(t, obs, || sample, |_| {}, private_file::publish_outcome)
+        let sample = || {
+            assert!(locked(&p.state.join("admission.lock")));
+            sample
+        };
+        p.try_grant(t, obs, sample, |_| {}, private_file::publish_outcome)
     }
 
     fn held(p: &HostPaths, t: &TicketHandle, sample: R<Sample>) -> Option<HoldReason> {
@@ -1653,6 +1666,26 @@ max_seconds = 1000";
     }
 
     #[test]
+    fn an_overload_that_could_not_be_written_still_ends_the_interval() {
+        let root = TempDir::new();
+        let p = HostPaths::in_test_home(root.join("home"));
+        let (t1, t2) = (enq(&p, "a", 1), enq(&p, "b", 1));
+        for at_ms in [1_000, 11_000] {
+            assert!(held(&p, &t1, Ok(calm(at_ms))).is_some());
+        }
+        let temporary = p.state.join(".queue.json.tmp");
+        fs::create_dir(&temporary).unwrap();
+        let mut busy = calm(16_000);
+        busy.load = 12.0;
+        assert!(guarded(&p, &t1, Ok(busy)).is_err());
+        fs::remove_dir(&temporary).unwrap();
+        // Another write in between must not make the old span good again.
+        can(&p, enq(&p, "c", 1)).unwrap();
+        let next = held(&p, &t2, Ok(calm(21_000)));
+        assert_eq!(next, Some(HoldReason::GuardHeld));
+    }
+
+    #[test]
     fn an_enqueue_without_directory_sync_or_marker_keeps_its_ticket_and_the_queue_moving() {
         let root = TempDir::new();
         let unmarked: Publish = |path, bytes| {
@@ -1890,7 +1923,12 @@ max_seconds = 1000";
         assert!(err.contains("exceeds limit") && !has(&2));
         let big = enq(&p, &big_name[..max_len], 2);
         assert!(held(&p, &big, Ok(calm(1))).is_some());
-        let (s, l) = grant(&p, &big, u64::MAX, 1);
+        assert!(held(&p, &big, Ok(calm(10_001))).is_some());
+        let Ok(Grant::Granted(s, l)) = guarded(&p, &big, Ok(calm(20_001))) else {
+            panic!("expected a grant that keeps the span");
+        };
+        let (granted_at, state) = (u64::MAX, load(&p, true).unwrap());
+        assert!(state.clear.is_some() && phase(&p, 2) == Phase::Held { granted_at });
         assert!(fs::read(&qp).unwrap().len() <= MAX_STATE_BYTES);
         rel(&p, big, s, l).unwrap();
         let mut st = load(&p, true).unwrap();
