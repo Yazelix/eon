@@ -327,36 +327,57 @@ be null; Codex in Eon needs `codex --no-daemon`.
 ## Hand yourself off
 
 Do this only when the person or the project's rules ask for it. You start a
-successor in a new pane and stay until it works.
+successor in a new pane and stay until it works. If your sandbox blocks the Eon
+socket, as the default sandbox modes of Claude Code and Codex do, ask the person
+to start the successor.
 
-1. Write a brief to a file: the goal, what is done, what is open, decisions that
-   wait for the person, jobs that still run, and your own conversation ID if you
-   know it. Leave passwords and keys out. Check it with `test -s /ABS/FILE`.
-2. Start the successor as your last piece of work. For Codex, put
+1. Write a brief to a new file that the successor can read: the goal, what is
+   done, what is open, decisions that wait for the person, jobs that still run,
+   and your own conversation ID if you know it (`CLAUDE_CODE_SESSION_ID` in Claude
+   Code). Leave passwords and keys out. Check it with `test -s "/ABS/FILE"`, and
+   stop if that fails.
+2. Run `eon session --json`. If `caller` is not surely your own terminal, ask the
+   person to start the successor. If your folder is the `directory` of your tab,
+   start the successor as your last piece of work. For Codex, put
    `codex --no-daemon` in place of `claude`:
    ```sh
    eon pane create --no-focus --json -- claude "Read /ABS/FILE and continue from it."
    ```
-   Repeat the options you were started with, and tell the person which ones you
-   do not know. The pane starts in the tab's directory. For another folder, run:
+   If your folder is another one, run this instead:
    ```sh
-   eon pane create --no-focus --json -- sh -c 'cd "$1" && exec claude "$2"' sh /ABS/DIR "Read /ABS/FILE and continue from it."
+   eon pane create --no-focus --json -- sh -c 'cd "$1" && exec claude "$2"' sh "/ABS/DIR" "Read /ABS/FILE and continue from it."
    ```
-3. Read `created.pane`, then look at that pane in `eon session --json` for up to
-   a minute. `working` means that a turn started, not that the brief was
-   understood. If the pane is gone, tell the person. You still have the work.
-   If it shows `needs-input`, or no `working` by then, tell the person and wait,
-   because it may still start. Never answer a trust question.
-4. Once it works, tell the person the new pane ID and end your turn. Do no more
-   of this work, because two agents would then change the same files. Your pane
-   stays open until the person closes it.
+   Repeat settings such as model and effort, and tell the person which ones you
+   do not know. Never repeat an option that resumes a conversation or skips
+   permission questions. The successor gets Eon's environment, not the one of
+   your shell, so a variable, alias or dev shell of your pane is missing.
+3. Read `created.pane`, then look at that pane in `eon session --json` every few
+   seconds for up to a minute:
+   - `working`: a turn started. It does not show that the brief was understood.
+   - The pane is gone or has `live: false`: tell the person. You still have the
+     work.
+   - `needs-input`, `error` or `finished`, or no `working` after a minute: tell
+     the person the pane ID and what you saw. Never answer a trust question.
+   - The create command failed, its reply is lost or has no `created.pane`, or a
+     look failed: a successor may exist. Look once more, then tell the person.
 
-On Linux with an agent configuration, `eon agent launch --pane --name NAME /ABS/FILE`
-does steps 2 and 3 and keeps your folder. If your sandbox blocks the Eon socket,
-as Codex's default does, ask the person to start the successor.
+   In the last two cases, wait. Do no more of the work and start no second
+   successor.
+4. Once it works, tell the person the new pane ID and end your turn. Do no more
+   of this work, because two agents would then change the same files. You keep
+   running until the person ends you. If you are in the Agent popup, the
+   successor is in a pane behind it.
+
+On Linux with an agent configuration, there is another, experimental way:
+`eon agent launch --pane --name NAME --json "/ABS/FILE"`. It sends the brief's text
+as the prompt, keeps your folder and waits for `working`. The configuration picks
+the backend by `--role` and `--level`, so pass yours (default `implement` and
+`high`). If it fails, do not launch again, because a pane may exist. Tell the
+person.
 
 Do not send `/clear` and a prompt to your own terminal. The prompt can reach the
-old conversation first, and the text can land behind something the person typed.
+old conversation first, and the text can land behind something the person typed
+but did not send.
 
 ## Windows
 
