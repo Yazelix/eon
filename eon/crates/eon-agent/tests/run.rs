@@ -883,13 +883,20 @@ fn unsupported_backends_are_refusals_waiting_cannot_change() {
     );
     assert!(text(&output.stderr).contains("fake: the review command takes no --add-dir"));
     assert!(!Path::new(&f.dir.join("state")).exists());
-    let f = fixture("", "", &run_table("brief", "['touch', 'ran']"));
+    let quota = "[backends.quota]\nparser = 'remaining_json'\n\
+                 command = ['sh', '-c', 'touch read; echo {\\\"week\\\":5}']\n";
+    let f = fixture("", quota, &run_table("brief", "['touch', 'ran']"));
     let output = rota(&f, &["--name", "t", "--timeout", "18446744073709551615"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(text(&output.stderr).contains("at most 30 days"));
-    assert!(!f.dir.join("state/runs").exists());
-    assert!(!f.dir.join("ran").exists());
-    fs::write(f.dir.join("brief.md"), "").unwrap();
+    let refused = ["", " \t\r\n\u{2003}"].map(|brief| {
+        fs::write(f.dir.join("brief.md"), brief).unwrap();
+        let output = rota(&f, &["--name", "t", "--timeout", "30"]);
+        let made = ["read", "ran", "state"].map(|name| f.dir.join(name).exists());
+        (output.status.code(), text(&output.stderr), made)
+    });
+    let want = (Some(2), "rota: prompt file is empty\n".into(), [false; 3]);
+    assert_eq!(refused, [want.clone(), want]);
     fs::set_permissions(
         f.dir.join("brief.md"),
         std::os::unix::fs::PermissionsExt::from_mode(0o000),

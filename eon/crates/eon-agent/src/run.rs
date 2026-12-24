@@ -10,7 +10,7 @@ use crate::projects;
 use crate::session::{self, SCHEMA, Session};
 use crate::{decision, readings, wait};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, BufReader, ErrorKind, Seek, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -577,6 +577,13 @@ fn prepare(options: &RunOptions) -> Result<Prepared, Failure> {
         return Err((2, "brief must be a file".into()));
     }
     let brief_file = File::open(&brief).map_err(|e| input("brief file", e))?;
+    // Holds one line at a time, up to the first with text. A line that is not UTF-8 is text.
+    let mut lines = BufReader::new(&brief_file).lines();
+    match lines.find(|line| !matches!(line, Ok(line) if line.trim().is_empty())) {
+        None => return Err((2, "prompt file is empty".into())),
+        Some(Err(e)) if e.kind() != ErrorKind::InvalidData => return Err(input("brief file", e)),
+        _ => (&brief_file).rewind().map_err(|e| input("brief file", e))?,
+    }
     let cwd = match &options.cwd {
         Some(dir) => fs::canonicalize(dir).map_err(|e| input("--cwd", e))?,
         None => std::env::current_dir()
@@ -981,6 +988,19 @@ mod tests {
     use super::*;
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(String::from).collect()
+    }
+    #[test]
+    fn a_checked_brief_reaches_the_provider_whole() {
+        let options = |b: &str| parse(&args(&format!("--brief {b} --name n --timeout 5"))).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        for brief in [&b" \n\tBRIEF\n\n"[..], b" \n\xff\n"] {
+            fs::write(path, brief).unwrap();
+            let opened = prepare(&options(path)).ok().unwrap().brief_file;
+            assert_eq!(BufReader::new(opened).fill_buf().unwrap(), brief);
+        }
+        let (code, message) = prepare(&options("/proc/self/mem")).err().unwrap(); // reads fail
+        assert!(code == 2 && message.starts_with("cannot use brief file: "));
     }
     #[test]
     fn run_arguments() {

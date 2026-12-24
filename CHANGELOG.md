@@ -49,8 +49,9 @@ names the old key and its replacement.
     agent.toml now mean the folder you launch from. Before, they followed the
     tab's folder, so a folder-trust entry could go into another file and an
     excluded account could be used.
-- `eon agent launch` refuses an empty or blank prompt file with exit 2 instead of
-  starting an agent without a task (EON-C40, `eon-eon-agent-lr8sx.50`).
+- `eon agent launch` and `eon agent run` refuse an empty or blank prompt file with
+  exit 2 instead of starting an agent without a task (EON-C40,
+  `eon-eon-agent-lr8sx.50`, `eon-eon-agent-lr8sx.51`).
 - The Agent popup starts Claude Code in a new session instead of its
   `claude --resume` picker, which was empty in a folder with no history and
   closed the popup on Esc. Type `/resume` in Claude to open an earlier session.

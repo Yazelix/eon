@@ -116,9 +116,9 @@ observation of its account, so a second launch on the same reading holds until
 the reader reports a later `observed_at`. `--role lead` skips the quota gate for
 backends that opt in with `roles = ["lead"]`; `run` refuses it. Dry-run prints
 its decision and command without spending an observation or writing logs, locks
-or trust settings. `launch` refuses a prompt file that is empty or holds only
-white space with exit 2, before any quota is read or a pane is created. Status
-runs read-only checks without refresh and adds a `lead` column.
+or trust settings. `launch` and `run` refuse a prompt file that is empty or
+holds only white space with exit 2, before any quota is read or a pane is
+created. Status runs read-only checks without refresh and adds a `lead` column.
 
 A launch or run in a configured project's repository (any folder or linked
 worktree of it), or with `--project NAME`, follows that project's profile: its

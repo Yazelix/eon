@@ -87,7 +87,8 @@ No `eon rota`, rota aliases, old configuration import, or new daemon is added.
 - `run` defaults to implement and canonical current cwd. It always requires a
   readable regular brief of at most 1 MiB, name and timeout; it has no fallback
   or interactive `--level`. The larger brief travels on stdin, never one argv
-  argument; a stdin=null command names its brief file.
+  argument; a stdin=null command names its brief file. A brief that is empty or
+  only white space exits 2, as for `launch`.
   `--effort` selects a configured backend run effort, defaulting to that
   backend's configured default. It uses a private per-attempt EON_RUNTIME_DIR after
   removing inherited Eon controls, and backend/run env cannot override that
