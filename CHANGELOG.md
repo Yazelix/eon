@@ -10,6 +10,13 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Action needed: if you ran `nix profile upgrade`, `add` or `remove` with
+  `--profile ~/.nix-profile` (with XDG directories `~/.local/state/nix/profile`), as
+  `eon update --check` and the v0.2.0 migration steps suggested,
+  [repair the link](docs/USAGE.md#repair-a-replaced-nix-profile-link). Nix replaced it
+  with a separate profile, so your shell no longer uses your real profile or its
+  rollback history. Eon now names the profile's own path in the `nix profile`
+  commands it suggests (`eon-c7ak5`).
 - Deprecated: updating a Nix profile entry through `eon update`. Use
   `nix profile upgrade --refresh ENTRY`, with the entry name that
   `nix profile list` shows. Everything below still works in this release and may

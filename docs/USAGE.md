@@ -342,7 +342,7 @@ newest revision of that branch, and a local `path:` or `git+file:` entry is
 rebuilt from its current source. An entry pinned to a tag or commit does not
 change. For a profile other than your default, add `--profile PATH` with the
 profile's own path. Do not pass `~/.nix-profile` there, because Nix would replace
-that link.
+that link. If it already did, [repair the link](#repair-a-replaced-nix-profile-link).
 
 `eon update` still updates Nix profile entries, but that is deprecated and will
 be removed in a later release. Until then it prints the full Nix command for your
@@ -464,21 +464,68 @@ nix profile add --refresh github:eonterm/eon/main
 Eon's repository moved from `Yazelix/eon` to `eonterm/eon` in December 2026. In
 earlier builds, `eon update --check` and `eon update --install` may fail with HTTP
 301 (`remote-unavailable`), and `nix profile upgrade` keeps the old source. Replace
-the entry once, using its name, branch and package from
-`nix profile list --profile PROFILE` (usually `~/.nix-profile`):
+the entry once, using its name, branch and package from `nix profile list`. If you ever
+ran `nix profile` with `--profile`, [check your link](#repair-a-replaced-nix-profile-link)
+first, because on a replaced link the rollback below can fail:
 
 ```sh
 nix build --no-link --refresh github:eonterm/eon/BRANCH#PACKAGE &&
-  nix profile remove --profile PROFILE ENTRY &&
-  nix profile add --profile PROFILE --refresh github:eonterm/eon/BRANCH#PACKAGE
+  nix profile remove ENTRY &&
+  nix profile add --refresh github:eonterm/eon/BRANCH#PACKAGE
 ```
+
+These commands use your default profile. For another one, add `--profile PROFILE` to each
+`nix profile` command here, where `PROFILE` is its own absolute path. Its checks are
+`PROFILE/bin/eon versions` and `PROFILE/bin/eon update --check --profile PROFILE --entry NEW_ENTRY`.
 
 `BRANCH` is `main` (from v0.2.0), `edge`, or a pinned tag/commit (re-selecting a pre-transfer
 tag/commit keeps its historical receipt and update ineligibility. Verify a retained pin with
-`nix profile list --profile PROFILE` and `PROFILE/bin/eon versions`). `PACKAGE` is `default`
-or `no-helix`. If the add fails, run `nix profile rollback --profile PROFILE`. Otherwise list
-the profile again, check `PROFILE/bin/eon update --check --profile PROFILE --entry NEW_ENTRY`,
-and for Home Manager, nix-darwin or NixOS update the flake input, lock and activate as usual.
+`nix profile list` and `~/.nix-profile/bin/eon versions`). `PACKAGE` is `default` or
+`no-helix`. If the add fails, run `nix profile rollback`. Otherwise list the profile again and
+run `~/.nix-profile/bin/eon update --check` (XDG directories: `nix/profile/bin/eon` in
+`~/.local/state` or `$XDG_STATE_HOME`). For Home Manager, nix-darwin or NixOS update the flake
+input, lock and activate as usual.
+
+#### Repair a replaced Nix profile link
+
+`~/.nix-profile` is a link to your real profile. When `nix profile upgrade`, `add` or
+`remove` gets that link with `--profile`, as Eon v0.2.0 and earlier suggested, Nix puts a
+separate profile in its place. Your real profile still exists, but your shell stops using it.
+
+Run `readlink ~/.nix-profile`. If it prints nothing, or you set `use-xdg-base-directories`,
+your link is `~/.local/state/nix/profile`, or `$XDG_STATE_HOME/nix/profile` if you set that
+folder. Run `readlink` on it, and use it for `~/.nix-profile` in all steps here.
+
+A name such as `.nix-profile-1-link` or `profile-1-link` means that Nix replaced the link.
+Any other path means that your link is fine, and you can stop here. Finish these steps before
+you run a `nix profile` command that Eon prints, because it names the replaced link too.
+
+Note what `nix profile list` shows now. Then list the real profile at its usual path:
+
+```sh
+nix profile list --profile ~/.local/state/nix/profiles/profile
+```
+
+If your packages are there, link to it again:
+
+```sh
+ln -sfn ~/.local/state/nix/profiles/profile ~/.nix-profile
+```
+
+If they are not, look for `profile` in `$XDG_STATE_HOME/nix/profiles` or
+`/nix/var/nix/profiles/per-user/$USER`, and use that path in both commands.
+
+If no place has them, the replaced link is your only profile. Stop here, and leave it and the
+`*-link` files beside it alone. From now on, add `--profile` with the absolute path of that
+link to every `nix profile` command, also to those above. Without it, a rollback can fail.
+The commands that Eon prints already do this.
+
+After the repair, the real profile holds the packages from before the link was replaced. Update
+or move Eon again with the commands above, and add back what else is on your note.
+`nix profile rollback` then works again. Once `readlink` prints the real path and your packages
+are back, you can delete the leftover `.nix-profile-*-link` or `profile-*-link` files beside
+your link, which keep old builds on disk. Keep those in the `profiles` folder. They are your
+history.
 
 ### Reload window configuration
 

@@ -1914,7 +1914,9 @@ fn inspect_route(
     }
     let profile_word = shell_word(&profile.to_string_lossy());
     let entry_word = shell_word(&element.name);
-    let upgrade = format!("nix profile upgrade --profile {profile_word} --refresh {entry_word}");
+    // Nix replaces an alias such as `~/.nix-profile`, so its commands name the link itself.
+    let link = report.snapshot.as_ref().map(|it| &*it.location);
+    let link_word = shell_word(&link.unwrap_or(Path::new("/ABS/PROFILE")).to_string_lossy());
     let follows = matches!(source.policy, "main" | "edge") && product.is_some();
     report.capability = if matches!(source.policy, "tag" | "commit") {
         let package_selector = if product == Some("no-helix") {
@@ -1927,8 +1929,8 @@ fn inspect_route(
             reason: Some("pinned-install"),
             next_step: Some(format!(
                 "This entry stays pinned to {}. To follow the main branch, which tracks \
-                 releases, replace it: nix profile remove --profile {profile_word} {entry_word}, \
-                 then nix profile add --profile {profile_word} --refresh github:eonterm/eon/main{package_selector}",
+                 releases, replace it: nix profile remove --profile {link_word} {entry_word}, \
+                 then nix profile add --profile {link_word} --refresh github:eonterm/eon/main{package_selector}",
                 source.original_ref.as_deref().unwrap_or_default()
             )),
         }
@@ -1954,7 +1956,8 @@ fn inspect_route(
             reason: Some("provenance-invalid"),
             next_step: Some(format!(
                 "This build carries no source receipt for its locked revision (builds before \
-                 eon update --check have none); update it once with {upgrade}"
+                 eon update --check have none); update it once with \
+                 nix profile upgrade --profile {link_word} --refresh {entry_word}"
             )),
         }
     } else if element.record["active"] != true || report.launcher.is_none() {
@@ -3374,6 +3377,10 @@ mod tests {
                 assert_eq!(report.availability.state, state, "{receipt_text:?}");
                 assert_eq!(report.availability.reason, Some("provenance-unknown"));
                 assert_eq!(report.capability.reason, Some("provenance-invalid"));
+                let next_step = report.capability.next_step.as_ref().unwrap();
+                let link = tree.0.join("profiles/profile");
+                let upgrade = format!("upgrade --profile {} --refresh eon", link.display());
+                assert!(next_step.ends_with(&upgrade), "{next_step}");
                 assert_eq!(report.installed.as_ref().unwrap().build, None);
                 assert_eq!(fake.requests.borrow().len(), 1);
                 assert!(report.human().contains("Provenance: unknown"));
@@ -3594,23 +3601,34 @@ mod tests {
                     .replace(ATTRIBUTE, attribute);
                 let product = tree.package("eon", Some(text));
                 let profile = tree.home_profile(&product);
+                let generation = Selector {
+                    profile: tree.0.join("profiles/profile-1-link"),
+                    entry: "eon".into(),
+                };
                 let fake = Fake {
-                    listings: HashMap::from([(
-                        profile.clone(),
-                        edge_listing(&product, original, attribute),
-                    )]),
+                    listings: [&profile, &generation.profile]
+                        .map(|path| (path.clone(), edge_listing(&product, original, attribute)))
+                        .into(),
                     ..Fake::default()
                 };
                 let places = tree.places(&profile.join("bin/eon"));
-                let report = check(None, invoked(), &places, &fake, at(0));
-                assert_eq!(report.status(), 0);
-                assert_eq!(report.source.as_ref().unwrap().policy, policy);
-                assert_eq!(report.capability.reason, Some("pinned-install"));
-                let guidance = report.capability.next_step.as_deref().unwrap();
-                assert!(guidance.ends_with(&format!("github:eonterm/eon/main{suffix}")));
-                assert_eq!(report.availability, unknown(Some("pinned")));
-                assert!(LocalInstallation::from(report).next_step.is_none());
-                assert!(fake.requests.borrow().is_empty());
+                // Nix commands name the link behind an alias; one generation has no such link.
+                let link = tree.0.join("profiles/profile").display().to_string();
+                for (selector, named) in [(None, &*link), (Some(&generation), "/ABS/PROFILE")] {
+                    let report = check(selector, invoked(), &places, &fake, at(0));
+                    assert_eq!(report.status(), 0);
+                    assert_eq!(report.source.as_ref().unwrap().policy, policy);
+                    assert_eq!(report.capability.reason, Some("pinned-install"));
+                    let guidance = report.capability.next_step.as_deref().unwrap();
+                    let commands = format!(
+                        "nix profile remove --profile {named} eon, then nix profile add \
+                         --profile {named} --refresh github:eonterm/eon/main{suffix}"
+                    );
+                    assert!(guidance.ends_with(&commands), "{guidance}");
+                    assert_eq!(report.availability, unknown(Some("pinned")));
+                    assert!(LocalInstallation::from(report).next_step.is_none());
+                    assert!(fake.requests.borrow().is_empty());
+                }
             }
         }
     }
