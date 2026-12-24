@@ -1709,7 +1709,7 @@ pub fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
             r.push((stage.to_owned(), detail.to_string()));
         }
     });
-    if !bench_tracing() {
+    if cfg!(test) || !bench_tracing() {
         return;
     }
     use std::sync::{

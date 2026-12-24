@@ -1469,17 +1469,29 @@ impl Host {
         }
         let painted = self.frames.painted.borrow();
         if let Some(workspace) = painted.as_ref().and_then(|view| view.workspace.as_ref()) {
+            // Only the visible part takes a click, as in `hit_test`.
             for tab in &workspace.tabs {
-                target(&format!("tab-{}", tab.id), tab.rect);
+                if let Some(rect) = tab.rect.intersection(workspace.tab_viewport) {
+                    target(&format!("tab-{}", tab.id), rect);
+                }
             }
-            for pane in &workspace.panes {
-                target(&format!("pane-{}", pane.id), pane.rect);
+            for pane in workspace.column_panes().flat_map(|(panes, _)| panes) {
+                if let Some(rect) = pane.rect.intersection(workspace.header_viewport) {
+                    target(&format!("pane-{}", pane.id), rect);
+                }
             }
             for control in &workspace.controls {
                 target(&format!("control-{:?}", control.kind), control.rect);
             }
         }
-        if let Some(dialog) = painted.as_ref().and_then(|view| view.dialog.as_ref()) {
+        // Rune attests the dialogs that it draws. Venus paints only the inbox.
+        if let Some(receipt) = window.dialog_receipt.get() {
+            target("dialog", receipt.bounds);
+        } else if let Some(dialog) = painted
+            .as_ref()
+            .and_then(|view| view.dialog.as_ref())
+            .filter(|dialog| *dialog.kind() == DialogKind::AttentionInbox)
+        {
             target("dialog", dialog.bounds);
             for chip in &dialog.filters {
                 target(&format!("filter-{:?}", chip.filter), chip.rect);

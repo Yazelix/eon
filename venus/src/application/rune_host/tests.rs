@@ -2126,37 +2126,54 @@ fn present_at(host: &mut Host, slot: SlotGeometry, identity: PresentationIdentit
 /// `eon-bench response` clicks and captures these places by name.
 #[test]
 fn a_presented_frame_traces_the_places_the_response_bench_uses() {
-    use crate::application::tests::chrome::stack_snapshot;
     let mut host = busy_host(|| {});
-    let mut snapshot = stack_snapshot(&[&["p1", "p2"]]);
-    snapshot.tabs.extend(stack_snapshot(&[&["p3"]]).tabs);
-    snapshot.tabs[1].id = "t2".into();
-    host.app
-        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
-    let font = dialog::test_font().1;
-    host.rune_window().unwrap().dialog_font.replace(Some(font));
+    let window = host.rune_window().unwrap();
+    window.dialog_font.replace(Some(dialog::test_font().1));
     host.apply_geometry(NATIVE);
-    let check = |host: &mut Host, places: &str| {
+    let show = |host: &mut Host, count: usize| {
+        let ids: Vec<_> = (1..=count).map(|id| format!("p{id}")).collect();
+        let panes: Vec<_> = ids.iter().map(String::as_str).collect();
+        let mut snapshot = crate::application::tests::chrome::stack_snapshot(&[&panes, &["q1"]]);
+        snapshot.tabs = vec![snapshot.tabs[0].clone(); count];
+        let tabs = snapshot.tabs.iter_mut().zip(&ids);
+        tabs.for_each(|(tab, id)| tab.id = id.replace('p', "t"));
+        snapshot.active_tab = format!("t{count}");
+        host.app.handle_workspace(snapshot_event(snapshot));
+    };
+    let trace = |host: &mut Host| {
         host.finish(&mut Tx::default());
         let receipt = prepare(host);
+        host.app.set_shortcut_viewer(true);
+        host.finish(&mut Tx::default());
         let ((), rows) = crate::transport::capture_bench_trace(|| present(host, receipt));
         let targets = rows.iter().filter(|row| row.0 == "target");
-        let names = targets.map(|row| row.1.split(' ').next().unwrap());
-        assert_eq!(names.collect::<Vec<_>>().join(" "), places);
-        if let Some(rect) = host.app.dialog.as_ref().map(|scene| scene.bounds) {
-            let (x, y, w, h) = (rect.left, rect.top, rect.width, rect.height);
-            assert!(rows.contains(&("target".into(), format!("dialog {x} {y} {w} {h}"))));
-        }
+        let split = targets.map(|row| row.1.split_once(' ').unwrap());
+        let (names, rects): (Vec<_>, Vec<_>) = split.unzip();
+        let view = host.frames.painted.take().unwrap();
+        let work = view.workspace.as_ref().unwrap();
+        let tabs = work.tabs.iter().map(|tab| (tab.rect, work.tab_viewport));
+        let panes = work.column_panes().flat_map(|(panes, _)| panes);
+        let panes = panes.map(|pane| (pane.rect, work.header_viewport));
+        let shown = tabs.chain(panes).filter_map(|(r, v)| r.intersection(v));
+        let mut places: Vec<_> = shown.chain(work.controls.iter().map(|c| c.rect)).collect();
+        let inbox = view.dialog.iter().filter(|_| host.app.attention_inbox.open);
+        places.extend(inbox.clone().map(|dialog| dialog.bounds));
+        places.extend(inbox.flat_map(|d| &d.filters).map(|f| f.rect));
+        let row = |r: &SceneRect| format!("{} {} {} {}", r.left, r.top, r.width, r.height);
+        assert_eq!(rects[1..], places.iter().map(row).collect::<Vec<_>>());
+        names.join(" ")
     };
-    let bar =
-        "terminal tab-t1 tab-t2 pane-p1 pane-p2 control-NewTab control-Shortcuts control-CloseTab";
-    check(&mut host, bar);
-    host.app.set_shortcut_viewer(true);
-    check(&mut host, &format!("{bar} dialog"));
-    host.app.set_shortcut_viewer(false);
+    show(&mut host, 2);
+    let bar = "terminal tab-t1 tab-t2 pane-p1 pane-p2 pane-q1 control-NewTab control-Shortcuts control-CloseTab";
+    assert_eq!(trace(&mut host), bar);
     host.app.set_attention_inbox(true);
     let filters = "filter-All filter-NeedsInput filter-Error filter-Finished";
-    check(&mut host, &format!("{bar} dialog {filters}"));
+    assert_eq!(trace(&mut host), format!("{bar} dialog {filters}"));
+    host.app.set_attention_inbox(false);
+    show(&mut host, 40);
+    let names = trace(&mut host);
+    let gone = ["tab-t1 ", "pane-p40", "dialog", "filter-"];
+    assert!(!gone.iter().any(|name| names.contains(name)), "{names}");
 }
 
 #[test]
@@ -3694,7 +3711,8 @@ fn rune_draws_the_menu_and_admits_its_click_only_after_the_dialog_receipt() {
     click(host);
     assert!(host.app.window_menu.open);
     assert!(host.frames.report(FrameOutcome::Drawn, None));
-    host.receive_frame(&mut Tx::default());
+    let (_, out) = crate::transport::capture_bench_trace(|| host.receive_frame(&mut Tx::default()));
+    assert!(out.iter().any(|row| row.1.starts_with("dialog ")));
     click(host);
     assert!(quit_prompt_open(&host.app));
 }
