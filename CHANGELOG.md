@@ -10,6 +10,27 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Deprecated: updating a Nix profile entry through `eon update`. Use
+  `nix profile upgrade --refresh ENTRY`, with the entry name that
+  `nix profile list` shows. Everything below still works in this release and may
+  first be removed in the first minor release at least 60 days after v0.2.1.
+  Direct Linux installs keep `eon update --check` and `eon update --install`
+  (`eon-r0ydh`, EON-C37, EON-C41).
+  - Flags: `eon update --profile` and `eon update --entry`. Check and Install on
+    a Nix profile entry now print one stderr line with the full Nix command.
+  - Settings: `updates.nix_profile` and `updates.nix_entry`. Both now warn as
+    `deprecated-key`. Remove them once you update with Nix.
+  - `eon update --json` values: `install_kind` `nix-profile`, the
+    `{profile, entry}` form of `target`, `source.policy` `main`, `edge`, `tag`,
+    `commit`, `local` and `unknown`, `availability.state` `different`, the
+    `availability.reason` codes that only Nix checks report, `error.code`
+    `pinned-install` and `source-changed`, and `capability.reason`
+    `pinned-install`. Nix installs will report `install_kind`
+    `externally-managed`. `source.original_ref`, `source.locked_ref`,
+    `source.attribute` and `availability.candidate.revision` stay but will
+    always be null.
+  - The Nix command has no check-only form. It changes nothing when the entry is
+    already current or pinned to a tag or commit.
 - The Agent popup starts Claude Code in a new session instead of its
   `claude --resume` picker, which was empty in a folder with no history and
   closed the popup on Esc. Type `/resume` in Claude to open an earlier session.

@@ -389,7 +389,7 @@ fn config_check_validates_offline_without_changing_state() {
              updates.nix_profile = '/profile'\n\
              updates.nix_entry = 'eon'\n\
              updates.allowed_signers = '/signers'\n",
-            &[],
+            &["updates.nix_profile", "updates.nix_entry"],
         ),
         (
             "updates.bundle_prefix = '/bundle'\n\
@@ -594,7 +594,9 @@ fn config_check_reports_validation_and_read_failures_as_data() {
         ),
     ] {
         fs::write(&path, source).unwrap();
-        check("invalid-configuration", detail, true, &[]);
+        let set = 2 * usize::from(source.contains("updates.nix_"));
+        let deprecated = &["updates.nix_profile", "updates.nix_entry"][..set];
+        check("invalid-configuration", detail, true, deprecated);
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
     }
     fs::write(&path, "[keys]\nrelease = ['Alt+X', 'alt+x']").unwrap();
@@ -6795,8 +6797,25 @@ fn update_check_reports_a_profile_entry_as_one_json_object_without_changing_it()
         "eon".as_ref(),
     ];
 
+    // EON-C37's notice: once on stderr with the profile's own link, never on stdout.
+    let notice = |output: &Output, entry: Option<&str>| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = format!(
+            "eon update: Nix profile support is deprecated and will be removed in a later \
+             release. Update with Nix instead: nix profile upgrade --profile {} --refresh {}\n",
+            location.display(),
+            entry.unwrap_or_default()
+        );
+        for text in [&line, "support is deprecated"] {
+            let count = stderr.matches(text).count();
+            assert_eq!(count, usize::from(entry.is_some()), "{output:?}");
+        }
+        assert!(!stdout(output).contains("deprecated"), "{output:?}");
+    };
+
     let output = check(binary, &explicit);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
+    notice(&output, Some("eon"));
     let explicit_report = report(&output);
     assert_eq!(explicit_report["install_kind"], "nix-profile");
     assert_eq!(explicit_report["source"]["policy"], "edge");
@@ -6838,6 +6857,7 @@ fn update_check_reports_a_profile_entry_as_one_json_object_without_changing_it()
         &["--check".as_ref(), "--json".as_ref()],
     );
     assert_eq!(output.status.code(), Some(0), "{output:?}");
+    notice(&output, Some("eon"));
     let discovered = report(&output);
     assert_eq!(discovered["install_kind"], "nix-profile");
     assert_eq!(
@@ -6879,6 +6899,26 @@ fn update_check_reports_a_profile_entry_as_one_json_object_without_changing_it()
     );
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(report(&output)["install_kind"], "unmanaged");
+    notice(&output, None);
+
+    // Nor is there a true command for a declarative or absent entry, or a frozen generation.
+    let mut declarative = listing.clone();
+    declarative["elements"]["home-manager-path"] =
+        serde_json::json!({"storePaths": [], "active": true, "priority": 5});
+    fs::write(root.join("listing.json"), declarative.to_string()).unwrap();
+    for (link, entry, kind) in [
+        ("profile", "home-manager-path", "externally-managed"),
+        ("profile", "absent", "unknown"),
+        ("profile-1-link", "eon", "nix-profile"),
+    ] {
+        let link = root.join("profiles").join(link);
+        let mut arguments = explicit;
+        (arguments[3], arguments[5]) = (link.as_os_str(), entry.as_ref());
+        let output = check(binary, &arguments);
+        assert_eq!(report(&output)["install_kind"], kind, "{output:?}");
+        notice(&output, None);
+    }
+    fs::write(root.join("listing.json"), listing.to_string()).unwrap();
 
     // A window keeps its internal launcher after its profile selects another package.
     // Wrappers retain argv[0] and supply their own build paths, as the package does.
@@ -7364,6 +7404,7 @@ esac
         .collect::<Vec<_>>();
     let output = check(binary, &human);
     assert_eq!(output.status.code(), Some(4), "{output:?}");
+    notice(&output, Some("eon+x"));
     assert!(stdout(&output).contains("Result: refused"), "{output:?}");
     assert!(
         stdout(&output).contains("Selection: unchanged"),
@@ -7398,6 +7439,7 @@ esac
     fs::write(root.join("listing.json"), install_a.to_string()).unwrap();
     let output = check(binary, &install);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
+    notice(&output, Some("eon+x"));
     assert_eq!(report(&output)["outcome"], "installed");
     assert_eq!(report(&output)["installed"]["revision"], old);
     assert_eq!(report(&output)["selection"]["selected"]["revision"], new);
@@ -7417,6 +7459,7 @@ esac
         serde_json::from_slice(&fs::read(root.join("listing.json")).unwrap()).unwrap();
     assert_eq!(selected["elements"]["eonx"], install_a["elements"]["eonx"]);
     let output = check(binary, &install);
+    notice(&output, Some("eon+x"));
     assert_eq!(report(&output)["outcome"], "unchanged", "{output:?}");
     assert_eq!(report(&output)["selection"]["state"], "unchanged");
     let reset = || {
@@ -7549,6 +7592,11 @@ esac
         &[],
     );
     assert_eq!(report(&output)["error"]["code"], "selection-failed");
+    notice(&output, Some("eon+x"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for key in ["eon: updates.nix_profile in ", "eon: updates.nix_entry in "] {
+        assert_eq!(stderr.matches(key).count(), 1, "{output:?}");
+    }
     for text in [
         "[broken",
         "[updates]\nnix_profile = '/missing/profile'\nnix_entry = 'other'\n",
@@ -7667,6 +7715,7 @@ esac
     );
     let output = check(binary, &explicit);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
+    notice(&output, Some("eon"));
     let offline = report(&output);
     assert_eq!(offline["error"]["code"], "remote-unavailable");
     assert_eq!(offline["availability"]["state"], "unknown");
@@ -8427,22 +8476,31 @@ fn usage_error(output: &Output, json: bool) {
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
-/// `eon config check` reports each `unknown` setting key of the checked file (EON-C9): `json`
-/// lists them raw, and `human`'s stderr begins with one escaped line each, whose length returns.
-fn config_check_warnings(human: &Output, json: &serde_json::Value, unknown: &[&str]) -> usize {
+/// `eon config check` reports each unknown or deprecated one of `keys` in the checked file (EON-C9):
+/// `json` lists them raw, and `human`'s stderr begins with one escaped line each, whose length returns.
+fn config_check_warnings(human: &Output, json: &serde_json::Value, keys: &[&str]) -> usize {
     let file = json["path"].as_str().unwrap_or_default().escape_debug();
-    let detail = |key: &&str| {
-        let key = key.escape_debug();
-        format!("eon: ignoring unknown setting {key} in {file}")
+    let warning = |key: &&str| {
+        let name = key.escape_debug();
+        let mut code = "unknown-key";
+        let mut detail = format!("eon: ignoring unknown setting {name} in {file}");
+        if key.starts_with("updates.nix_") {
+            code = "deprecated-key";
+            detail = format!(
+                "eon: {name} in {file} is deprecated and will be removed in a later release. \
+                 Use nix profile upgrade instead (see Update in docs/USAGE.md)"
+            );
+        }
+        serde_json::json!({"code": code, "key": key, "detail": detail})
     };
-    let expected = unknown
-        .iter()
-        .map(|key| serde_json::json!({"code": "unknown-key", "key": key, "detail": detail(key)}));
-    assert_eq!(json["warnings"], expected.collect::<serde_json::Value>());
-    let lines: String = unknown.iter().map(|key| detail(key) + "\n").collect();
+    let expected: Vec<_> = keys.iter().map(warning).collect();
+    assert_eq!(json["warnings"], serde_json::json!(expected));
+    let line = |warning: &serde_json::Value| warning["detail"].as_str().unwrap().to_owned() + "\n";
+    let lines: String = expected.iter().map(line).collect();
     let stderr = String::from_utf8_lossy(&human.stderr);
     assert!(stderr.starts_with(&lines), "{human:?}");
-    assert_eq!(stderr.matches("ignoring unknown").count(), unknown.len());
+    let rest = &stderr[lines.len()..];
+    assert!(!rest.contains("ignoring unknown") && !rest.contains(" is deprecated "));
     lines.len()
 }
 
@@ -28857,13 +28915,16 @@ fn update_direct_checks_and_installs_only_through_the_owned_payload_helper() {
         if explicit {
             command.arg("--prefix").arg(&prefix);
         }
-        command
+        let output = command
             .env("EON_CURL", &curl)
             .env("EON_UPDATE_FIXTURE", &metadata)
             .env("EON_INSTALLER", helper)
             .stdin(Stdio::null())
             .output()
-            .unwrap()
+            .unwrap();
+        // The Nix profile notice is not for direct installs.
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("deprecated"));
+        output
     };
     let before = fs::read_link(prefix.join("current")).unwrap();
     let output = run(&prefix.join("bin/eon"), false, &installer, false);

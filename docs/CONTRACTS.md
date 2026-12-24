@@ -1357,6 +1357,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   targets reject decoded NUL bytes with the setting key and escaped value.
   Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by `eon-0w5w1`: the Atuin on the person's PATH comes before the bundled one.
   On 2026-12-22 eon-desk also approved the exception for Atuin's PTY proxy.
+  Amended on 2026-12-22 (approved by eon-desk) by `eon-r0ydh`: configuration checks report a deprecated key that is set, with the code `deprecated-key`.
 - **Consumer:** People and agents inspecting Eon configuration defaults and
   paths, checking configuration or importing Nova configuration, Eon terminals
   launched under Nushell or Bash,
@@ -1403,16 +1404,18 @@ names its socket. CLI JSON names a session `session` and a terminal
     trust values (`bar.widgets`, `keys.release`, `agents.terminal_access`), and
     disabled popup settings keep their existing behavior. After a successful typed
     parse, it reports each configuration warning (unknown setting keys,
-    skipped unknown list values, unknown trust values resolved closed, and
-    popup bindings on reserved focus keys), even if a resolver rejects a known
-    value. Root-discovery, read and typed-parse failures yield no warnings.
+    skipped unknown list values, unknown trust values resolved closed, popup
+    bindings on reserved focus keys, and deprecated keys that are set), even if
+    a resolver rejects a known value. Root-discovery, read and typed-parse
+    failures yield no warnings.
     Warnings leave the exit status unchanged.
     Human mode writes each warning to stderr before any validation error.
     Each JSON validation report (`path`, `valid`, `error`) includes `warnings`,
     an array of objects with `code` (`unknown-key`, `unknown-list-value`,
-    `unknown-trust-value`, or `reserved-focus-key`), `key` (the dotted setting
-    name) and `detail` (the human warning, including the file). Consumers allow
-    new warning codes; invalid arguments use EON-C10's error-only envelope.
+    `unknown-trust-value`, `reserved-focus-key`, or `deprecated-key`), `key`
+    (the dotted setting name) and `detail` (the human warning, including the
+    file). Consumers allow new warning codes; invalid arguments use EON-C10's
+    error-only envelope.
   - `eon config path` creates the configuration root if it is missing and
     prints the absolute path of the settings file `config.toml` inside it,
     without creating or reading that file. `eon config dir` creates the root
@@ -9425,6 +9428,9 @@ reference to existing pane creation, not by the unapproved targeting beads.
   Amended on 2026-12-21 (approved by eon-desk under Lucca's delegation) by `eon-0w5w1`: the receipt of a local Atuin composition.
   Amended on 2026-12-21 (approved by eon-desk [eon-strict-identity]) by `eon-nxbqb`: the official repository is `eonterm/eon` only. Entries from
   before the transfer need one manual re-selection.
+  Deprecated on 2026-12-22 (approved by eon-desk [updater-deprecate-first]) by `eon-r0ydh`: Check and Install on Nix profile entries, `--profile`, `--entry`,
+  `updates.nix_profile` and `updates.nix_entry`. All keep working until
+  `eon-t3fyd.21` removes them under EON-C37's deprecation rule.
 - **Consumer:** A person or local agent acting as that person, using full
   Eon's product CLI or its future Commands/menu action to inspect or update
   one installation. eonbase is outside this scope.
@@ -10361,6 +10367,7 @@ reference to existing pane creation, not by the unapproved targeting beads.
   Editors and agents can identify the schema format and find ignored keys in
   offline checks (EON-C9). Net LOC (measured): 31 production Rust, 40 test
   Rust plus 1 fixture line, and 24 documentation lines.
+  Amended on 2026-12-23 (approved by eon-desk) by `eon-r0ydh`: the schema lists a deprecated key until it is removed.
 - **Consumer:** Agents and Eon's future Ratconfig host inspecting/editing
   configuration without duplicating Runtime's metadata or validation.
 - **Trigger:** `eon config schema --json`; later explicit get/set/unset of a
@@ -10368,7 +10375,8 @@ reference to existing pane creation, not by the unapproved targeting beads.
 - **Result — schema (Candidate, preview metadata):** `eon config schema --json`
   prints one JSON object with integer `schema_version` equal to `1` and
   `keys`, an array of row objects for this build's active configuration keys
-  only. Deprecated and removed names are absent. Each built-in popup field has
+  only. A deprecated key stays until it is removed, and its description starts
+  with "Deprecated.". Removed names are absent. Each built-in popup field has
   a concrete path; exactly five `popups.<id>.<field>` paths describe custom
   popups only. Every row has these fields:
   Each `path` appears in exactly one row; row order is unspecified.

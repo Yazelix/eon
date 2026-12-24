@@ -282,11 +282,17 @@ Set [`[editor] command`](docs/CONFIGURATION.md#editor) in `config.toml` to use
 your terminal editor. See [the Nix variant](docs/DISTRIBUTION.md#nix-channel)
 for environment fallback and update support.
 
-To update from a terminal outside Eon, run `eon update --install`, then use
-the reported launcher for fresh windows. This command supports the
-default and `no-helix` Nix packages. For an older build without source
-provenance, run `nix profile upgrade --refresh eon` once if its entry names `eonterm/eon`. For an
-entry that names `Yazelix/eon`, follow the [migration steps](docs/USAGE.md#move-a-pre-transfer-nix-entry).
+To update a Nix profile install, run this in a terminal outside Eon, then open a
+fresh window:
+
+```sh
+nix profile upgrade --refresh eon
+```
+
+`eon` is the entry name that `nix profile list` shows. A `no-helix` install is
+usually named `no-helix`. Updating Nix profile entries with `eon update` still
+works, but it is [deprecated](docs/USAGE.md#update). For an entry that names
+`Yazelix/eon`, follow the [migration steps](docs/USAGE.md#move-a-pre-transfer-nix-entry).
 Windows already running keep their version until you close them. Tags such as
 `v0.1.12` name one exact release and never update. To switch from a tagged
 build, run `nix profile remove eon` once, then use the Nix command under

@@ -203,7 +203,23 @@ pub(crate) fn run(arguments: &[OsString], invoked: Build) -> u8 {
         },
         Err(message) => Report::invalid(request.operation, message.clone()),
     };
+    warn_deprecated(&report);
     print_report(&report, request.json)
+}
+
+/// EON-C37's notice. It names the profile link that Install gives Nix, because Nix
+/// replaces an alias such as `~/.nix-profile` instead of following it.
+fn warn_deprecated(report: &Report) {
+    if let Some(entry) = &report.snapshot
+        && report.install_kind == "nix-profile"
+    {
+        eprintln!(
+            "eon update: Nix profile support is deprecated and will be removed in a later \
+             release. Update with Nix instead: nix profile upgrade --profile {} --refresh {}",
+            shell_word(&entry.location.to_string_lossy()),
+            shell_word(&entry.element.name)
+        );
+    }
 }
 
 fn print_report(report: &Report, json: bool) -> u8 {

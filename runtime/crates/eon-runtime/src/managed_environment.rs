@@ -988,10 +988,10 @@ fn configuration_metadata() -> &'static [ConfigKey] {
                 "Open in the Helix or Neovim Editor popup, or \"pane\" for a new pane.", &["next-edit"],
                 choices: &["popup", "pane"];
             "updates.nix_profile", "string",
-                "Absolute profile path; set with nix_entry.", UPDATE,
+                "Deprecated. Absolute profile path; set with nix_entry.", UPDATE,
                 bounds: {"min_length": 1}, rules: &[ABS_PATH_RULE, UPDATE_TARGET_RULE];
             "updates.nix_entry", "string",
-                "Exact profile entry name; set with nix_profile.", UPDATE,
+                "Deprecated. Exact profile entry name; set with nix_profile.", UPDATE,
                 bounds: {"min_length": 1},
                 rules: &["Nonempty exact entry name.", UPDATE_TARGET_RULE];
             "updates.bundle_prefix", "string",
@@ -3024,6 +3024,19 @@ fn warning_records(config: &EonConfig, path: &Path) -> Vec<ConfigurationWarning>
             );
         }
     }
+    let updates = &config.updates;
+    for (key, set) in [
+        ("updates.nix_profile", updates.nix_profile.is_some()),
+        ("updates.nix_entry", updates.nix_entry.is_some()),
+    ] {
+        if set {
+            let detail = format!(
+                "eon: {key} in {path} is deprecated and will be removed in a later release. \
+                 Use nix profile upgrade instead (see Update in docs/USAGE.md)"
+            );
+            push("deprecated-key", key.into(), detail);
+        }
+    }
     warnings
 }
 
@@ -3331,7 +3344,9 @@ mod tests {
             let source = toml::to_string(&document).unwrap();
             let path = Path::new("/absent/config.toml");
             let parsed = super::parse_configuration_text(&source, path).unwrap();
-            assert!(super::config_warnings(&parsed, path).is_empty());
+            let warnings = super::warning_records(&parsed, path);
+            let codes: Vec<_> = warnings.iter().map(|warning| warning.code).collect();
+            assert_eq!(codes, ["deprecated-key"; 2]);
             // Both installation targets cannot coexist, but every key must parse.
             document["updates"]
                 .as_object_mut()
@@ -3575,16 +3590,19 @@ mod tests {
             if key.path.starts_with("bar.cpu_temperature_") {
                 document["bar"] = json!({"cpu_temperature_warning_celsius":30,"cpu_temperature_critical_celsius":120});
             }
-            if matches!(
+            let deprecated = matches!(
                 key.path.as_str(),
                 "updates.nix_profile" | "updates.nix_entry"
-            ) {
+            );
+            if deprecated {
                 document["updates"] = json!({"nix_profile":"/profile","nix_entry":"entry"});
             }
             schema_set(&mut document, &key.path, value);
             let source = toml::to_string(&document).unwrap();
             let path = Path::new("/absent/config.toml");
-            super::configuration_warnings(&source, path, &defaults).and_then(|warnings| {
+            super::configuration_warnings(&source, path, &defaults).and_then(|mut warnings| {
+                // Deprecated keys stay valid.
+                warnings.retain(|warning| !(deprecated && warning.contains(" is deprecated ")));
                 if warnings.is_empty() {
                     Ok(())
                 } else {

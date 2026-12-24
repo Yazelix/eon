@@ -19,7 +19,8 @@ for a non-UTF-8 path, or null if root discovery failed, and `error` null or
 [Exit status](USAGE.md#exit-status) for the error codes. Once every value
 parses with the right type, it reports configuration warnings on stderr in
 human mode and in `--json` `warnings` as `{code, key, detail}` (`unknown-key`,
-`unknown-list-value`, `unknown-trust-value`, or `reserved-focus-key`), without
+`unknown-list-value`, `unknown-trust-value`, `reserved-focus-key`, or
+`deprecated-key`), without
 changing the exit status. It does not check availability of external programs,
 files or services.
 
@@ -837,8 +838,8 @@ kind = "auto" # Recognize packaged Helix or nvim; "neovim" opts a wrapper in.
 open_in = "popup" # Open in the Helix or Neovim Editor popup, or "pane" for a new pane.
 
 # [updates]
-# nix_profile: unset. Absolute profile path; set with nix_entry.
-# nix_entry: unset. Exact profile entry name; set with nix_profile.
+# nix_profile: unset. Deprecated. Absolute profile path; set with nix_entry.
+# nix_entry: unset. Deprecated. Exact profile entry name; set with nix_profile.
 # bundle_prefix: unset. Absolute existing managed prefix; excludes the Nix pair.
 # allowed_signers: unset. Absolute independently trusted OpenSSH signer file.
 
@@ -2158,8 +2159,11 @@ installing Eon.
 
 ## Installation updates
 
-`updates.nix_profile` and `updates.nix_entry` are unset by default. Set both to
-choose the absolute Nix user-profile path and its exact entry name for
+`updates.nix_profile` and `updates.nix_entry` are deprecated and will be removed
+in a later release. Update with
+[`nix profile upgrade --refresh ENTRY`](USAGE.md#update) instead. Both still work,
+and Eon warns while either is set. They are unset by default. Set both to choose
+the absolute Nix user-profile path and its exact entry name for
 `eon update --check` and `--install`. A CLI `--profile ABS --entry NAME`
 replaces this pair. With neither, Eon discovers the invoking installation;
 inside an Eon terminal, package update modes first run the external `eon`
@@ -2179,12 +2183,6 @@ pair bypasses configuration loading. Other calls, including `--check --prefix`,
 read configuration and the signer setting; parse errors and NUL in
 `updates.allowed_signers` fail with `invalid-configuration`. A CLI prefix
 bypasses configured target validation while retaining the signer setting.
-
-```toml
-[updates]
-nix_profile = "/home/me/.local/state/nix/profiles/profile"
-nix_entry = "eon"
-```
 
 For a managed prefix:
 

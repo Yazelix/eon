@@ -230,7 +230,8 @@ Silicon macOS. Build and runtime proof there remain pending. Set
 `VISUAL` or `EDITOR` value inherited when the window starts. Desktop launches
 may have neither variable. For a profile entry from
 `github:eonterm/eon/main#no-helix` or its `edge` counterpart,
-[`eon update --install`](USAGE.md#update) upgrades this variant.
+[`nix profile upgrade --refresh no-helix`](USAGE.md#update) upgrades this
+variant.
 
 On Apple Silicon macOS the same package contains
 `Applications/Eon.app`, with its version, Eon icon, launch dispatcher and

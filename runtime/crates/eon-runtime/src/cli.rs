@@ -1688,7 +1688,8 @@ tab's Files popup starts its first terminal."),
 option-like path."),
     (&["edit"], "The packaged Helix Editor popup is the default. Set [editor] open_in = \"pane\"
 for a new pane."),
-    (&["update"], "Either mode accepts --profile ABS --entry NAME or --prefix ABS.
+    (&["update"], "Either mode accepts --prefix ABS, or --profile ABS --entry NAME (deprecated).
+For Nix, run nix profile upgrade ENTRY --refresh.
 On Linux, --install --prefix installs a signed release into a managed prefix.
 Installing in JSON mode or without a terminal requires --yes and an explicit
 or configured target. The install reports the target on stderr."),
@@ -5152,6 +5153,7 @@ mod tests {
             ("eon", "import nova --from --json", false),
             ("eon", "update --check --profile --json", false),
             ("eon", "update --json", true),
+            ("eon", "update --refresh --json", true),
             ("eon", "tutor -- --json", false),
             ("eon", "anima --json", false),
             ("eon", "--window w1 anima --json", true),

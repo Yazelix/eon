@@ -280,6 +280,25 @@ dismissal hint. Configuration keeps the physical-key spelling described in
 
 ### Update
 
+Update a Nix profile install with Nix:
+
+```sh
+nix profile upgrade --refresh eon
+```
+
+`eon` is the entry name that `nix profile list` shows. A `no-helix` install is
+usually named `no-helix`. An entry that follows `main` or `edge` moves to the
+newest revision of that branch, and a local `path:` or `git+file:` entry is
+rebuilt from its current source. An entry pinned to a tag or commit does not
+change. For a profile other than your default, add `--profile PATH` with the
+profile's own path. Do not pass `~/.nix-profile` there, because Nix would replace
+that link.
+
+`eon update` still updates Nix profile entries, but that is deprecated and will
+be removed in a later release. Until then it prints the full Nix command for your
+entry on stderr, which changes nothing for a pinned entry. Direct Linux installs
+keep using `eon update`.
+
 Check whether your install has an update:
 
 ```sh
@@ -308,8 +327,8 @@ object (EON-C41). It checks only when you run it.
   build than the window. Explicit CLI or configured targets take precedence.
   Ambiguous ownership still refuses and names the candidate entries.
 - If PATH has no external launcher, configure the update target or name it:
-  `eon update --check --profile ~/.nix-profile --entry eon`, with absolute
-  paths. This can happen with macOS Dock launches because launchd's PATH may
+  `eon update --check --profile ~/.nix-profile --entry eon` (deprecated), with
+  absolute paths. This can happen with macOS Dock launches because launchd's PATH may
   omit your profile's `bin`; adding its absolute directory to PATH is another
   option. This route has no native macOS installed proof. `nix run` and local
   builds still belong to no installation unless you name a managed target.
@@ -347,8 +366,8 @@ unknown: it is never current and never shown an update as available until it
 is upgraded once. For a pre-transfer entry, an upgrade alone does not establish
 `eonterm/eon` provenance: [re-select it once](#move-a-pre-transfer-nix-entry).
 
-Update a validated `main` or `edge` profile entry with upstream or Determinate
-Nix 2.21 or later. Lix and other implementations are unsupported; integer and
+The deprecated Eon route updates a validated `main` or `edge` profile entry with
+upstream or Determinate Nix 2.21 or later. Lix and other implementations are unsupported; integer and
 absolute-path entry names are refused because Nix can interpret them as selectors:
 
 ```sh
@@ -357,7 +376,8 @@ eon update --install --profile ~/.nix-profile --entry eon
 
 Eon displays the exact profile, entry and source before asking. A decline or
 EOF cancels. For an agent or JSON caller, use `--yes` with that explicit target
-or configure `updates.nix_profile`/`updates.nix_entry` or `updates.bundle_prefix`.
+or configure `updates.bundle_prefix` or the deprecated `updates.nix_profile` and
+`updates.nix_entry`.
 `--yes` always requires an explicit or configured target, even at a terminal;
 a discovered target alone is refused.
 Interactive confirmation requires stdin to name the controlling terminal. If
@@ -381,9 +401,7 @@ with `target-changed`; a source change observed after Nix ran is a failure with
 `source-changed` and the observed selection. A changed unrelated entry also fails
 selection read-back.
 
-For entries already on `eonterm/eon` whose builds have unknown provenance, run
-`nix profile upgrade --refresh eon` once. Then use the reported profile launcher for
-fresh launches. Windows already running keep their build, terminals and layout;
+Windows already running keep their build, terminals and layout;
 installation never stops or restarts them. A tag install never updates; move it to `main` once with:
 
 ```sh
@@ -1386,7 +1404,7 @@ line points agents to `eon --skill`.
 | `eon versions` | Print Eon, protocol, and component identities |
 | `eon doctor [--json]` | Check the local Eon setup and give one fix for each warning or failure |
 | `eon report` | Print a redacted Markdown bug report for this window, including Doctor results, to read and paste into the bug form |
-| `eon update --install [--yes] [--json] [--profile ABS --entry NAME \| --prefix ABS]` | Update one eligible Nix entry on its original ref or one managed Linux prefix through its bundled installer for fresh launches; inside a window, untargeted package updates use external PATH's `eon`; JSON/nonterminal consent requires an explicit or configured target; see [Update](#update) |
+| `eon update --install [--yes] [--json] [--profile ABS --entry NAME \| --prefix ABS]` | Update one managed Linux prefix through its bundled installer, or one eligible Nix entry on its original ref (deprecated, use `nix profile upgrade --refresh ENTRY`), for fresh launches; inside a window, untargeted package updates use external PATH's `eon`; JSON/nonterminal consent requires an explicit or configured target; see [Update](#update) |
 | `eon update --check [--json] [--profile ABS --entry NAME \| --prefix ABS]` | Report the installation's owner, source, installed build, update availability and capability without changes; inside a window, untargeted package updates use external PATH's `eon`; see [Update](#update) |
 | `eon config path` | Create the configuration root and print the full path of its settings file, `config.toml`, which need not exist yet |
 | `eon config dir` | Create and print the configuration root |
@@ -1979,8 +1997,9 @@ reported without changing the exit status, even beside a value Eon then
 rejects: one line per warning on stderr in human mode, and `{code, key, detail}`
 objects in `--json` `warnings` (`unknown-key` for unknown setting keys,
 `unknown-list-value` for skipped `[bar] widgets` or `[keys] release` entries,
-`unknown-trust-value` for unknown `[agents] terminal_access` strings, and
-`reserved-focus-key` for popups on reserved focus keys). Consumers allow
+`unknown-trust-value` for unknown `[agents] terminal_access` strings,
+`reserved-focus-key` for popups on reserved focus keys, and `deprecated-key` for
+settings that a later release removes). Consumers allow
 additional fields and warning codes. It does not check availability of external
 programs, files or services.
 
