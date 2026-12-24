@@ -1892,6 +1892,19 @@ with `generation` and `window`, `bytes` (TEXT's length, 0 for Enter alone),
 `bracketed` (null for Enter alone) and `enter`. Human output prints nothing on
 success.
 
+Exit 0 means that the terminal took the text. It does not mean that an agent
+read it. If the agent has ended and its shell is back, the shell gets the text,
+and with `--enter` it runs it. Before you send to another agent, run
+`eon session --json`, or `eon session ps-ID --json` for a pane in another
+session. The pane's `attention` must not be null, its `stale` must be false,
+and `busy.terminals` must list the pane. A state alone is not enough, because
+a killed agent can leave `idle` behind. The list names at most 32 terminals, so
+with `busy.omitted` above 0 a missing pane is not proof that its agent ended.
+The check can still be wrong if the agent ends right after it, or if another
+program, such as an editor, now runs in the shell where a killed agent left its
+state. The safest way is to start the agent as the pane's own command, as
+`eon agent launch --pane` does. Then no shell is left when it ends.
+
 Orbit refuses each paste or Enter while a person's typing is queued or
 within [`[agents] send_typing_quiet_ms`](CONFIGURATION.md#configuration-behavior)
 (2000 ms by default). Wait for the quiet interval, or use `--force` to bypass

@@ -293,6 +293,16 @@ not sent (also for `person-typing`), so later send `--enter` alone; `true`
 means it may have arrived, so read the pane first. Send only what the person
 asked for, and read the pane again to see the result.
 
+Exit 0 means that the terminal took the text, not that an agent read it. If the
+agent has ended and its shell is back, the shell gets the text, and with
+`--enter` it runs it. Before you send to another agent, read `eon session --json`
+(`eon session ps-ID --json` for another session): its pane needs a non-null
+`attention` with `stale` false and an entry in `busy.terminals`. With
+`busy.omitted` above 0, a missing pane is not proof that its agent ended. A
+killed agent can leave `idle` behind, which also passes while another program,
+such as an editor, runs in that shell. Safest is an agent started as the pane's
+own command (`eon agent launch --pane`): no shell is left when it ends.
+
 To answer a prompt that needs keys, such as a menu, run
 `eon pane send ID --json --key down --key enter`: each `--key` is one key
 (`escape`, `enter`, `tab`, `up`, `left`, `f1`-`f12`, one character...) after

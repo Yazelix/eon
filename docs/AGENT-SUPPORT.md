@@ -55,7 +55,7 @@ terminal, evicting the least recently updated when full.
   the child's own group from another group on a terminal that has never sent OSC 133 `A`. `done`,
   `error`, and `idle` remain until replaced, cleared, or the run ends, with no expiry or heartbeat.
   Send `state=clear` when your agent exits so `done`, `error`, and `idle` records do not outlive the
-  agent in a shell pane.
+  agent in a shell pane, where a sender could take the [shell for your agent](USAGE.md#sending-to-a-terminal).
 
 ```sh
 printf '\033]7501;state=working:app=my-agent:progress=40\007'
