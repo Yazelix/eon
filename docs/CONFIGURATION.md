@@ -1917,10 +1917,11 @@ the editor is missing, it fails with `popup-command` and opens nothing.
 - If a window's supervisor dies with a Scrollback popup open, the recovering
   supervisor adopts a still-running editor's snapshot and removes it when
   that terminal ends; the next start of that window's generation removes only
-  snapshots no live editor holds. One whose generation never starts again,
-  for example after an Eon update, stays until you log out on Linux, where
-  the runtime directory is in memory. The macOS fallback under `/tmp` is not
-  in memory, so there it stays until the system clears `/tmp`.
+  snapshots no live editor holds. One whose generation never starts again, for
+  example after an Eon update, stays until its runtime directory is removed.
+  For the default directory on Linux, that is normally after your final login
+  ends. A directory set with `EON_RUNTIME_DIR`, or the fallback in a temporary
+  directory such as `/tmp` on macOS, follows the cleanup of that place.
 - Opening Scrollback reads the history and then starts the editor, each
   within its own deadline. On a machine too loaded to finish both within
   the client's 76-second exchange allowance, the window may report Eon as

@@ -693,6 +693,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   Amended on 2026-12-01 (approved by eon-desk, item 14) by `eon-28737`: continuous Stack fill.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for pickers, sideways pane moves and column close.
   Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: Stop hints name a full typed window.
+  Amended on 2026-12-23 (approved by eon-desk) by `eon-7cf0y.20`: detaching does not promise that terminals outlive a logout.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed hint proof remains open.
 - **Consumer:** One local Eon session user.
@@ -883,10 +884,12 @@ names its socket. CLI JSON names a session `session` and a terminal
     open; where there is no Quit key (eonbase), while the session is
     unavailable, or while it refuses refreshes after a failed Stop, closing the
     window detaches as Alt+Shift+D does. A close request carries no reason, so
-    a desktop that closes each window at logout, such as KDE Plasma, quits an
-    idle window and shows the prompt on a busy one; there, Alt+Shift+D before
-    logging out keeps the terminals. A desktop that ends the session without
-    closing windows first detaches the window as control loss does (VEN-C14).
+    a desktop that closes each window at logout, such as KDE Plasma 6, quits an
+    idle window and shows the prompt on a busy one. A desktop that ends the
+    session without closing windows first detaches the window as control loss
+    does (VEN-C14). Detaching keeps Eon from stopping the terminals. Whether
+    they outlive a logout depends on the system, and Eon does not promise it
+    (EON-C15).
     Each time a full-Eon window detaches this way, its supervisor sends one
     non-activating desktop notification titled "Eon window NAME is still
     running", NAME being the window's EON-C23 name. Its body says how many

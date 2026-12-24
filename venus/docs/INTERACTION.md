@@ -187,8 +187,9 @@ The quit prompt takes the place of an open attention inbox or Shortcuts viewer.
 Without Eon's running-windows summary, while Eon is unreachable, or while it
 refuses refreshes after a failed Stop, a close request detaches as Alt+Shift+D
 does. A close request carries no reason, so a desktop that closes each window
-at logout, such as KDE Plasma, gets the same quit; Alt+Shift+D before logging
-out keeps the terminals there.
+at logout, such as KDE Plasma 6, gets the same quit: an idle window quits and a
+busy one normally asks first. Alt+Shift+D detaches the window without stopping
+its terminals, but logging out can still end them, depending on the system.
 
 On macOS, Command+Q in an unlocked Eon window is a close request.
 Shortcuts lists it beside Option+Shift+Q. Venus clears the key equivalent

@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Corrected advice about logging out: detaching with Alt+Shift+D, or logging
+  out of GNOME or COSMIC, does not guarantee that your terminals outlive the
+  logout. Eon does not stop them, but your system may. Save your work first.
+  Behavior is unchanged (`eon-7cf0y.20`).
 - When the system denies `eon` the Eon socket, the error now says `this process
   may not open the Eon socket at PATH. A sandbox probably blocks it. The window
   may still be running. This request was not sent.` Before, it said `cannot

@@ -248,11 +248,11 @@ notification naming the window and how many terminals still run, with a Quit
 button where the desktop supports notification actions. Quit asks first and
 then stops them. An eonbase window has no Quit, so closing it detaches; so does
 closing a window whose supervisor does not answer, or that failed to stop.
-Logging out detaches the window on a desktop that ends the session without
-closing windows first, such as GNOME or COSMIC. A desktop that closes each
-window at logout, such as KDE Plasma, quits an idle Eon window instead and
-shows the prompt on a busy one; there, press Alt+Shift+D before logging out to
-keep its terminals.
+Alt+Shift+D detaches the window without stopping its terminals, but logging out
+can still end them, depending on your system. Save your work before you log
+out. On KDE Plasma 6, logging out asks Eon to close, so an idle window quits
+and a busy one normally asks first.
+
 Reconnect with:
 
 ```sh
