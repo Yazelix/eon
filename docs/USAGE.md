@@ -2208,8 +2208,10 @@ Antigravity folder trust — and surfaces them as needing input under Alt+G, in
 the agent sidebar, and in the attention inbox, yielding immediately when the
 agent reports any OSC 7501 status record (including idle), or on the next
 visible check (about a second later) once the prompt leaves the screen. Current
-Claude Code asks with "No, exit" selected, while Codex asks in a Git repository it has not trusted with "Trust and continue"
-selected. An agent that starts another waits for
+Claude Code asks about folder trust with "No, exit" selected and about
+`--add-dir` with "No, start without it" selected, while Codex asks in a Git
+repository it has not trusted with "Trust and continue" selected. An agent that
+starts another waits for
 its normal input prompt in `eon pane read` before sending text, `--enter` or
 `--key` (right after launch nothing may be drawn yet, and Enter at Codex's
 prompt trusts the folder), and leaves a trust prompt to you. Agents never grant trust

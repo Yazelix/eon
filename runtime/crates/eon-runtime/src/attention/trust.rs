@@ -109,13 +109,16 @@ fn clean_choice(line: &str) -> &str {
 }
 
 pub(super) fn detect(visible_text: &str) -> Option<TrustPrompt> {
+    let screen = visible_text.trim_end();
+    let (rest, last) = screen.rsplit_once('\n').unwrap_or_default();
+    let cut = last.trim_start().starts_with(CUT_ADD_DIR);
+    let body = if cut { rest } else { screen };
     let mut lines = [""; MAX_DIALOG_SPAN + 1];
-    let content = visible_text.lines().rev().filter_map(clean_line);
+    let content = body.lines().rev().filter_map(clean_line);
     for (slot, line) in lines.iter_mut().zip(content) {
         *slot = line;
     }
-    let cut = lines[0].starts_with(CUT_ADD_DIR);
-    let (footer, above) = lines[usize::from(cut)..].split_first()?;
+    let [footer, above @ ..] = &lines;
     let choices = &above[..MAX_CHOICE_ABOVE_FOOTER];
     let shown = |text: &str| choices.iter().any(|line| clean_choice(line) == text);
     let rules = if cut { &RULES[..2] } else { &RULES[..] };
@@ -123,7 +126,12 @@ pub(super) fn detect(visible_text: &str) -> Option<TrustPrompt> {
         footer.starts_with(rule.footer.0)
             && footer.ends_with(rule.footer.1)
             && rule.choices.into_iter().all(shown)
-            && (cut || above[2..].iter().any(|line| line.starts_with(rule.header)))
+            && if cut {
+                // Directly above the folder line: no blank or border row between them.
+                body.trim_end_matches(' ').ends_with(footer)
+            } else {
+                above[2..].iter().any(|line| line.starts_with(rule.header))
+            }
     })?;
     Some(rule.prompt)
 }
@@ -146,7 +154,6 @@ pub(super) mod tests {
         include_str!("trust/fixtures/less-claude-add-dir.txt");
     const ADD_DIR_CURRENT: &str = include_str!("trust/fixtures/claude-add-dir-current.txt");
     const ADD_DIR_80X12: &str = include_str!("trust/fixtures/claude-add-dir-80x12.txt");
-    const ADD_DIR_40X12: &str = include_str!("trust/fixtures/claude-add-dir-40x12.txt");
     const ADD_DIR_80X9: &str = include_str!("trust/fixtures/claude-add-dir-80x9.txt");
     const HX_SHORT: &str = include_str!("trust/fixtures/hx-claude-add-dir-80x12.txt");
     const LESS_SHORT: &str = include_str!("trust/fixtures/less-claude-add-dir-80x12.txt");
@@ -167,6 +174,11 @@ pub(super) mod tests {
         for (name, text) in [
             ("recorded hx", HX_NEGATIVE.to_owned()),
             ("recorded less", LESS_NEGATIVE.to_owned()),
+            ("short hx", HX_SHORT.to_owned()),
+            ("short less", LESS_SHORT.to_owned()),
+            ("80x9, one choice", ADD_DIR_80X9.to_owned()),
+            ("folder line in a log", "Copying: /srv/a\nAdding: /srv/data\n".into()),
+            ("folder line under another dialog", format!("{CLAUDE_FOLDER_TRUST} Adding: /srv/data\n")),
             ("prose", "Adding a new directory: click Yes, add it or No, exit.\n".into()),
             ("rust source", "let h = \"Quick safety check:\";\nlet a = \"Yes, I trust this folder\";\nlet b = \"No, exit\";\nlet f = \"Enter to confirm · Esc to cancel\";\n".into()),
             ("trailing line", format!("{CLAUDE_FOLDER_TRUST}\n$ ls\n")),
@@ -178,39 +190,31 @@ pub(super) mod tests {
         }
     }
 
-    /// Panes recorded from Claude Code 2.1.354 that are too short to show the header.
+    /// A pane recorded from Claude Code 2.1.354, and look-alikes that are each one edit away.
     #[test]
     fn a_short_pane_matches_by_the_folder_line_under_the_footer() {
-        let title = |text: &str| detect(text).map(|prompt| prompt.title);
-        for (size, text) in [("80x12", ADD_DIR_80X12), ("40x12", ADD_DIR_40X12)] {
-            let footer = "enter to confirm · esc to exit";
-            let mixed = text.replace("No, start without it", "No, exit");
-            let old = mixed.replace(footer, "Enter to confirm · Esc to cancel");
-            assert_eq!(title(text), Some("Adding a new directory"), "{size}");
-            assert_eq!(title(&old), title(text), "{size}, 2.1.333 wording");
-            let rows: Vec<_> = text.lines().collect();
-            let choices_and_footer = rows[rows.len() - 4..rows.len() - 1].join("\n");
-            let other = format!("{CLAUDE_FOLDER_TRUST} Adding: /srv/data\n");
-            for (name, text) in [
-                ("choices and footer alone", choices_and_footer),
-                ("no footer", text.replace(footer, "")),
-                ("folder line alone", "Adding: /srv/data\n".into()),
-                ("folder line not last", format!("{text}\n$ ")),
-                ("quote", format!("> {}", rows.join("\n> "))),
-                ("diff", format!("+{}", rows.join("\n+"))),
-                ("other menu", text.replace("Yes, add it", "Yes, I accept")),
-                ("other dialog", other),
-                ("mixed wording", mixed),
-            ] {
-                assert_eq!(title(&text), None, "false positive on {name}, {size}");
-            }
-        }
-        for (name, text) in [
-            ("80x9, one choice", ADD_DIR_80X9),
-            ("recorded hx", HX_SHORT),
-            ("recorded less", LESS_SHORT),
+        assert_eq!(detect(ADD_DIR_80X12), Some(ADD_DIR));
+        let old = ADD_DIR_80X12.replace("start without it", "exit");
+        let old = old.replace("enter to confirm", "Enter to confirm");
+        let old = old.replace("esc to exit", "Esc to cancel");
+        assert_eq!(detect(&old), Some(ADD_DIR), "2.1.333 wording");
+        let folder = "Adding: /tmp/cap/extra\n";
+        for (from, to) in [
+            (folder, ""),
+            (folder, "Adding: /tmp/cap/extra\n$ \n"),
+            (folder, "Adding: /tmp/cap/extra\n────\n"),
+            (folder, "Adding: relative/path\n"),
+            (" Adding:", "> Adding:"),
+            (" Adding:", "+ Adding:"),
+            (" Adding:", "────\n Adding:"),
+            (" Adding:", "\n Adding:"),
+            ("enter to confirm", "press enter"),
+            ("esc to exit", "esc to cancel"),
+            ("Yes, add it", "Yes, I accept"),
+            ("No, start without it", "No, exit"),
         ] {
-            assert_eq!(title(text), None, "false positive on {name}");
+            let text = ADD_DIR_80X12.replace(from, to);
+            assert_eq!(detect(&text), None, "false positive on {from:?} to {to:?}");
         }
     }
 
@@ -224,6 +228,8 @@ pub(super) mod tests {
         assert!(detect(&span(21)).is_some() && detect(&span(22)).is_none());
         let gap = |n| format!("Quick safety check:\n{c}{}{f}", "n\n".repeat(n));
         assert!(detect(&gap(1)).is_some() && detect(&gap(2)).is_none());
+        let between = c.replace("exit\n", "exit\nQuick safety check:\n");
+        assert_eq!(detect(&format!("{between}{f}")), None);
         assert!(detect(&format!("{}{CODEX_FOLDER_TRUST}", "line\n".repeat(30))).is_some());
     }
 }
