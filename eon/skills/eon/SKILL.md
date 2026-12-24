@@ -324,6 +324,40 @@ Under Codex's shared background daemon, your commands carry the `EON_TERMINAL`
 of the terminal that started it, or none, so `caller` may name another pane or
 be null; Codex in Eon needs `codex --no-daemon`.
 
+## Hand yourself off
+
+Do this only when the person or the project's rules ask for it. You start a
+successor in a new pane and stay until it works.
+
+1. Write a brief to a file: the goal, what is done, what is open, decisions that
+   wait for the person, jobs that still run, and your own conversation ID if you
+   know it. Leave passwords and keys out. Check it with `test -s /ABS/FILE`.
+2. Start the successor as your last piece of work. For Codex, put
+   `codex --no-daemon` in place of `claude`:
+   ```sh
+   eon pane create --no-focus --json -- claude "Read /ABS/FILE and continue from it."
+   ```
+   Repeat the options you were started with, and tell the person which ones you
+   do not know. The pane starts in the tab's directory. For another folder, run:
+   ```sh
+   eon pane create --no-focus --json -- sh -c 'cd "$1" && exec claude "$2"' sh /ABS/DIR "Read /ABS/FILE and continue from it."
+   ```
+3. Read `created.pane`, then look at that pane in `eon session --json` for up to
+   a minute. `working` means that a turn started, not that the brief was
+   understood. If the pane is gone, tell the person. You still have the work.
+   If it shows `needs-input`, or no `working` by then, tell the person and wait,
+   because it may still start. Never answer a trust question.
+4. Once it works, tell the person the new pane ID and end your turn. Do no more
+   of this work, because two agents would then change the same files. Your pane
+   stays open until the person closes it.
+
+On Linux with an agent configuration, `eon agent launch --pane --name NAME /ABS/FILE`
+does steps 2 and 3 and keeps your folder. If your sandbox blocks the Eon socket,
+as Codex's default does, ask the person to start the successor.
+
+Do not send `/clear` and a prompt to your own terminal. The prompt can reach the
+old conversation first, and the text can land behind something the person typed.
+
 ## Windows
 
 `eon window ls --json` lists running Eon windows. Use `(id, generation)` to

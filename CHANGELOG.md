@@ -35,6 +35,9 @@ names the old key and its replacement.
   popup. Otherwise it exits 1 with `no-agent` and sends nothing, so a message for
   an agent that has ended does not run in its shell. Without the option nothing
   changes ([limits](docs/USAGE.md#sending-to-a-terminal), EON-C36, `eon-t8uh9`).
+- `eon --skill` and the user guide now say how an agent hands its work to a
+  successor in a new pane ([steps](docs/USAGE.md#handing-work-to-a-new-agent),
+  `eon-eon-agent-lr8sx.41`).
 - `eon agent launch --pane` (experimental, Linux only) opens an agent in any
   tab: name one with `--tab TAB`, or give neither `--tab` nor `--project` to use
   your own tab. `eon agent --help` now lists it (EON-C40,

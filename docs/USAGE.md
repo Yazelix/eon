@@ -2252,6 +2252,49 @@ to keep it. Other variables the agent's shell set, such as
 supervisor started after you update Eon removes these names; detaching and
 reattaching a window, or recovering it, keeps the old environment.
 
+### Handing work to a new agent
+
+When an agent's conversation gets too long, it can hand its work to a successor
+in a new pane. Tell it "Read `eon --skill` and hand yourself off." The old agent
+stays, so you still have it if the start fails. To do the steps yourself:
+
+1. Have the old agent write a brief to a file: the goal, what is done, what is
+   open, decisions that wait for you, jobs that still run, and its conversation
+   ID (`CLAUDE_CODE_SESSION_ID` in the commands Claude Code runs). Keep passwords
+   and keys out. `test -s /ABS/FILE` fails if the file is missing or empty.
+2. Start the successor from a terminal in the same tab. For Codex, put
+   `codex --no-daemon` in place of `claude`:
+
+   ```sh
+   eon pane create --no-focus --json -- claude "Read /ABS/FILE and continue from it."
+   ```
+
+   It starts in the tab's directory. To use another folder:
+
+   ```sh
+   eon pane create --no-focus --json -- sh -c 'cd "$1" && exec claude "$2"' sh /ABS/DIR "Read /ABS/FILE and continue from it."
+   ```
+
+3. The reply names the new pane in `created.pane`. Look for `working` at that
+   pane in `eon session --json`, for up to a minute. If the new agent asks
+   whether to trust the folder, only you can answer. It starts after that.
+4. Let the old agent stop, so that two agents do not change the same files. Close
+   its pane when you no longer need it. The successor keeps running.
+
+On Linux with an [agent configuration](CONFIGURATION.md#agent-commands),
+[`eon agent launch --pane --name NAME /ABS/FILE`](#opening-an-agent-in-a-tab)
+starts the successor in your current folder and waits for `working`.
+
+These steps are for Claude Code and Codex. `working` means that a turn started.
+Eon does not check that the brief was understood or that the conversation is new.
+The successor starts with the program's defaults, so repeat options such as the
+model. Codex's default sandbox blocks the Eon socket, so you may have to start a
+Codex agent's successor yourself. An agent in the Agent popup continues in a pane.
+
+Do not have an agent send `/clear` and a prompt to its own terminal. The prompt
+can reach the old conversation first, and the text can land behind something you
+have typed but not sent.
+
 ### Accelerando glyphs
 
 In Eon's native terminal, `eon anima accelerando` shows the 8,192-glyph alien
