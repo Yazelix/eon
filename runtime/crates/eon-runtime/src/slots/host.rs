@@ -6,13 +6,14 @@ use std::{collections::BTreeSet, fs::File, io, io::Read, path::Path, time::Durat
 
 // `stat` grows with CPUs and interrupts; the other files stay far smaller.
 const MAX_PROC_BYTES: u64 = 4 * 1024 * 1024;
-/// The largest `ClearSpan` as a state field, reserved at enqueue so a full queue can still write it.
+/// Room for the largest `ClearSpan` as a state field and the mark after it, reserved at enqueue.
 pub(super) const CLEAR_SPAN_HEADROOM: usize = 320;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sample {
-    /// Boot clock, so a wall-clock change cannot shorten the interval.
+    /// Boot clock before and after the files: a wall-clock change cannot shorten the interval.
     pub(super) at_ms: u64,
+    pub(super) done_ms: u64,
     /// One-minute average: it decays for a minute or more after work ends and names no job.
     pub(super) load: f64,
     pub(super) cpus: u32,
@@ -29,19 +30,22 @@ impl Sample {
         proc: &Path,
         clock: impl Fn() -> io::Result<Duration>,
     ) -> Result<Self, String> {
-        let now = || clock().map_err(|e| format!("boot clock: {e}"));
-        let at = now()?;
+        let ms = |time: Duration| time.as_millis() as u64;
+        let now = || clock().map(ms).map_err(|e| format!("boot clock: {e}"));
+        let at_ms = now()?;
         let (total_kib, available_kib) = observe(proc, "meminfo", parse_memory)?;
+        // The fields are read in this order, the clock last.
         let sample = Self {
-            at_ms: at.as_millis() as u64,
+            at_ms,
             load: observe(proc, "loadavg", parse_load)?,
             cpus: observe(proc, "stat", parse_cpus)?,
             total_kib,
             available_kib,
             memory_pressure: observe(proc, "pressure/memory", parse_pressure)?,
             io_pressure: observe(proc, "pressure/io", parse_pressure)?,
+            done_ms: now()?,
         };
-        let fresh = (at..=at + ADMISSION_LOCK_TIMEOUT).contains(&now()?);
+        let fresh = (at_ms..=at_ms + ms(ADMISSION_LOCK_TIMEOUT)).contains(&sample.done_ms);
         fresh.then_some(sample).ok_or("host sample stalled".into())
     }
 
@@ -49,11 +53,11 @@ impl Sample {
     pub(super) fn over_limits(&self, p: &SlotPolicy) -> Vec<&'static str> {
         let percent = self.available_kib as f64 * 100.0 / self.total_kib as f64;
         let floor_kib = p.min_available_memory_mib.saturating_mul(1024);
-        // The product can round up past a load that is on the limit; the kernel reports hundredths.
-        let load_limit = p.max_load_per_cpu * f64::from(self.cpus) - 1e-6;
+        // One division of the kernel's whole hundredths rounds as the limit's decimal text does.
+        let load_per_cpu = (self.load * 100.0).round() / (100.0 * f64::from(self.cpus));
         let pressed = self.memory_pressure >= p.max_memory_pressure_percent;
         let clear = [
-            ("load", self.load < load_limit),
+            ("load", load_per_cpu < p.max_load_per_cpu),
             ("memory_percent", percent >= p.min_available_memory_percent),
             ("memory_floor", self.available_kib >= floor_kib),
             ("memory_pressure", !pressed),
@@ -106,12 +110,14 @@ pub(super) fn judge(
             && gap_ms.is_some_and(|gap| gap <= gap_s.saturating_mul(1000))
     };
     let last = last.filter(unbroken);
-    let since_ms = last.map_or(sample.at_ms, |last| last.since_ms);
-    let clear = sample.at_ms - since_ms >= policy.guard_clear_seconds.saturating_mul(1000);
+    // From the end of the first sample to the start of this one: only that time is known clear.
+    let since_ms = last.map_or(sample.done_ms, |last| last.since_ms);
+    let clear_ms = sample.at_ms.saturating_sub(since_ms);
+    let clear = clear_ms >= policy.guard_clear_seconds.saturating_mul(1000);
     let span = ClearSpan {
         boot_id: boot_id.into(),
         since_ms,
-        seen_ms: sample.at_ms,
+        seen_ms: sample.done_ms,
         limits,
     };
     ([Gate::Held, Gate::Clear][usize::from(clear)], Some(span))
@@ -125,25 +131,41 @@ fn observe<T>(proc: &Path, name: &str, parse: fn(&str) -> Option<T>) -> Result<T
     if text.len() as u64 > MAX_PROC_BYTES {
         return Err(err(&path, "too large"));
     }
-    parse(&text).ok_or_else(|| err(&path, "malformed"))
+    // Without its last newline the file was cut.
+    let whole = text.strip_suffix('\n').and_then(parse);
+    whole.ok_or_else(|| err(&path, "malformed"))
 }
 
+/// What follows `key` on the only line that starts with it.
+fn record<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut found = text.lines().filter_map(|line| line.strip_prefix(key));
+    found.next().filter(|_| found.next().is_none())
+}
+
+/// Digits and a point, without the exponents, signs and names that Rust reads too.
 fn number(text: &str) -> Option<f64> {
-    let value = text.parse::<f64>().ok()?;
-    (value.is_finite() && value >= 0.0).then_some(value)
+    let plain = text.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    text.parse().ok().filter(|n: &f64| plain && n.is_finite())
 }
 
 fn parse_load(text: &str) -> Option<f64> {
-    let fields: Vec<_> = text.split_whitespace().map(number).collect();
-    matches!(fields[..], [_, Some(_), Some(_), None, Some(_)]).then(|| fields[0])?
+    let mut fields = record(text, "")?.split(' ');
+    let mut next = || number(fields.next()?);
+    let (load, _five, _fifteen) = (next()?, next()?, next()?);
+    let (running, total) = fields.next()?.split_once('/')?;
+    let mut counts = [running, total, fields.next()?].into_iter();
+    let whole = counts.all(|count| count.parse::<u64>().is_ok()) && fields.next().is_none();
+    whole.then_some(load)
 }
 
 /// Online CPUs of the host; `available_parallelism` would follow this process's affinity.
 fn parse_cpus(text: &str) -> Option<u32> {
     let mut cpus = BTreeSet::new();
-    for line in text.lines().filter_map(|line| line.strip_prefix("cpu")) {
-        let id = line.split(' ').next()?;
-        if !id.is_empty() && !cpus.insert(id.parse::<u32>().ok()?) {
+    let lines = text.lines().filter_map(|line| line.strip_prefix("cpu"));
+    // The line of all CPUs has a space here. Each other one holds its number and ten counters.
+    for line in lines.filter(|line| !line.starts_with(' ')) {
+        let fields: Option<Vec<u64>> = line.split(' ').map(|field| field.parse().ok()).collect();
+        if !fields.is_some_and(|fields| fields.len() > 10 && cpus.insert(fields[0])) {
             return None;
         }
     }
@@ -151,17 +173,16 @@ fn parse_cpus(text: &str) -> Option<u32> {
 }
 
 fn parse_memory(text: &str) -> Option<(u64, u64)> {
-    let kib = |key: &str| {
-        let field = text.lines().find_map(|line| line.strip_prefix(key))?;
-        field.trim().strip_suffix(" kB")?.parse::<u64>().ok()
+    let kib = |key| {
+        let field = record(text, key)?.strip_prefix(':')?.strip_suffix(" kB")?;
+        field.trim_start().parse::<u64>().ok()
     };
-    let (total, available) = (kib("MemTotal:")?, kib("MemAvailable:")?);
+    let (total, available) = (kib("MemTotal")?, kib("MemAvailable")?);
     (total > 0 && available <= total).then_some((total, available))
 }
 
 fn parse_pressure(text: &str) -> Option<f64> {
-    let some = text.lines().find_map(|line| line.strip_prefix("some "))?;
-    let mut fields = some.split(' ');
+    let mut fields = record(text, "some")?.strip_prefix(' ')?.split(' ');
     let mut next = |key: &str| number(fields.next()?.strip_prefix(key)?);
     let average = next("avg10=").filter(|average| *average <= 100.0)?;
     let _rest = (next("avg60=")?, next("avg300=")?, next("total=")?);
@@ -179,6 +200,7 @@ pub(super) mod tests {
     pub(in crate::slots) fn calm(at_ms: u64) -> Sample {
         Sample {
             at_ms,
+            done_ms: at_ms,
             load: 1.0,
             cpus: 16,
             total_kib: 40 * GIB,
@@ -203,6 +225,9 @@ pub(super) mod tests {
             "MemTotal: 0 kB\nMemAvailable: 0 kB",
             "MemTotal: 4 kB\nMemAvailable: 5 kB",
             "MemTotal: 9 MB\nMemAvailable: 5 MB",
+            "MemTotal: 9 kB\nMemTotal: 9 kB\nMemAvailable: 5 kB",
+            "MemTotal: 9 kB\nMemAvailable: 5 kB\nMemAvailable",
+            "MemTotal: 9 kB\nMemAvailable: 5",
         ];
         let bad_psi = [
             "full avg10=0 avg60=0 avg300=0 total=0",
@@ -213,9 +238,24 @@ pub(super) mod tests {
             "some avg10=0 avg10=77 avg300=0 total=0",
             "some avg10=0 avg60=0 avg300=0 total=x",
             "some avg10=0 avg60=0 avg300=0 total=0 avg10=77",
+            "some avg10=0 avg60=0 avg300=0 total=0\nsome avg10=77 avg60=0 avg300=0 total=0",
+            "some avg10=0 avg60=0 avg300=0 total=0\nsome",
         ];
-        let bad_load = ["1", "nan 1 1 / 1", "inf 1 1 / 1", "-1 1 1 / 1", "1 x 1 / 1"];
-        let bad_stat = ["cpu  9 0\nintr 7", "cpu0 4\ncpu0 4", "cpux 4"];
+        let bad_load = [
+            &["nan 1 1 1/1 1", "inf 1 1 1/1 1", "-1 1 1 1/1 1"][..],
+            &["1e-9 1 1 1/1 1", "1 x 1 1/1 1", "1 1 1 garbage 1"],
+            &["1 1 1 1/x 1", "1", "1 1 1 1/1", "1 1 1 1/1 1 1"],
+            &["1 1 1 1/1 1\n9 9 9 1/1 1"],
+        ]
+        .concat();
+        let bad_stat = [
+            "cpu  9 0 5 80 0 0 0 0 0 0\nintr 7",
+            "cpu0 4 0 2 40 0 0 0 0 0 0\ncpu0 4 0 2 40 0 0 0 0 0 0",
+            "cpux 4 0 2 40 0 0 0 0 0 0",
+            "cpu0 4 0 2 40 0 0 0 0 0 0\ncpu1",
+            "cpu0 4 0 2 40 0 0 0 0 0",
+            "cpu0 4 0 2 40 0 0 0 0 0 x",
+        ];
         let files: [(&str, &str, &[&str]); 5] = [
             ("loadavg", load, &bad_load),
             ("stat", stat, &bad_stat),
@@ -227,14 +267,15 @@ pub(super) mod tests {
             fs::write(root.join(name), text).unwrap();
         }
         // The clock stands at 0 for the first reading and at `stall` for the second.
-        for (stall, fresh) in [(2_000, true), (2_001, false)] {
+        for (stall, times) in [(2_000, Some((0, 2_000))), (2_001, None)] {
             let clock = std::cell::Cell::new(0);
             let read = Sample::read(&root, || Ok(Duration::from_millis(clock.replace(stall))));
-            assert_eq!(read.is_ok(), fresh, "{stall}");
+            assert_eq!(read.ok().map(|s| (s.at_ms, s.done_ms)), times);
         }
         let read = Sample::read(&root, crate::platform::boot_time).unwrap();
         let expected = Sample {
             at_ms: read.at_ms,
+            done_ms: read.done_ms,
             load: 2.8,
             cpus: 2,
             total_kib: 32_560_008,
@@ -250,7 +291,9 @@ pub(super) mod tests {
         let oversized = " ".repeat(MAX_PROC_BYTES as usize + 1);
         for (name, text, malformed) in files {
             let path = root.join(name);
-            for broken in malformed.iter().chain(&[""]) {
+            // Without its last newline the good text is a cut file.
+            let cut = ["".into(), "\n".into(), text.trim_end().into()];
+            for broken in malformed.iter().map(|row| format!("{row}\n")).chain(cut) {
                 fs::write(&path, broken).unwrap();
                 refuses(name, "malformed");
             }
@@ -294,10 +337,12 @@ pub(super) mod tests {
                 assert_eq!(sample.over_limits(&policy), expected, "{code} {value}");
             }
         }
-        // As a product this limit is 7.5600000000000005.
-        let (mut policy, mut sample) = (policy, calm(1));
-        (policy.max_load_per_cpu, sample.cpus, sample.load) = (0.63, 12, 7.56);
-        assert_eq!(sample.over_limits(&policy), ["load"]);
+        // As a product the first limit is 7.5600000000000005. An idle host is below any limit.
+        for (limit, load, expected) in [(0.63, 7.56, vec!["load"]), (0.000_000_01, 0.0, vec![])] {
+            let (mut policy, mut sample) = (policy.clone(), calm(1));
+            (policy.max_load_per_cpu, sample.cpus, sample.load) = (limit, 12, load);
+            assert_eq!(sample.over_limits(&policy), expected, "{limit}");
+        }
     }
 
     #[test]
@@ -309,6 +354,15 @@ pub(super) mod tests {
         let (third, span) = at(20_000, span.as_ref());
         assert_eq!([first, second, third], [Gate::Held; 3]);
         let last = span.unwrap();
+        // Samples of 2 s: at 21 s the host is known clear for 18 s, from the end of the first one.
+        let mut span = None;
+        for (second, clear) in [(1, false), (11, false), (21, false), (31, true)] {
+            let mut slow = calm(second * 1_000);
+            slow.done_ms += 2_000;
+            let judged = judge(Some(&slow), &policy, "boot", span.as_ref());
+            assert_eq!(judged.0 == Gate::Clear, clear, "{second}");
+            span = judged.1;
+        }
         let resumed = |last: &ClearSpan, policy: &SlotPolicy, sample: &Sample| {
             let (gate, span) = judge(Some(sample), policy, "boot", Some(last));
             assert_eq!(span.as_ref().unwrap().seen_ms, 21_000);
@@ -367,6 +421,6 @@ pub(super) mod tests {
             limits: [1.234_567_890_123_456_7e-308; 6],
         };
         let field = format!(",\"clear\":{}", serde_json::to_string(&largest).unwrap());
-        assert!(field.len() <= CLEAR_SPAN_HEADROOM, "{}", field.len());
+        assert!(field.len() < CLEAR_SPAN_HEADROOM, "{}", field.len());
     }
 }

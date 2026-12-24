@@ -15,8 +15,9 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     ops::Bound,
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 mod host;
@@ -631,13 +632,20 @@ impl HostPaths {
             st.queue.apply(Input::WrapperLost(s), NO_OBS);
         }
         self.reclaim_dead(&mut st, &boot, Some(t.0), &mut dirty, on)?;
-        let guard = obs.policy.map_or(Gate::Unknown, |policy| {
-            let (gate, clear) =
-                host::judge(sample().ok().as_ref(), policy, &boot, st.clear.as_ref());
-            dirty |= clear != st.clear;
-            st.clear = clear;
-            gate
-        });
+        let (path, mut guard) = (self.state.join("queue.json"), Gate::Unknown);
+        if let Ok(policy) = obs.policy {
+            if st.clear.is_some() {
+                // A load drops the span of a file that ends in a newline, so an attempt lost before
+                // its publication ends the span, for one byte per poll. EON-C43's atomic writes hold:
+                // the byte is there or not, the JSON is the same, new content comes by rename.
+                let file = lock_file(&path, Access::Write, Instant::now())?.ok_or("queue busy")?;
+                let end = file.metadata().map_err(|e| err(&path, e))?.len();
+                file.write_all_at(b"\n", end).map_err(|e| err(&path, e))?;
+            }
+            let last = st.clear.take();
+            (guard, st.clear) = host::judge(sample().ok().as_ref(), policy, &boot, last.as_ref());
+            dirty |= last.is_some() || st.clear.is_some();
+        }
         let obs = Observations { guard, ..obs };
         let (cap, mut next) = (obs.policy.map(|p| p.count), st.queue.clone());
         let grant = match next.apply(Input::TryGrant, obs) {
@@ -655,14 +663,7 @@ impl HostPaths {
             Effect::Held(reason) => Grant::Held(reason),
             _ => return Err("unexpected grant effect".into()),
         };
-        let path = self.state.join("queue.json");
-        // The old span must not outlive a busy sample that was seen here but not written.
-        let date_back = |_: &String| {
-            let _ = File::open(&path).and_then(|file| file.set_modified(SystemTime::UNIX_EPOCH));
-        };
-        if dirty
-            && let Err(e) = publish(&path, &encode_state(&st, false)?).inspect_err(date_back)?
-        {
+        if dirty && let Err(e) = publish(&path, &encode_state(&st, false)?)? {
             return match grant {
                 Grant::Granted(slot, lock) => Ok(Grant::Unsynced(slot, lock, e)),
                 _ => Err(e),
@@ -844,9 +845,8 @@ impl HostPaths {
                     return Err(format!("unsupported slot state version {}", hdr.version));
                 }
                 let mut st: PersistedState = serde_json::from_slice(&bytes).map_err(bad)?;
-                // `try_grant` dates the file back when it could not write what it saw of the host.
-                let dated = fs::metadata(s.join("queue.json")).and_then(|meta| meta.modified());
-                st.clear = (st.clear).filter(|_| dated.is_ok_and(|at| at > SystemTime::UNIX_EPOCH));
+                // The mark of `try_grant`: that attempt never wrote what it saw of the host.
+                st.clear = st.clear.filter(|_| !bytes.ends_with(b"\n"));
                 let mut used = BTreeSet::new();
                 if st.queue.last_sequence == 0
                     || !st.queue.tickets.iter().all(|(&seq, t)| {
@@ -921,7 +921,8 @@ impl HostPaths {
 
 fn encode_state(st: &PersistedState, reserve: bool) -> Result<Vec<u8>, String> {
     let bytes = serde_json::to_vec(st).map_err(|e| format!("slot state: {e}"))?;
-    let mut need = bytes.len() + usize::from(reserve) * host::CLEAR_SPAN_HEADROOM;
+    // Every file leaves room for the one byte that `try_grant` appends.
+    let mut need = bytes.len() + [1, host::CLEAR_SPAN_HEADROOM][usize::from(reserve)];
     for t in st.queue.tickets.values().filter(|_| reserve) {
         need = need.saturating_add(match t.phase {
             Phase::Queued => QUEUED_HEADROOM,
@@ -1347,7 +1348,12 @@ max_seconds = 1000";
     }
 
     /// One attempt of a waiter under the default policy with one slot.
-    fn guarded(p: &HostPaths, t: &TicketHandle, sample: R<Sample>) -> R<Grant> {
+    fn guarded_by(
+        p: &HostPaths,
+        t: &TicketHandle,
+        sample: impl FnOnce() -> R<Sample>,
+        publish: Publish,
+    ) -> R<Grant> {
         let mut pol = crate::fixtures::inputs().slot_policy;
         pol.count = 1;
         let obs = Observations {
@@ -1355,11 +1361,15 @@ max_seconds = 1000";
             policy: Ok(&pol),
             ..NO_OBS
         };
+        p.try_grant(t, obs, sample, |_| {}, publish)
+    }
+
+    fn guarded(p: &HostPaths, t: &TicketHandle, sample: R<Sample>) -> R<Grant> {
         let sample = || {
             assert!(locked(&p.state.join("admission.lock")));
             sample
         };
-        p.try_grant(t, obs, sample, |_| {}, private_file::publish_outcome)
+        guarded_by(p, t, sample, private_file::publish_outcome)
     }
 
     fn held(p: &HostPaths, t: &TicketHandle, sample: R<Sample>) -> Option<HoldReason> {
@@ -1638,6 +1648,8 @@ max_seconds = 1000";
             (&t1, Ok(busy(1_000)), &wait, false),
             (&t1, Ok(calm(2_000)), &wait, true),
             (&t1, Ok(calm(12_000)), &wait, true),
+            // An equal span is written again too, or its file would stay marked as not valid.
+            (&t1, Ok(calm(12_000)), &wait, true),
             (&t1, Err("no PSI".into()), &unknown, false),
             (&t1, Ok(calm(22_000)), &wait, true),
             (&t1, Ok(busy(32_000)), &wait, false),
@@ -1667,22 +1679,40 @@ max_seconds = 1000";
 
     #[test]
     fn an_overload_that_could_not_be_written_still_ends_the_interval() {
-        let root = TempDir::new();
-        let p = HostPaths::in_test_home(root.join("home"));
-        let (t1, t2) = (enq(&p, "a", 1), enq(&p, "b", 1));
-        for at_ms in [1_000, 11_000] {
-            assert!(held(&p, &t1, Ok(calm(at_ms))).is_some());
+        let (root, write) = (TempDir::new(), private_file::publish_outcome as Publish);
+        let lost: Publish = |_, _| std::panic::resume_unwind(Box::new("process lost"));
+        for (fault, publish) in [("lost", lost), ("disk", write), ("FIFO", write)] {
+            let p = HostPaths::in_test_home(root.join(fault));
+            let [queue, temporary, admission, aside] =
+                ["queue.json", ".queue.json.tmp", "admission.lock", "old"].map(|f| p.state.join(f));
+            let (t1, t2) = (enq(&p, "a", 1), enq(&p, "b", 1));
+            for at_ms in [1_000, 11_000] {
+                assert!(held(&p, &t1, Ok(calm(at_ms))).is_some());
+            }
+            // Without the mark there is no sample, so nothing can be lost.
+            let lock = lock_file(&queue, Access::Write, Instant::now()).unwrap();
+            assert!(guarded_by(&p, &t1, || panic!("sampled"), write).is_err());
+            drop(lock);
+            let mut busy = calm(16_000);
+            busy.load = 12.0;
+            let sample = || {
+                if fault == "disk" {
+                    fs::create_dir(&temporary).unwrap();
+                } else if fault == "FIFO" {
+                    fs::rename(&queue, &aside).unwrap();
+                    crate::fixtures::make_fifo(&queue);
+                }
+                Ok(busy)
+            };
+            let attempt = std::panic::AssertUnwindSafe(|| guarded_by(&p, &t1, sample, publish));
+            let written = matches!(std::panic::catch_unwind(attempt), Ok(Ok(_)));
+            assert!(!written && !locked(&admission), "{fault}");
+            let _ = (fs::remove_dir(&temporary), fs::rename(&aside, &queue));
+            // Another write in between must not make the old span good again.
+            can(&p, enq(&p, "c", 1)).unwrap();
+            let next = held(&p, &t2, Ok(calm(21_000)));
+            assert_eq!(next, Some(HoldReason::GuardHeld), "{fault}");
         }
-        let temporary = p.state.join(".queue.json.tmp");
-        fs::create_dir(&temporary).unwrap();
-        let mut busy = calm(16_000);
-        busy.load = 12.0;
-        assert!(guarded(&p, &t1, Ok(busy)).is_err());
-        fs::remove_dir(&temporary).unwrap();
-        // Another write in between must not make the old span good again.
-        can(&p, enq(&p, "c", 1)).unwrap();
-        let next = held(&p, &t2, Ok(calm(21_000)));
-        assert_eq!(next, Some(HoldReason::GuardHeld));
     }
 
     #[test]
@@ -1953,6 +1983,20 @@ max_seconds = 1000";
         let rec = enq(&p, "recovered-saturated", 200);
         assert!(!sat.queue.tickets.keys().any(has));
         take(&p, rec, 201);
+        // The largest file that can be written takes one mark, however many attempts are lost.
+        let t = enq(&p, "", 202);
+        assert!(held(&p, &t, Ok(calm(1))).is_some());
+        let mut full = load(&p, true).unwrap();
+        let room = MAX_STATE_BYTES - fs::read(&qp).unwrap().len();
+        for (size, fits) in [(room, false), (room - 1, true)] {
+            full.queue.tickets.get_mut(&t.0).unwrap().meta.project = "a".repeat(size);
+            assert_eq!(p.publish_state(&full).is_ok(), fits);
+        }
+        for _ in 0..2 {
+            assert!(guarded_by(&p, &t, || Ok(calm(2)), |_, _| Err("lost".into())).is_err());
+            assert_eq!(fs::read(&qp).unwrap().len(), MAX_STATE_BYTES);
+            assert!(load(&p, true).unwrap().clear.is_none());
+        }
         let cf = HostPaths::in_test_home(root.join("cleanup-fail"));
         drop(enq(&cf, "dead", 1));
         let mut dst = load(&cf, true).unwrap();
