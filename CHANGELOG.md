@@ -51,7 +51,8 @@ names the old key and its replacement.
     excluded account could be used.
 - `eon agent launch` and `eon agent run` refuse an empty or blank prompt file with
   exit 2 instead of starting an agent without a task (EON-C40,
-  `eon-eon-agent-lr8sx.50`, `eon-eon-agent-lr8sx.51`).
+  `eon-eon-agent-lr8sx.50`, `eon-eon-agent-lr8sx.51`). `run` also refuses one over
+  1 MiB with exit 2 (`eon-eon-agent-lr8sx.52`).
 - The Agent popup starts Claude Code in a new session instead of its
   `claude --resume` picker, which was empty in a folder with no history and
   closed the popup on Esc. Type `/resume` in Claude to open an earlier session.

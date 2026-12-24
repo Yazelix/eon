@@ -149,8 +149,10 @@ or `--only` backend, no enabled backend serving the role, the options or the
 folder); 2 for invalid input/config; 1 for operational error.
 
 `run` defaults to `--role implement` and uses the selected backend's headless
-argv with the project's role overlay. Use a file for `--brief` and a duration
-such as `300m` for `--timeout`. The timeout starts when the child spawns.
+argv with the project's role overlay. Use a file of at most 1 MiB for `--brief`
+and a duration such as `300m` for `--timeout`. A larger brief exits 2 before any
+quota is read, and the file must not change while the run waits. The timeout
+starts when the child spawns.
 Stdout emits a `started` JSON line after registration and a `finished` line
 after cleanup and the final record write. Both name the run and its private log
 and report paths. The finished line adds `outcome` and `exit_code`. Provider

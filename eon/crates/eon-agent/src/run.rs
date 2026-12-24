@@ -10,7 +10,7 @@ use crate::projects;
 use crate::session::{self, SCHEMA, Session};
 use crate::{decision, readings, wait};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, ErrorKind, Seek, Write};
+use std::io::{Read, Seek, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -32,6 +32,8 @@ const PHASES: Phases = Phases {
 };
 /// The longest `--timeout`: 30 days.
 const MAX_TIMEOUT: u64 = 30 * 24 * 3600;
+/// The largest brief, in bytes: 1 MiB, a bound of EON-C40 and no setting.
+const MAX_BRIEF: u64 = 1 << 20;
 /// Exit status when rota cannot confirm that the run's processes ended.
 const ABANDONED: u8 = 125;
 /// The longest rota waits for the start-up check.
@@ -570,6 +572,15 @@ struct Prepared {
     add_dirs: Vec<PathBuf>,
 }
 
+/// All bytes of `file`, or None when it holds more than `limit`. Leaves the file at its start.
+/// Counts what it reads: a file in /proc can state size 0 and hold more.
+fn read_within(mut file: &File, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    let read = file.take(limit + 1).read_to_end(&mut bytes)?;
+    file.rewind()?;
+    Ok((read as u64 <= limit).then_some(bytes))
+}
+
 fn prepare(options: &RunOptions) -> Result<Prepared, Failure> {
     let input = |what: &str, e: std::io::Error| (2, format!("cannot use {what}: {e}"));
     let brief = fs::canonicalize(&options.brief).map_err(|e| input("brief file", e))?;
@@ -577,12 +588,12 @@ fn prepare(options: &RunOptions) -> Result<Prepared, Failure> {
         return Err((2, "brief must be a file".into()));
     }
     let brief_file = File::open(&brief).map_err(|e| input("brief file", e))?;
-    // Holds one line at a time, up to the first with text. A line that is not UTF-8 is text.
-    let mut lines = BufReader::new(&brief_file).lines();
-    match lines.find(|line| !matches!(line, Ok(line) if line.trim().is_empty())) {
-        None => return Err((2, "prompt file is empty".into())),
-        Some(Err(e)) if e.kind() != ErrorKind::InvalidData => return Err(input("brief file", e)),
-        _ => (&brief_file).rewind().map_err(|e| input("brief file", e))?,
+    let read = read_within(&brief_file, MAX_BRIEF);
+    let Some(text) = read.map_err(|e| input("brief file", e))? else {
+        return Err((2, "brief must be at most 1 MiB".into()));
+    };
+    if str::from_utf8(&text).is_ok_and(|text| text.trim().is_empty()) {
+        return Err((2, "prompt file is empty".into()));
     }
     let cwd = match &options.cwd {
         Some(dir) => fs::canonicalize(dir).map_err(|e| input("--cwd", e))?,
@@ -994,13 +1005,19 @@ mod tests {
         let options = |b: &str| parse(&args(&format!("--brief {b} --name n --timeout 5"))).unwrap();
         let file = tempfile::NamedTempFile::new().unwrap();
         let path = file.path().to_str().unwrap();
-        for brief in [&b" \n\tBRIEF\n\n"[..], b" \n\xff\n"] {
+        let largest = vec![b'x'; 1 << 20];
+        for brief in [&b" \n\tBRIEF\n\n"[..], b" \n\xff\n", &largest] {
             fs::write(path, brief).unwrap();
-            let opened = prepare(&options(path)).ok().unwrap().brief_file;
-            assert_eq!(BufReader::new(opened).fill_buf().unwrap(), brief);
+            let mut opened = prepare(&options(path)).ok().unwrap().brief_file;
+            let mut read = Vec::new();
+            opened.read_to_end(&mut read).unwrap();
+            assert!(read == brief, "{} of {} bytes", read.len(), brief.len());
         }
         let (code, message) = prepare(&options("/proc/self/mem")).err().unwrap(); // reads fail
         assert!(code == 2 && message.starts_with("cannot use brief file: "));
+        let status = File::open("/proc/self/status").unwrap();
+        assert_eq!(status.metadata().unwrap().len(), 0);
+        assert_eq!(read_within(&status, 16).unwrap(), None);
     }
     #[test]
     fn run_arguments() {

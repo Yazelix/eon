@@ -112,7 +112,8 @@ configuration exits 2 and operational failure 1.
 It checks guards, account checks, quota limits and caps like
 `launch`, with no fallback, then runs the backend's `run` command for the role
 in `--cwd` (default: the current folder). It does not apply `trusted_settings`
-or `--level`. Its stdin is the brief file or
+or `--level`. A `--brief` file over 1 MiB exits 2 before admission, and the file
+must not change while the run waits. Its stdin is the brief file or
 `/dev/null`, never rota's own. Output goes to a log under a run directory named
 by the session, `NAME-N` with the first free `N`. `--timeout` takes seconds or
 `Ns`, `Nm`, `Nh`, at most 30 days, and counts from the moment the run starts.

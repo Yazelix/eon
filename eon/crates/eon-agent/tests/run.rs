@@ -889,14 +889,17 @@ fn unsupported_backends_are_refusals_waiting_cannot_change() {
     let output = rota(&f, &["--name", "t", "--timeout", "18446744073709551615"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(text(&output.stderr).contains("at most 30 days"));
-    let refused = ["", " \t\r\n\u{2003}"].map(|brief| {
+    let over = "x".repeat((1 << 20) + 1);
+    let refused = ["", " \t\r\n\u{2003}", &over].map(|brief| {
         fs::write(f.dir.join("brief.md"), brief).unwrap();
         let output = rota(&f, &["--name", "t", "--timeout", "30"]);
         let made = ["read", "ran", "state"].map(|name| f.dir.join(name).exists());
         (output.status.code(), text(&output.stderr), made)
     });
-    let want = (Some(2), "rota: prompt file is empty\n".into(), [false; 3]);
-    assert_eq!(refused, [want.clone(), want]);
+    let want = |why| (Some(2), format!("rota: {why}\n"), [false; 3]);
+    let empty = want("prompt file is empty");
+    let limit = want("brief must be at most 1 MiB");
+    assert_eq!(refused, [empty.clone(), empty, limit]);
     fs::set_permissions(
         f.dir.join("brief.md"),
         std::os::unix::fs::PermissionsExt::from_mode(0o000),
