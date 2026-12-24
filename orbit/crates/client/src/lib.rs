@@ -181,7 +181,6 @@ impl Attachment {
             Ok(Some(ServerMessage::Busy)) => Err(Error::Busy),
             Ok(Some(message)) => Err(Error::Unexpected(Box::new(message))),
             Ok(None) => Err(Error::Refused),
-            Err(Error::Io(error)) if closed(&error) => Err(Error::Refused),
             Err(error) => Err(error),
         }
     }
@@ -191,7 +190,7 @@ impl Attachment {
         self.1.send(message)
     }
 
-    /// Waits for the next message. `None` means the server closed the connection.
+    /// Waits for the next message, as [`Receiver::recv`] does.
     pub fn recv(&mut self) -> Result<Option<ServerMessage>, Error> {
         self.0.recv()
     }
@@ -216,16 +215,23 @@ fn closed(error: &io::Error) -> bool {
 pub struct Receiver(UnixStream);
 
 impl Receiver {
-    /// Waits for the next message. `None` means the server closed the connection. If it closed with
-    /// unread input, the wait may end with an error instead.
+    /// Waits for the next message. `None` means the connection is closed. The server closes
+    /// it when it is stopped, and when this client reads too slowly, which leaves the session
+    /// running. Either can cut a message short, and that part is dropped. When the session's
+    /// command exits, a client that keeps receiving gets [`ServerMessage::Exited`] first.
     pub fn recv(&mut self) -> Result<Option<ServerMessage>, Error> {
-        let mut message = Vec::new();
-        let mut header = (&self.0).take(session::HEADER_BYTES as u64);
-        if header.read_to_end(&mut message)? == 0 {
-            return Ok(None);
+        match self.message() {
+            Err(Error::Io(error)) if closed(&error) => Ok(None),
+            answer => answer,
         }
-        let truncated = io::Error::from(ErrorKind::UnexpectedEof);
-        let length = session::server_message_len(&message)?.ok_or(truncated)?;
+    }
+
+    fn message(&mut self) -> Result<Option<ServerMessage>, Error> {
+        let mut message = vec![0; session::HEADER_BYTES];
+        self.0.read_exact(&mut message)?;
+        let Some(length) = session::server_message_len(&message)? else {
+            return Ok(None);
+        };
         message.resize(length, 0);
         self.0.read_exact(&mut message[session::HEADER_BYTES..])?;
         Ok(Some(session::decode_server_message(&message)?))
@@ -262,8 +268,7 @@ impl Sender {
     }
 
     /// Detaches and leaves the session running, even while the [`Receiver`] waits on another
-    /// thread. Its `recv` then ends with `None`, or with an error if a message was cut short or the
-    /// server closed with unread input.
+    /// thread. Its `recv` then ends with `None`.
     pub fn detach(self) -> Result<(), Error> {
         match self.0.shutdown(Shutdown::Both) {
             // The server may have closed the connection already.

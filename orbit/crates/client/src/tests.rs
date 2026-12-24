@@ -37,6 +37,34 @@ fn handshake_sends_only_hello_and_types_every_answer() {
 }
 
 #[test]
+fn a_closed_connection_ends_the_messages_wherever_it_closes() {
+    let exited = encode_server_message(&ServerMessage::Exited { code: 3 }).unwrap();
+    let pair = || {
+        let (client, server) = UnixStream::pair().unwrap();
+        (Receiver(client), server)
+    };
+    for sent in 0..exited.len() {
+        let (mut receiver, mut server) = pair();
+        server.write_all(&exited[..sent]).unwrap();
+        drop(server);
+        assert!(matches!(receiver.recv(), Ok(None)), "after {sent} bytes");
+    }
+    // The server leaves input unread, which Linux reports as a reset connection.
+    let (mut receiver, mut server) = pair();
+    receiver.0.write_all(b"unread").unwrap();
+    server.write_all(&exited).unwrap();
+    drop(server);
+    let last = receiver.recv().unwrap();
+    assert!(matches!(last, Some(ServerMessage::Exited { code: 3 })));
+    assert!(matches!(receiver.recv(), Ok(None)));
+    // An open connection without a message is not a closed one.
+    let (mut receiver, _server) = pair();
+    receiver.0.set_nonblocking(true).unwrap();
+    let error = receiver.recv().unwrap_err();
+    assert!(matches!(error, Error::Io(error) if error.kind() == WouldBlock));
+}
+
+#[test]
 fn socket_directories_are_private_and_names_are_checked() {
     #[track_caller]
     fn fails<T: fmt::Debug>(result: Result<T, Error>, kind: ErrorKind) {
