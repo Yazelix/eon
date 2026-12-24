@@ -15562,7 +15562,7 @@ fn quit_workspace_with_config(extra_config: &str) -> (PathBuf, TestProcess) {
 
 #[test]
 fn pane_send_if_agent_needs_a_state_and_a_busy_pane() {
-    let (root, supervisor) = quit_workspace_with_config("[agents]\nsend_enter_delay_ms = 3000");
+    let (root, supervisor) = quit_workspace_with_config("[agents]\nsend_enter_delay_ms = 5000");
     let send = |arguments: &str| {
         let mut command = quit_command(&root);
         command.args(["pane", "send"]).args(arguments.split(' '));

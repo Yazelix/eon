@@ -300,7 +300,8 @@ back, the shell gets the text, and with `--enter` it runs it. With `--if-agent`,
 `enter: false` the text was pasted. It can miss an agent that ended a moment ago,
 or whose state is left while another program, such as an editor, runs in that
 shell. It refuses an agent that reports no state. Safest is an agent started as
-the pane's own command (`eon agent launch --pane`): no shell is left when it ends.
+the pane's own command (`eon agent launch --pane`): no shell is left when it ends,
+unless a configured wrapper leaves one.
 
 To answer a prompt that needs keys, such as a menu, run
 `eon pane send ID --json --key down --key enter`: each `--key` is one key

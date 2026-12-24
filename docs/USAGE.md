@@ -1896,11 +1896,12 @@ Exit 0 means that the terminal took the text. It does not mean that an agent
 read it. If the agent has ended and its shell is back, the shell gets the text,
 and with `--enter` it runs it. The safest way is to start the agent as the
 pane's own command, as `eon agent launch --pane` does. Then no shell is left
-when it ends.
+when it ends, unless a configured wrapper leaves one.
 
 Add `--if-agent` when you write to an agent. Eon then sends only while the
 target shows an agent state and, for a pane, something other than its idle shell
-runs there. Otherwise the command exits 1 with `no-agent` and sends nothing. It
+runs there. Otherwise the command exits 1 with `no-agent` and sends nothing. If
+Eon cannot read the state, it sends nothing further and reports that error. It
 checks again before the Enter that follows TEXT. If that check fails, the text
 stays in the terminal with `enter: false`. `--force` does not skip the check,
 and `focused` cannot be combined with it. The check has limits:

@@ -7678,8 +7678,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     that shell, a nested shell, SSH, or a shell started as an explicit command. A
     popup is judged by its state alone. An agent that reports no state is
     refused. `--force` does not bypass this check. `--if-agent` with `focused` is
-    a usage error. The stream leaves the calling terminal out, so a send to the
-    caller's own terminal with `--if-agent` also fails with `no-agent`.
+    a usage error. A send to the caller's own terminal with `--if-agent` also
+    fails with `no-agent`.
   - On success the command exits 0. This says that Orbit accepted the input, not
     that a program read it. JSON carries:
     - the target: `session`, `tab`, `pane` or `popup`, and `terminal`;
@@ -7701,7 +7701,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - `[agents] terminal_access`
     ([Configuration](CONFIGURATION.md#configuration-behavior)) governs it:
     `"window"` allows it; `"none"` refuses every send (including `--key`)
-    with `terminal-access-off` and sends nothing.
+    with `terminal-access-off` and sends nothing. With `--if-agent` another
+    error, such as `no-agent`, can come first.
   - Documentation advises keeping a send short and pointing at a file for long
     material. Some agents treat long pastes as outside material: Claude Code
     marks pastes over 800 characters or 3 lines that way.
