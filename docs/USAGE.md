@@ -2287,15 +2287,15 @@ yourself:
 4. Keep the old agent open until you have seen `working` and no longer need it.
    When you close its pane, the successor keeps running.
 
-These steps are for Claude Code and Codex. `working` means that the pane reported
-that a turn started. Eon does not check that the brief was understood or that the
-conversation is new. Repeat settings such as model and effort, but no option that
-resumes a conversation or skips permission questions. The successor gets Eon's
-environment, not the one of your shell, so a variable, alias or dev shell of that
-pane is missing. The default sandbox modes of both tools block the Eon socket, so
-you may have to start the successor yourself. For an agent in the Agent popup, the
-successor is a new agent in a pane behind the popup. The old one runs until you
-end it, also while the popup is hidden.
+These steps are for Claude Code and Codex. `working` means that the pane reports
+work, a sign that a turn started. Eon does not check that the brief was understood
+or that the conversation is new. Repeat settings such as model and effort, but no
+option that resumes a conversation or skips permission questions. The successor
+gets Eon's environment, not the one of your shell, so a variable, alias or dev
+shell of that pane is missing. The default sandbox modes of both tools block the
+Eon socket, so you may have to start the successor yourself. For an agent in the
+Agent popup, the successor is a new agent in a pane behind the popup. The old one
+runs until you end it, also while the popup is hidden.
 
 With an [agent configuration](CONFIGURATION.md#agent-commands) on Linux,
 `eon agent launch --pane --name NAME "/ABS/FILE"` is another, experimental way.
