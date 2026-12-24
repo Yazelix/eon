@@ -1763,6 +1763,10 @@ impl Drop for BenchTrace {
 
 #[doc(hidden)]
 pub fn bench_tracing() -> bool {
+    #[cfg(test)]
+    if BENCH_TRACE_CAPTURE.with_borrow(Option::is_some) {
+        return true;
+    }
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("EON_BENCH_TRACE").is_some())
 }

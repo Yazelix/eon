@@ -2123,6 +2123,42 @@ fn present_at(host: &mut Host, slot: SlotGeometry, identity: PresentationIdentit
     host.receive_frame(&mut Tx::default());
 }
 
+/// `eon-bench response` clicks and captures these places by name.
+#[test]
+fn a_presented_frame_traces_the_places_the_response_bench_uses() {
+    use crate::application::tests::chrome::stack_snapshot;
+    let mut host = busy_host(|| {});
+    let mut snapshot = stack_snapshot(&[&["p1", "p2"]]);
+    snapshot.tabs.extend(stack_snapshot(&[&["p3"]]).tabs);
+    snapshot.tabs[1].id = "t2".into();
+    host.app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
+    let font = dialog::test_font().1;
+    host.rune_window().unwrap().dialog_font.replace(Some(font));
+    host.apply_geometry(NATIVE);
+    let check = |host: &mut Host, places: &str| {
+        host.finish(&mut Tx::default());
+        let receipt = prepare(host);
+        let ((), rows) = crate::transport::capture_bench_trace(|| present(host, receipt));
+        let targets = rows.iter().filter(|row| row.0 == "target");
+        let names = targets.map(|row| row.1.split(' ').next().unwrap());
+        assert_eq!(names.collect::<Vec<_>>().join(" "), places);
+        if let Some(rect) = host.app.dialog.as_ref().map(|scene| scene.bounds) {
+            let (x, y, w, h) = (rect.left, rect.top, rect.width, rect.height);
+            assert!(rows.contains(&("target".into(), format!("dialog {x} {y} {w} {h}"))));
+        }
+    };
+    let bar =
+        "terminal tab-t1 tab-t2 pane-p1 pane-p2 control-NewTab control-Shortcuts control-CloseTab";
+    check(&mut host, bar);
+    host.app.set_shortcut_viewer(true);
+    check(&mut host, &format!("{bar} dialog"));
+    host.app.set_shortcut_viewer(false);
+    host.app.set_attention_inbox(true);
+    let filters = "filter-All filter-NeedsInput filter-Error filter-Finished";
+    check(&mut host, &format!("{bar} dialog {filters}"));
+}
+
 #[test]
 fn skips_withdraw_only_the_input_their_reason_requires() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});

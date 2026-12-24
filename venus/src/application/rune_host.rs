@@ -1438,21 +1438,18 @@ impl Host {
             "grid",
             format_args!("{} {} {}", metrics.width, metrics.height, metrics.padding),
         );
+        let target = |name: &str, rect: SceneRect| {
+            let (x, y, w, h) = (rect.left, rect.top, rect.width, rect.height);
+            bench_trace("target", format_args!("{name} {x} {y} {w} {h}"));
+        };
         for slot in &layout.slots {
             if drawn & (1 << slot.mark) == 0 {
                 continue;
             }
-            let rect = slot.viewport;
             let name = slot
                 .column
                 .map_or_else(|| "terminal".to_owned(), |index| format!("column-{index}"));
-            bench_trace(
-                "target",
-                format_args!(
-                    "{name} {} {} {} {}",
-                    rect.left, rect.top, rect.width, rect.height
-                ),
-            );
+            target(&name, slot.viewport);
             let clip = slot.clip.expect("published slot is clipped");
             let stamp = models[slot.mark as usize]
                 .and_then(SessionModel::image_attachment)
@@ -1469,6 +1466,24 @@ impl Host {
                     clip.bottom()
                 ),
             );
+        }
+        let painted = self.frames.painted.borrow();
+        if let Some(workspace) = painted.as_ref().and_then(|view| view.workspace.as_ref()) {
+            for tab in &workspace.tabs {
+                target(&format!("tab-{}", tab.id), tab.rect);
+            }
+            for pane in &workspace.panes {
+                target(&format!("pane-{}", pane.id), pane.rect);
+            }
+            for control in &workspace.controls {
+                target(&format!("control-{:?}", control.kind), control.rect);
+            }
+        }
+        if let Some(dialog) = painted.as_ref().and_then(|view| view.dialog.as_ref()) {
+            target("dialog", dialog.bounds);
+            for chip in &dialog.filters {
+                target(&format!("filter-{:?}", chip.filter), chip.rect);
+            }
         }
         self.app.trace_presented(candidate);
     }
