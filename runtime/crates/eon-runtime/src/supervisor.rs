@@ -1525,11 +1525,18 @@ fn supervise(
                 damage.detail()
             ));
         }
-        Snapshots::retire(runtime)
-            .and_then(|()| source.retire(runtime))
-            .and_then(|()| cleanup_metadata(runtime))
-            .map_err(|error| format!("{detail}; {} retained: {error}", runtime.display()))?;
-        return Ok(None);
+        if lifecycle_created && source.checkpoint.is_none() {
+            // A provisioned identity with its first-ever lifecycle lock is
+            // not a retired supervisor. A completed Stop necessarily had
+            // that lock already, even when its CLI died before cleanup.
+            loaded = None;
+        } else {
+            Snapshots::retire(runtime)
+                .and_then(|()| source.retire(runtime))
+                .and_then(|()| cleanup_metadata(runtime))
+                .map_err(|error| format!("{detail}; {} retained: {error}", runtime.display()))?;
+            return Ok(None);
+        }
     }
     let started_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
