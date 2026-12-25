@@ -4375,6 +4375,7 @@ impl Application {
             self.refresh_client_view();
         }
         if self.next_dialog_age.is_some_and(|due| now >= due) {
+            self.next_dialog_age = None;
             self.dialog = None;
             self.presentation.content_changed();
             self.refresh_client_view();
@@ -7137,9 +7138,13 @@ impl Application {
                 state.renderer.reset_cursor_animation();
                 if occluded {
                     (self.blink_visible, self.next_blink) = (true, None);
+                    self.next_dialog_age = None;
                     self.presentation.withdraw();
                     self.cancel_native_pointer_sequence(true);
                 } else {
+                    if self.attention_inbox.open {
+                        self.dialog = None;
+                    }
                     state.native.request_redraw();
                 }
             }

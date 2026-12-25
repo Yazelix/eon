@@ -7896,3 +7896,88 @@ fn standalone_startup_admits_ui_font_in_rune_and_falls_back_on_rejection() {
     args.fonts = settings;
     assert!(!Application::new(args, EventSink(Arc::new(|_| true))).initial_scale_pending);
 }
+
+fn inbox_host_with_timestamped_entry() -> Host {
+    use eon_workspace_protocol::v52::{Attention, AttentionRecord, AttentionState, QueueEntry};
+    let mut host = busy_host(|| {});
+    host.app.bar_items.clear();
+    let mut snapshot = host.app.workspace_model.snapshot().unwrap().clone();
+    let changed_at = u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let attention = Attention {
+        state: AttentionState::NeedsInput,
+        record: Some(AttentionRecord {
+            kind: None,
+            progress: None,
+            app: "claude-code".into(),
+            name: String::new(),
+            title: "waiting".into(),
+            message: String::new(),
+            changed_at,
+            stale: false,
+            others: 0,
+        }),
+    };
+    snapshot.sidebar = Sidebar::Closed;
+    snapshot.tabs[0].attention_rollup = Some(AttentionState::NeedsInput);
+    snapshot.tabs[0].columns[0].panes[0].attention = Some(attention.clone());
+    snapshot.attention_queue = vec![QueueEntry {
+        workspace: "s1".into(),
+        tab: "t1".into(),
+        target: "p1".into(),
+        attention,
+    }];
+    host.app.handle_workspace(snapshot_event(snapshot));
+    host.apply_geometry(NATIVE);
+    host.app.initial_scale_pending = false;
+    host.app.set_attention_inbox(true);
+    prepare(&mut host);
+    host
+}
+
+#[test]
+fn expired_dialog_age_clears_without_zero_duration_spin() {
+    let mut host = inbox_host_with_timestamped_entry();
+    assert!(host.app.attention_inbox.open && host.app.dialog.is_some());
+    assert!(host.app.next_age.is_none());
+    let due = host.app.next_dialog_age.expect("prepare arms dialog age");
+    let before = host.app.presentation.generation;
+
+    let first = host.app.advance_deadlines(due);
+    assert!(host.app.dialog.is_none());
+    assert_eq!(host.app.presentation.generation, before + 1);
+    assert!(first.is_none_or(|next| next > due), "deadline: {first:?}");
+    assert_eq!(host.app.next_dialog_age, None);
+
+    assert_eq!(host.app.advance_deadlines(due), None);
+    assert_eq!(host.app.presentation.generation, before + 1);
+
+    prepare(&mut host);
+    assert!(host.app.dialog.is_some() && host.app.next_dialog_age.is_some());
+}
+
+#[test]
+fn occlusion_and_device_withdrawal_clear_next_dialog_age() {
+    let mut host = inbox_host_with_timestamped_entry();
+    assert!(host.app.dialog.is_some());
+    let due = host.app.next_dialog_age.expect("prepare arms dialog age");
+    let mut tx = Tx::default();
+
+    on_visibility(&mut host, false, &mut tx);
+    assert!(host.app.window_occluded && host.app.next_dialog_age.is_none());
+    assert_eq!(host.app.advance_deadlines(due), None);
+
+    on_visibility(&mut host, true, &mut tx);
+    assert!(!host.app.window_occluded && host.app.dialog.is_none());
+    prepare(&mut host);
+    let due = host.app.next_dialog_age.expect("reveal re-arms dialog age");
+
+    host.withdraw_device();
+    assert!(host.app.dialog.is_none() && host.app.next_dialog_age.is_none());
+    assert_eq!(host.app.advance_deadlines(due), None);
+}

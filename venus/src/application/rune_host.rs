@@ -794,6 +794,7 @@ impl Host {
             self.app.send(focus);
         }
         self.app.dialog = None;
+        self.app.next_dialog_age = None;
         if let Some(prompt) = &mut self.app.close_prompt {
             prompt.withdraw_draw();
         }

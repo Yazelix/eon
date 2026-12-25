@@ -13,6 +13,9 @@ names the old key and its replacement.
 - A click on an agent in the Agents sidebar or the attention inbox now also reaches
   it when a popup that ends on closing covers it. The jump closes that popup, which
   ends what runs in it. Alt+G still leaves such a popup open (`eon-ejb2e`, EON-C31).
+- Keeping the Attention Inbox open no longer causes Venus to spin a CPU core
+  when an entry's age timer fires, when the window is occluded, or during GPU
+  recovery (`eon-xa62h`).
 - A pane where Claude Code asks whether to trust an `--add-dir` folder now shows
   as needing input with the newer wording of Claude Code 2.1.348 and 2.1.354, and
   when the pane is too short to show the top of the question but still shows both
