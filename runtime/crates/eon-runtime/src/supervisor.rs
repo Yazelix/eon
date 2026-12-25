@@ -1947,53 +1947,11 @@ fn supervise(
     // Terminals started after an admitted Venus spawned.
     state.name_presentation(true, None);
     if recovering && let Some(dir) = directory {
-        // An explicit startup --dir needs a registered destination. The
-        // ordinary registry worker is already running; use its bounded wait,
-        // without blocking normal recovery when no new tab was requested.
-        let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-        while state.registry_worker.is_some()
-            && Instant::now() < deadline
-            && state.workspaces.as_ref().is_some_and(|set| {
-                let snapshot = set.snapshot();
-                snapshot.workspaces.iter().any(|member| {
-                    member.id == snapshot.workspace
-                        && member
-                            .registration_error
-                            .as_ref()
-                            .is_some_and(|error| error.code == "registry-busy")
-                })
-            })
-        {
-            state.poll_registry(inputs, config, runtime, generation);
-            thread::sleep(Duration::from_millis(10));
-        }
-        let request = Request {
-            id: request_id(),
-            caller: None,
-            action: Action::LaunchTab {
-                directory: dir.as_os_str().as_bytes().to_vec(),
-                argv: Vec::new(),
-                focus: true,
-            },
-        };
-        if let Dispatched::Reply(ControlResponse::Workspace(Response::Failure(error)), _) =
-            dispatch_as(
-                Incoming::Request(request),
-                Principal::Owner,
-                &mut state,
-                inputs,
-                config,
-                runtime,
-                generation,
-            )
-        {
-            log.note(&format!(
-                "Cannot open launch --dir tab at {} ({}): {}",
-                dir.display(),
-                error.code,
-                error.detail
-            ));
-        }
+        state.recovered_launch = state.workspaces.as_ref().map(|set| RecoveredLaunch {
+            workspace: set.snapshot().workspace,
+            directory: dir,
+            deadline: Instant::now() + SESSION_CLEANUP_TIMEOUT,
+        });
     }
 
     service(
@@ -2162,6 +2120,7 @@ fn service(
                     // A client that connects during the wait is served at once,
                     // so a key is decided on the screen it was sent for.
                     Accepted::None => {
+                        state.poll_recovered_launch(inputs, config, runtime, generation);
                         #[cfg(test)]
                         tests::idle_entered();
                         let idle = idle();
@@ -2413,7 +2372,14 @@ impl InitialPane {
     }
 }
 
+struct RecoveredLaunch {
+    workspace: String,
+    directory: PathBuf,
+    deadline: Instant,
+}
+
 struct SupervisorState {
+    recovered_launch: Option<RecoveredLaunch>,
     registry_worker: Option<session_registry::Worker>,
     registry_pending: Option<RegistryPending>,
     started_at: u64,
@@ -2520,6 +2486,7 @@ impl SupervisorState {
         } = carried;
         let pair_shown = shown_pairs(workspaces.as_ref());
         Self {
+            recovered_launch: None,
             registry_worker,
             registry_pending,
             started_at,
@@ -2704,6 +2671,101 @@ impl SupervisorState {
         ));
         self.registry_pending = Some(RegistryPending::Recovery(target));
         Some(progress)
+    }
+
+    /// An explicit --dir on recovery waits for the original member's
+    /// registration off the startup path. No registration retry is owned here.
+    fn poll_recovered_launch(
+        &mut self,
+        inputs: &Inputs,
+        config: &Path,
+        runtime: &Path,
+        generation: &str,
+    ) {
+        let Some(pending) = &self.recovered_launch else {
+            return;
+        };
+        if self.stopping.is_some() {
+            self.recovered_launch.take();
+            return;
+        }
+        let target = self
+            .workspaces
+            .as_ref()
+            .and_then(|set| set.snapshot_in(Some(&pending.workspace)).ok());
+        let error = match target {
+            None => Some(failure(
+                "unknown-session",
+                "recovered session is no longer live",
+            )),
+            Some(snapshot) => {
+                let member = snapshot
+                    .workspaces
+                    .iter()
+                    .find(|member| member.id == pending.workspace)
+                    .expect("snapshot includes its own session");
+                if member.persistent_id.is_some() {
+                    // Navigation remains available while registering. It is
+                    // not consent to retarget or switch this one-shot launch.
+                    (snapshot.active_workspace != pending.workspace).then(|| {
+                        failure(
+                            "session-changed",
+                            "the recovered session is no longer shown",
+                        )
+                    })
+                } else {
+                    if member
+                        .registration_error
+                        .as_ref()
+                        .is_some_and(|error| error.code == "registry-busy")
+                        && self.registry_worker.is_some()
+                        && Instant::now() < pending.deadline
+                    {
+                        return;
+                    }
+                    Some(member.registration_error.clone().unwrap_or_else(|| {
+                        failure(
+                            "session-registry",
+                            "recovered session has no confirmed registration",
+                        )
+                    }))
+                }
+            }
+        };
+        let pending = self.recovered_launch.take().expect("one pending launch");
+        let error = error.or_else(|| {
+            let request = Request {
+                id: request_id(),
+                caller: None,
+                action: Action::LaunchTab {
+                    directory: pending.directory.as_os_str().as_bytes().to_vec(),
+                    argv: Vec::new(),
+                    focus: true,
+                },
+            };
+            match dispatch_as(
+                Incoming::Request(request),
+                Principal::Owner,
+                self,
+                inputs,
+                config,
+                runtime,
+                generation,
+            ) {
+                Dispatched::Reply(ControlResponse::Workspace(Response::Failure(error)), _) => {
+                    Some(error)
+                }
+                _ => None,
+            }
+        });
+        if let Some(error) = error {
+            self.log.note(&format!(
+                "Cannot open launch --dir tab at {} ({}): {}",
+                pending.directory.display(),
+                error.code,
+                error.detail
+            ));
+        }
     }
 
     fn poll_registry(&mut self, inputs: &Inputs, config: &Path, runtime: &Path, generation: &str) {
@@ -7687,6 +7749,9 @@ mod tests {
         if root.join("venus").exists() {
             inputs.venus = root.join("venus");
         }
+        if std::env::var_os("EON_C38_RECOVER_DIR").is_some() {
+            inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
+        }
         let generation = std::env::var("EON_C38_GENERATION")
             .unwrap_or_else(|_| current_generation(&inputs).unwrap());
         let log = DiagnosticLog::open_in(
@@ -7719,7 +7784,7 @@ mod tests {
                 &crate::generation::generation_directory(&root, &generation),
                 &mut None,
                 &[],
-                None,
+                std::env::var_os("EON_C38_RECOVER_DIR").map(PathBuf::from),
                 &generation,
                 mode,
                 "",
@@ -8008,7 +8073,14 @@ mod tests {
             session_registry::{Registry, SetAside},
         };
         let generation = current_generation(&crate::fixtures::inputs()).unwrap();
-        for case in ["corrupt", "permissions", "held", "state-root", "worker"] {
+        for case in [
+            "corrupt",
+            "permissions",
+            "held",
+            "state-root",
+            "worker",
+            "recover-dir",
+        ] {
             let root = TempDir::private();
             let runtime = root
                 .join("generations")
@@ -8018,7 +8090,7 @@ mod tests {
             let registry_root = root.join("state/eon/sessions");
             let registry = Registry::in_test_directory(registry_root.clone());
             registry.create(None).unwrap();
-            let held = if case == "held" {
+            let mut held = if matches!(case, "held" | "recover-dir") {
                 let lock = fs::File::open(registry_root.join("registry.lock")).unwrap();
                 lock.lock().unwrap();
                 Some(lock)
@@ -8082,6 +8154,14 @@ mod tests {
             }
             if case == "worker" {
                 command.env("EON_C38_FAIL_WORKER", "1");
+            }
+            if case == "recover-dir" {
+                command.env("EON_C38_RECOVER_DIR", &root);
+                fs::write(
+                    root.join("config.toml"),
+                    "[shell]\ncommand = [\"sh\", \"-c\", \"exec sleep 60\"]\n",
+                )
+                .unwrap();
             }
             let mut child = command.spawn().unwrap();
             let socket = runtime.join("eon.sock");
@@ -8165,6 +8245,43 @@ mod tests {
             ));
             // EON-C38: a member whose registration completed unsuccessfully
             // stays unregistered after set-aside.
+            if case == "recover-dir" {
+                // These calls must complete while the registry worker is still
+                // blocked, not after startup's five-second wait and refusal.
+                assert_eq!(
+                    snapshot.workspaces[0]
+                        .registration_error
+                        .as_ref()
+                        .unwrap()
+                        .code,
+                    "registry-busy"
+                );
+                drop(held.take());
+                let started = crate::test_support::wait_for(
+                    "deferred recovery --dir tab",
+                    Duration::from_secs(10),
+                    || {
+                        let Ok(control::ControlResponse::Workspace(super::Response::Snapshot(s))) =
+                            control::send_action(
+                                &socket,
+                                Action::Workspace(WorkspaceAction::Inspect),
+                            )
+                        else {
+                            return None;
+                        };
+                        (s.tabs.len() == 2).then_some(s)
+                    },
+                );
+                assert_eq!(
+                    started.tabs[1].directory,
+                    root.as_os_str().as_encoded_bytes()
+                );
+                assert_eq!(
+                    started.tabs[0].panes().next().unwrap().session,
+                    "terminal-1"
+                );
+                assert!(started.tabs[1].panes().next().unwrap().live);
+            }
             let mut kept = registry_root.clone();
             if case == "corrupt" {
                 let Ok(SetAside::Moved { destination, .. }) = registry.set_aside() else {
@@ -10649,6 +10766,7 @@ mod tests {
     ) -> SupervisorState {
         let pair_shown = super::shown_pairs(workspaces.as_ref());
         SupervisorState {
+            recovered_launch: None,
             created_build: ADMISSION_GENERATION.into(),
             active_build: ADMISSION_GENERATION.into(),
             failed_starts: sessions::FailedStarts::default(),

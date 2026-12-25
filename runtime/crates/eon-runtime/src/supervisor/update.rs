@@ -428,6 +428,10 @@ impl SupervisorState {
         let checks = [
             (self.stopping.is_some(), "the window is stopping"),
             (
+                self.recovered_launch.is_some(),
+                "a recovered launch directory is pending",
+            ),
+            (
                 self.registry_pending.is_some()
                     || self
                         .registry_worker
