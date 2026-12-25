@@ -1210,6 +1210,9 @@ impl WorkspaceSet {
                     )
                 })?;
                 self.remember(request_id, true);
+                if !self.has_sessions() {
+                    return Err(generation_ending(Some(("registered", &registration.id))));
+                }
                 let persistent_id = registration.id.clone();
                 self.insert_registered_pending(
                     registration,
@@ -1263,6 +1266,10 @@ impl WorkspaceSet {
                         "unknown-session",
                         "registered target left this window",
                     ));
+                }
+                if !self.has_sessions() {
+                    let saved = ("new name saved for", registration.id.as_str());
+                    return Err(generation_ending(Some(saved)));
                 }
                 self.workspaces[target].name = registration.name;
             }
@@ -2198,8 +2205,11 @@ impl Workspace {
         prepare: &mut impl FnMut(&PopupCommand, &Path) -> Result<PreparedCommand, String>,
         operate: &mut impl FnMut(SessionOperation) -> Result<(), String>,
     ) -> Result<(), Failure> {
-        if ids.next_tab >= ids.limit {
-            return Err(action_error("capacity", "session exhausted tab identities"));
+        if ids.next_tab >= ids.limit || ids.next_popup >= ids.limit {
+            return Err(action_error(
+                "capacity",
+                "session exhausted tab or popup identities",
+            ));
         }
         if self.tabs.len() >= MAX_TABS {
             return Err(action_error(
@@ -2215,6 +2225,9 @@ impl Workspace {
             )
         })?;
         let directory = validated_directory(home.as_os_str().as_bytes().to_vec())?;
+        if self.session_count() == 0 {
+            return Err(generation_ending(None));
+        }
         self.tabs.push(Tab {
             id,
             directory,
@@ -2278,6 +2291,9 @@ impl Workspace {
                 .argv,
             )
         };
+        if self.session_count() == 0 {
+            return Err(generation_ending(None));
+        }
         self.tabs.push(Tab {
             id: format!("t{}", ids.next_tab),
             directory: directory.clone(),
@@ -4659,6 +4675,18 @@ fn action_error(code: &'static str, detail: impl Into<String>) -> Failure {
         code: code.into(),
         detail: detail.into(),
     }
+}
+
+/// The window's last terminal ended. Its empty tab stays until the supervisor
+/// exits, and nothing may be added beside it. Says what the registry `saved`
+/// for which session, because that stays (EON-C10).
+pub(crate) fn generation_ending(saved: Option<(&str, &str)>) -> Failure {
+    let saved = saved.map(|(what, id)| format!("; {what} persistent_id=ps-{id}"));
+    let saved = saved.unwrap_or_default();
+    action_error(
+        "generation-ending",
+        format!("the window's last terminal ended{saved}"),
+    )
 }
 
 fn shortcut_text(shortcut: &eon_workspace_protocol::v52::Shortcut) -> String {
@@ -7910,6 +7938,26 @@ pub(crate) mod tests {
             assert_eq!(error.code, "capacity");
             assert_eq!(set.snapshot(), before);
         }
+    }
+
+    #[test]
+    fn an_ended_window_without_identities_still_refuses_tabs_as_capacity() {
+        let mut set = one_terminal_set();
+        set.workspaces[0].home = Some("/".into());
+        let ended = set.session_ended("terminal-1", SessionEnd::Exited, |_| Ok(()));
+        ended.unwrap();
+        (set.ids.next_popup, set.ids.next_pane) = (set.ids.limit, set.ids.limit);
+        let before = set.clone();
+        let launch = Action::LaunchTab {
+            directory: b"/".to_vec(),
+            argv: Vec::new(),
+            focus: true,
+        };
+        let codes = [Action::Workspace(WorkspaceAction::CreateTab), launch].map(|action| {
+            let result = set.dispatch("full", None, action, prepared, |_| panic!("starts"));
+            result.unwrap_err().code
+        });
+        assert_eq!((codes, set), (["capacity"; 2].map(String::from), before));
     }
 
     #[test]

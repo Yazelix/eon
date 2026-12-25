@@ -4484,7 +4484,11 @@ fn dispatch_as(
                 *workspace = Some(WorkspaceTarget::PersistentId(format!("ps-{id}")));
             }
             workspaces.reserve_registration(&request.id)?;
+            let creates = matches!(operation, session_registry::Operation::Create { .. });
             let submitted = match state.registry_worker.as_mut() {
+                Some(worker) if creates && worker.is_idle() && !workspaces.has_sessions() => {
+                    Err(workspace::generation_ending(None))
+                }
                 Some(worker) => worker
                     .submit(operation)
                     .map_err(|error| error.into_control()),
@@ -4611,9 +4615,10 @@ fn subscribe(
     // Before the work below; the subscribers' own check follows their turn.
     state.subscribers.room()?;
     let caller = caller_session(state, request)?;
-    let projection = state
-        .projection()
-        .ok_or_else(|| failure("session-unavailable", "eonbase has no Eon session"))?;
+    let projection = state.projection().ok_or_else(|| match state.workspaces {
+        Some(_) => workspace::generation_ending(None),
+        None => failure("session-unavailable", "eonbase has no Eon session"),
+    })?;
     let window = state.window.clone();
     state.subscribers.subscribe(
         projection,
@@ -8348,6 +8353,206 @@ mod tests {
             "only retained metadata may finish after Stop"
         );
         drop((client, listener, peer, state));
+    }
+
+    /// The window's last terminal exits in the same moment as a request. The
+    /// request starts nothing and the window ends, or it fills the empty tab
+    /// and the window goes on. It never stays open without an answer, and a
+    /// request that fails anyway keeps its own error (eon-2p55v).
+    #[test]
+    fn a_request_after_the_last_terminal_exited_leaves_no_broken_window() {
+        use crate::{
+            control,
+            managed_environment::PopupCommand,
+            session_registry::{Fault, Operation, Registry, Worker},
+        };
+        use eon_workspace_protocol::v52::{
+            Direction, HEADER_BYTES, Response, WorkspaceTarget, declared_message_len,
+            decode_response,
+        };
+        let sleep = ["sh", "-c", "exec sleep 30"];
+        let mut inputs = crate::fixtures::inputs();
+        inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
+        inputs.defaults.shell.command = sleep.map(String::from).into();
+        let mut catalog = inputs.defaults.popups.clone();
+        let files = catalog.entries.iter_mut().find(|entry| entry.id == "files");
+        files.unwrap().command = PopupCommand::Argv(sleep.map(OsString::from).into());
+        // The reply as a client reads it.
+        let answer = |mut client: UnixStream| {
+            let mut reply = vec![0; HEADER_BYTES];
+            client.read_exact(&mut reply).unwrap();
+            reply.resize(declared_message_len(&reply).unwrap(), 0);
+            client.read_exact(&mut reply[HEADER_BYTES..]).unwrap();
+            match decode_response(&reply).unwrap() {
+                Response::Failure(error) => match error.detail.split_once(" persistent_id=ps-") {
+                    Some((text, _)) => {
+                        format!("{}, {}", error.code, text.rsplit("; ").next().unwrap())
+                    }
+                    None => error.code,
+                },
+                Response::Ended(_) => "ended".into(),
+                _ => "served".into(),
+            }
+        };
+        let launch = Action::LaunchTab {
+            directory: b"/".to_vec(),
+            argv: Vec::new(),
+            focus: true,
+        };
+        let tab = Action::Workspace(WorkspaceAction::CreateTab);
+        let create = Action::Workspace(WorkspaceAction::NewWorkspace {
+            name: None,
+            focus: false,
+        });
+        let rename = |workspace| {
+            Action::Workspace(WorkspaceAction::RenameWorkspace {
+                workspace,
+                name: "renamed".into(),
+            })
+        };
+        let missing = Some(WorkspaceTarget::LocalId("s9".into()));
+        let subscribe = Action::Subscribe {
+            filter: Default::default(),
+            after: None,
+        };
+        let pane = Action::CreatePane {
+            tab: None,
+            argv: Vec::new(),
+            focus: true,
+        };
+        let history = Action::EditTerminalHistory {
+            target: "p1".into(),
+        };
+        let focus = Action::Workspace(WorkspaceAction::Focus(Direction::Right));
+        let ending = "generation-ending";
+        let created = "generation-ending, registered";
+        let renamed = "generation-ending, new name saved for";
+        // The registry when the terminal exits ("working" on this request),
+        // whether that terminal sent the request, the reply, and the members
+        // registered after it (EON-C10).
+        let rows = [
+            (launch.clone(), "idle", false, ending, 1),
+            (tab, "idle", false, ending, 1),
+            (create.clone(), "idle", false, ending, 1),
+            (create.clone(), "working", false, created, 2),
+            (create.clone(), "recovering", false, "registry-busy", 2),
+            (rename(None), "idle", false, renamed, 1),
+            (rename(None), "working", false, renamed, 1),
+            (rename(None), "set aside", false, "unknown-session", 0),
+            (subscribe.clone(), "idle", false, ending, 1),
+            (launch, "idle", true, "unknown-caller", 1),
+            (create, "working", true, "unknown-caller", 2),
+            (subscribe, "idle", true, "unknown-caller", 1),
+            (rename(missing), "idle", false, "unknown-session", 1),
+            (history, "idle", false, "unknown-target", 1),
+            (Action::NextAttention, "idle", false, "no-attention", 1),
+            (focus, "idle", false, "ended", 1),
+            (pane, "idle", false, "served", 1),
+        ];
+        let mut broken = Vec::new();
+        for (action, at_exit, called, expected, members) in rows {
+            let root = TempDir::private();
+            let registry_root = root.join("registry");
+            let mut registry = Registry::in_test_directory(registry_root.clone());
+            let registration = registry.create(None).unwrap();
+            let (mut state, peer, _) = leased_window(&root);
+            let first = Session {
+                id: state.sessions[0].id.clone(),
+                endpoint: state.sessions[0].endpoint.clone(),
+            };
+            state.workspaces = Some(
+                WorkspaceSet::registered_recovered(
+                    Some(registry.clone()),
+                    Some(registration),
+                    crate::workspace::IdAllocator::new(root.clone(), 0).unwrap(),
+                    root.clone(),
+                    Some(root.clone()),
+                    vec![(1, first)],
+                    catalog.clone(),
+                )
+                .unwrap(),
+            );
+            if at_exit == "working" {
+                registry.inject(Some(Fault::WaitBeforeRecordPublication));
+            }
+            let mut worker = Worker::start(registry.clone()).unwrap();
+            if at_exit == "recovering" {
+                worker.submit(Operation::Register).unwrap();
+                state.registry_pending = Some(super::RegistryPending::Recovery("s1".into()));
+            }
+            if at_exit == "set aside" {
+                fs::rename(&registry_root, root.join("aside")).unwrap();
+            }
+            state.registry_worker = Some(worker);
+            state.attention = Some(crate::attention::Attention::new(true));
+            let terminal = &state.sessions[0];
+            let caller =
+                called.then(|| sessions::terminal_identity(&terminal.id, terminal.run_id()));
+            let serve = |state: &mut SupervisorState, id: &str, caller, action| {
+                let incoming = super::Incoming::Request(super::Request {
+                    id: id.into(),
+                    caller,
+                    action,
+                });
+                let (by, generation) = (Principal::Owner, ADMISSION_GENERATION);
+                match super::dispatch_as(incoming, by, state, &inputs, &root, &root, generation) {
+                    Dispatched::Reply(response, shutdown) => {
+                        let (client, server) = UnixStream::pair().unwrap();
+                        control::complete(server, response);
+                        (answer(client), shutdown)
+                    }
+                    Dispatched::Deferred => ("deferred".into(), false),
+                    _ => ("other".into(), false),
+                }
+            };
+            // The terminal exits here, or once the registry works.
+            let peer = (at_exit == "working").then_some(peer);
+            let (mut reply, shutdown) = serve(&mut state, "request", caller, action.clone());
+            let (client, server) = UnixStream::pair().unwrap();
+            let mut deferred = false;
+            if let Some(super::RegistryPending::Action { stream, .. }) = &mut state.registry_pending
+            {
+                *stream = Some(server);
+                deferred = true;
+            }
+            let limit = Duration::from_secs(5);
+            if peer.is_some() {
+                wait_until("the registry did not reach its barrier", limit, || {
+                    registry_root.join(".tmp-test-waiting").exists()
+                });
+                drop(peer);
+                fs::write(registry_root.join(".tmp-test-release"), b"release").unwrap();
+            }
+            wait_until("the registry did not finish", limit, || {
+                state.poll_registry(&inputs, &root, &root, ADMISSION_GENERATION);
+                state.registry_pending.is_none()
+            });
+            if deferred {
+                reply = answer(client);
+            }
+            let live = state.sessions.len();
+            // The supervisor's loop ends on either.
+            let ends = shutdown || state.may_exit();
+            let inspect = Action::Workspace(WorkspaceAction::Inspect);
+            let after = (!shutdown).then(|| serve(&mut state, "after", None, inspect).0);
+            let registered = registry.list().unwrap().len();
+            if live > 0 {
+                stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap();
+            }
+            let (goes_on, then) = match expected {
+                "served" => (true, "served"),
+                _ => (false, "ended"),
+            };
+            if (reply.as_str(), live, ends, registered)
+                != (expected, usize::from(goes_on), !goes_on, members)
+                || after.as_deref().is_some_and(|after| after != then)
+            {
+                broken.push(format!(
+                    "{action:?}, {at_exit}, called {called}: {reply}, {live} live, ends {ends}, then {after:?}, {registered} registered"
+                ));
+            }
+        }
+        assert!(broken.is_empty(), "{}", broken.join("\n"));
     }
 
     /// A supervisor keeps a `Subscribe`'s connection for the stream, which

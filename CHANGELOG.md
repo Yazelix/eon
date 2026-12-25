@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- A window whose last terminal closes just as a new tab, a new session or a new
+  session name is asked for now ends cleanly. Before, it could stay open and answer
+  every command with an error. Such a request fails with `generation-ending`
+  (`eon-2p55v`).
 - A click on an agent in the Agents sidebar or the attention inbox now also reaches
   it when a popup that ends on closing covers it. The jump closes that popup, which
   ends what runs in it. Alt+G still leaves such a popup open (`eon-ejb2e`, EON-C31).
