@@ -166,7 +166,8 @@ fn confirm(
     require_owner().map_err(Error::Io)?;
     let expected = checkpoint.encode().map_err(Error::Codec)?;
     let mut disk = read_for_confirmation(path).map_err(Error::Io)?;
-    if disk.is_none() {
+    let newly_published = disk.is_none();
+    if newly_published {
         let published =
             private_file::publish_with(path, &expected, PublishMode::NoReplace, |stage| {
                 before(stage)?;
@@ -196,13 +197,15 @@ fn confirm(
     let target = disk
         .filter(|disk| disk.bytes == expected)
         .ok_or_else(|| Error::Io(unconfirmed_conflict(path)))?;
-    before(Stage::FileSync).map_err(Error::Publish)?;
-    target
-        .file
-        .sync_all()
-        .map_err(|e| Error::Io(format!("cannot sync {}: {e}", path.display())))?;
-    before(Stage::DirectorySync).map_err(Error::Publish)?;
-    directory.sync().map_err(Error::Io)?;
+    if !newly_published {
+        before(Stage::FileSync).map_err(Error::Publish)?;
+        target
+            .file
+            .sync_all()
+            .map_err(|e| Error::Io(format!("cannot sync {}: {e}", path.display())))?;
+        before(Stage::DirectorySync).map_err(Error::Publish)?;
+        directory.sync().map_err(Error::Io)?;
+    }
     require_owner().map_err(Error::Io)?;
     if !read_for_confirmation(path)
         .map_err(Error::Io)?

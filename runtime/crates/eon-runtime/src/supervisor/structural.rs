@@ -6,19 +6,24 @@ use eon_workspace_protocol::v53::{CheckpointEffect, Durability};
 pub(super) fn tracks_checkpoint(action: &Action) -> bool {
     use WorkspaceAction::*;
     match action {
-        Action::Workspace(action) => matches!(
-            action,
+        Action::Workspace(action) => match action {
             CreateTab
-                | NewWorkspace { .. }
-                | SwitchWorkspace { .. }
-                | RenameWorkspace { .. }
-                | CloseWorkspace { .. }
-                | FocusId(_)
-                | Focus(_)
-                | Move(_)
-                | CloseTab { .. }
-                | SetTabDirectory { .. }
-        ),
+            | NewWorkspace { .. }
+            | SwitchWorkspace { .. }
+            | RenameWorkspace { .. }
+            | CloseWorkspace { .. }
+            | FocusId(_)
+            | Focus(_)
+            | Move(_)
+            | CloseTab { .. }
+            | SetTabDirectory { .. } => true,
+            Inspect
+            | InspectWorkspace { .. }
+            | InspectRuntime
+            | InspectPresentation
+            | Present { .. }
+            | ReloadPresentation { .. } => false,
+        },
         Action::InvokePopup { .. }
         | Action::DismissPopup(_)
         | Action::CreateColumn
@@ -34,7 +39,13 @@ pub(super) fn tracks_checkpoint(action: &Action) -> bool {
         | Action::NextAttention
         | Action::PreviousAttention
         | Action::EditTerminalHistory { .. } => true,
-        _ => false,
+        Action::InputLock(_)
+        | Action::ToggleSidebar
+        | Action::SetSidebar { .. }
+        | Action::ReadTerminal { .. }
+        | Action::ReadTerminalHistory { .. }
+        | Action::SendTerminal { .. }
+        | Action::Subscribe { .. } => false,
     }
 }
 
@@ -246,6 +257,11 @@ pub(super) fn dispatch(
         generation,
         registration,
     );
+    // A confirmed last close retires the lifetime rather than saving empty
+    // topology. Preserve Ended so the service loop completes Stop cleanup.
+    if shutdown {
+        return (reply, shutdown);
+    }
     if let Some(mut error) = state.start_pump.durability.action_failure.take() {
         if let (Some(created), Some(members)) = (created, &mut state.workspaces) {
             members.retain_failed_registration(created);
@@ -315,6 +331,82 @@ mod tests {
     use crate::checkpoint::{Checkpoint, Header};
     use crate::test_support::TempDir;
     use crate::workspace::Session;
+
+    #[test]
+    fn last_close_ends_the_lifetime_even_when_checkpoint_storage_is_unavailable() {
+        let root = TempDir::private();
+        let generation = "g1-00000000000000000000000000000001";
+        let runtime = crate::generation::generation_directory(&root, generation);
+        prepare_runtime(&runtime).unwrap();
+        let (run, peer, _) = sessions::tests::tombstoned_session(
+            &runtime,
+            1,
+            orbit_protocol::management::TerminationReason::NaturalExit,
+        );
+        let members = WorkspaceSet::with_recovered_sessions(
+            runtime.clone(),
+            root.to_path_buf(),
+            Some(root.to_path_buf()),
+            vec![(
+                1,
+                Session {
+                    id: run.id.clone(),
+                    endpoint: run.endpoint.clone(),
+                },
+            )],
+            workspace::tests::catalog(),
+        )
+        .unwrap();
+        let pane = members.snapshot().tabs[0].columns[0].panes[0].id.clone();
+        let mut state = super::super::tests::admission_state(&root, Some(members), vec![run]);
+        let inputs = crate::fixtures::inputs();
+        state
+            .start_pump
+            .open_checkpoint(
+                Header {
+                    namespace: root.to_str().unwrap().into(),
+                    generation: generation.into(),
+                    created_build: generation.into(),
+                    active_build: generation.into(),
+                },
+                None,
+            )
+            .unwrap();
+        state
+            .publish_topology(&inputs, Some(&root), false, None)
+            .unwrap();
+        crate::generation::Identity::initial(generation, generation, None)
+            .publish(&runtime)
+            .unwrap();
+        let control = ControlListener::bind(&runtime.join("eon.sock")).unwrap();
+        let log = state.log.clone();
+        let cleanup = GenerationCleanup::new(&runtime, &log);
+        state
+            .start_pump
+            .refuse_checkpoint("storage unavailable".into());
+        drop(peer);
+        let (reply, shutdown) = dispatch_control_request(
+            Request {
+                id: "last-close".into(),
+                caller: None,
+                action: Action::ClosePane { pane },
+            },
+            &mut state,
+            &inputs,
+            &root,
+            &runtime,
+            generation,
+        );
+        assert!(shutdown);
+        assert!(
+            matches!(reply, ControlResponse::Workspace(Response::Ended(_))),
+            "{reply:?}"
+        );
+        // This is the branch that service takes only for a confirmed stop.
+        complete_workspace_stop(&mut state, &cleanup, &control, None);
+        assert!(!runtime.join("recovery.checkpoint").exists());
+        assert!(!runtime.join("identity").exists());
+    }
 
     #[test]
     fn structural_replies_follow_publication_and_selection_has_one_deadline() {
@@ -494,8 +586,35 @@ mod tests {
             state.poll_checkpoint_selection(tick, &inputs);
             assert_eq!(disk().revision, baseline);
         }
-        state.poll_checkpoint_selection(now + Duration::from_millis(250), &inputs);
+        fs::rename(&canonical, &original_file).unwrap();
+        fs::create_dir(&canonical).unwrap();
+        let tick = now + Duration::from_millis(250);
+        state.poll_checkpoint_selection(tick, &inputs);
+        let failure = state
+            .workspace_snapshot_in(None)
+            .unwrap()
+            .checkpoint_failure
+            .unwrap();
+        assert_eq!(failure.code, "checkpoint-failed");
+        let effect = failure.checkpoint.unwrap();
+        assert!(
+            effect.started.is_empty()
+                && effect.stopped.is_empty()
+                && effect.registrations.is_empty()
+        );
+
+        fs::remove_dir(&canonical).unwrap();
+        fs::rename(&original_file, &canonical).unwrap();
+        state.defer_checkpoint_selection(tick);
+        state.poll_checkpoint_selection(tick + Duration::from_millis(250), &inputs);
         assert_eq!(disk().revision, baseline + 1);
+        assert!(
+            state
+                .workspace_snapshot_in(None)
+                .unwrap()
+                .checkpoint_failure
+                .is_none()
+        );
 
         let original = first.sessions[0].persistent_id.clone().unwrap();
         let back = Request {

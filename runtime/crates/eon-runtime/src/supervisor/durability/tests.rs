@@ -193,6 +193,78 @@ fn saturated_terminal_send_has_no_effect_during_checkpoint_publication() {
     assert!(lease_untouched(&lease), "refused send reached the terminal");
 }
 
+#[test]
+fn a_stop_received_during_start_pump_publication_precedes_queued_changes() {
+    use crate::control::{ControlListener, Incoming};
+    use eon_workspace_protocol::{
+        stop,
+        v53::{Action, Request, WorkspaceAction, encode_request},
+    };
+    use std::{io::Write, os::unix::net::UnixStream};
+
+    let root = TempDir::private();
+    let runtime = crate::generation::generation_directory(&root, LIFE);
+    prepare_runtime(&runtime).unwrap();
+    let control = ControlListener::bind(&runtime.join("eon.sock")).unwrap();
+    let log = DiagnosticLog::open_in(Ok(root.join("logs")), LIFE, "eon");
+    let mut pump = control.start_pump(log);
+    let (pause, paused) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let timeout = Duration::from_secs(5);
+    pump.durability.worker = Some(
+        Worker::start_with(header(&root), move |stage| {
+            if stage == Stage::Rename {
+                pause.send(()).unwrap();
+                released.recv_timeout(timeout).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap(),
+    );
+    pump.durability.header = Some(header(&root));
+    let core = Core {
+        revision: 1,
+        terminal_id_high_water: 0,
+        shown_session: None,
+        sessions: vec![],
+    };
+    let mut core = core;
+    pump.begin_checkpoint(&mut core, None).unwrap();
+    paused.recv_timeout(timeout).unwrap();
+
+    let socket = runtime.join("eon.sock");
+    let connect = |bytes: &[u8]| {
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream.write_all(bytes).unwrap();
+        stream
+    };
+    let _queued = connect(
+        &encode_request(&Request {
+            id: "new-tab".into(),
+            caller: None,
+            action: Action::Workspace(WorkspaceAction::CreateTab),
+        })
+        .unwrap(),
+    );
+    let _wrong_stop =
+        connect(&stop::encode_request("g1-00000000000000000000000000000002").unwrap());
+    pump.wait(Instant::now() + Duration::from_millis(100));
+    let wrong_did_not_cancel = !pump.durability.stopping;
+
+    let _stop = connect(&stop::encode_request(LIFE).unwrap());
+    pump.wait(Instant::now() + Duration::from_millis(100));
+    let cancelled = pump.durability.stopping;
+    let first = pump.next_held().map(|client| client.incoming);
+    let next = pump.next_held().map(|client| client.incoming);
+    release.send(()).unwrap();
+    pump.fence_checkpoint();
+
+    assert!(wrong_did_not_cancel);
+    assert!(cancelled);
+    assert!(matches!(first, Some(Ok(Incoming::Stop(ref generation))) if generation == LIFE));
+    assert!(matches!(next, Some(Ok(Incoming::Request(ref request))) if request.id == "new-tab"));
+}
+
 fn launch_initial_pane(
     root: &std::path::Path,
     mut fail_confirmation_sync: bool,

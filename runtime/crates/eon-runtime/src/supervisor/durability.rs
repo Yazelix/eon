@@ -49,6 +49,21 @@ impl Durability {
     pub(super) fn sync_pending(&self) -> bool {
         matches!(self.published, Published::NeedsSync)
     }
+
+    pub(super) fn settle_selection_failure(&mut self) {
+        if self
+            .last_checkpoint_failure
+            .as_ref()
+            .and_then(|failure| failure.checkpoint.as_ref())
+            .is_some_and(|effect| {
+                effect.started.is_empty()
+                    && effect.stopped.is_empty()
+                    && effect.registrations.is_empty()
+            })
+        {
+            self.last_checkpoint_failure = None;
+        }
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -266,8 +281,9 @@ impl StartPump {
         }
     }
 
-    pub(crate) fn observe_stop_while_writing(&mut self, generation: &str) {
+    pub(crate) fn observe_stop_while_writing(&mut self, generation: &str) -> bool {
         if self.durability.waiting
+            && !self.durability.stopping
             && self
                 .durability
                 .header
@@ -278,6 +294,9 @@ impl StartPump {
             if let Some(worker) = &mut self.durability.worker {
                 worker.cancel();
             }
+            true
+        } else {
+            false
         }
     }
 
@@ -466,6 +485,7 @@ impl SupervisorState {
                 && !self.start_pump.durability.stopping
             {
                 self.start_pump.durability.selection = None;
+                self.start_pump.durability.settle_selection_failure();
                 return Ok(None);
             }
         }

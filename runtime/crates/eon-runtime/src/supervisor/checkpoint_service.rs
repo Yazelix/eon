@@ -189,7 +189,11 @@ impl SupervisorState {
         // This full topology captures the previous selection. A later
         // navigation starts its own deadline while the worker publishes it.
         self.start_pump.durability.selection = None;
-        self.wait_publication(inputs, config, &core, rollback, None)
+        self.wait_publication(inputs, config, &core, rollback, None)?;
+        // Unlike a Start intent or its confirmation, this is a full
+        // publication of the current workspace selection.
+        self.start_pump.durability.settle_selection_failure();
+        Ok(())
     }
 
     fn wait_publication(
@@ -222,18 +226,9 @@ impl SupervisorState {
             };
             let principal = principal(self.venus.as_ref(), client.peer);
             match &client.incoming {
-                Ok(Incoming::Stop(target)) => {
-                    if admission::admit(
-                        principal,
-                        None,
-                        admission::STOP,
-                        self.agents.terminal_access,
-                    )
-                    .is_ok()
-                    {
-                        self.start_pump.observe_stop_while_writing(target);
-                    }
-                    self.start_pump.defer_client(client);
+                Ok(Incoming::Stop(_)) => {
+                    self.start_pump
+                        .defer_stop(client, principal, self.agents.terminal_access);
                 }
                 Ok(Incoming::Request(request))
                     if independent(&request.action)

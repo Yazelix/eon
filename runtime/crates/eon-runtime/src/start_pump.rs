@@ -10,8 +10,10 @@
 //! held, so nothing is ever answered from state that may be wrong.
 
 use super::{
-    control::{self, Client, ControlResponse, Incoming, PendingReplies},
+    admission::{self, Principal},
+    control::{self, Client, ControlResponse, Dispatched, Incoming, PendingReplies},
     diagnostics::{DiagnosticLog, bench_trace, bench_tracing},
+    managed_environment::TerminalAccess,
 };
 use eon_workspace_protocol::v53::{
     Action, BusyTerminals, LifecycleResponse, Request, Response, WorkspaceAction,
@@ -155,7 +157,31 @@ impl StartPump {
         self.held.push_back(client);
     }
 
-    /// The oldest held client, which the loop serves before any new one.
+    /// A Stop that cancels publication must run before any deferred change.
+    /// Refuse it in Reserved Stop framing before it can affect the worker.
+    pub(super) fn defer_stop(
+        &mut self,
+        client: Client,
+        principal: Principal,
+        access: TerminalAccess,
+    ) {
+        let Ok(Incoming::Stop(generation)) = &client.incoming else {
+            unreachable!("only Reserved Stop reaches this path")
+        };
+        if let Err(error) = admission::admit(principal, None, admission::STOP, access) {
+            control::dispatch_client(
+                client,
+                |_, _| Dispatched::Stop(control::stop_failure(error), false),
+                Some(&self.pending),
+            );
+        } else if self.observe_stop_while_writing(generation) {
+            self.held.push_front(client);
+        } else {
+            self.defer_client(client);
+        }
+    }
+
+    /// The oldest held client, except an admitted Stop that cancelled publication.
     pub(super) fn next_held(&mut self) -> Option<Client> {
         self.held.pop_front()
     }
@@ -217,13 +243,17 @@ impl StartPump {
         let Some(client) = control::read_client(stream) else {
             return;
         };
+        if matches!(client.incoming, Ok(Incoming::Stop(_))) {
+            // The private control socket grants owner authority; neither the
+            // native principal's extra popup-key grant nor terminal_access
+            // affects the ungoverned lifecycle Stop.
+            self.defer_stop(client, Principal::Owner, TerminalAccess::None);
+            return;
+        }
         let now = Instant::now();
         let reply = match &client.incoming {
             Ok(Incoming::Request(req)) => self.capture.as_ref().and_then(|c| c.answer(req, now)),
-            Ok(Incoming::Stop(generation)) => {
-                self.observe_stop_while_writing(generation);
-                None
-            }
+            Ok(Incoming::Stop(_)) => unreachable!(),
             Err(_) => None,
         };
         if reply.is_some() || client.incoming.is_err() {
@@ -316,6 +346,39 @@ mod tests {
             stale_busy: None,
             fresh_until: None,
         }
+    }
+
+    #[test]
+    fn deferred_stop_checks_lifecycle_admission_before_queueing() {
+        use crate::{
+            admission::{Effect, Principal},
+            control::Client,
+            managed_environment::TerminalAccess,
+        };
+        use eon_workspace_protocol::stop;
+        let mut pump = StartPump::default();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        pump.defer_stop(
+            Client {
+                stream: server,
+                incoming: Ok(Incoming::Stop("g1-00000000000000000000000000000001".into())),
+                peer: None,
+            },
+            Principal::Denying(Effect::Lifecycle),
+            TerminalAccess::None,
+        );
+        assert!(pump.next_held().is_none());
+        let mut bytes = vec![0; stop::HEADER_BYTES];
+        client.read_exact(&mut bytes).unwrap();
+        bytes.resize(stop::reply_len(&bytes).unwrap(), 0);
+        client.read_exact(&mut bytes[stop::HEADER_BYTES..]).unwrap();
+        assert!(matches!(
+            stop::decode_reply(&bytes).unwrap(),
+            stop::Reply::Failure { code, .. } if code == "not-granted"
+        ));
     }
 
     #[test]

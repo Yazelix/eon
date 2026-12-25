@@ -99,6 +99,43 @@ fn hold(runtime: &Runtime, at: Stage) -> (Worker, Receiver<()>, mpsc::Sender<()>
 }
 
 #[test]
+fn confirming_an_absent_checkpoint_publishes_and_syncs_only_once() {
+    let mut runtime = Runtime::new();
+    runtime.original.header.created_build = runtime.original.header.active_build.clone();
+    let header = &runtime.original.header;
+    crate::generation::Identity::initial(&header.generation, &header.active_build, None)
+        .publish(runtime.path.parent().unwrap())
+        .unwrap();
+    let mut stages = Vec::new();
+    confirm(&runtime.path, &runtime.original, |stage| {
+        stages.push(stage);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        stages,
+        [
+            Stage::Write,
+            Stage::FileSync,
+            Stage::Rename,
+            Stage::DirectorySync
+        ]
+    );
+    assert_eq!(
+        fs::read(&runtime.path).unwrap(),
+        runtime.original.encode().unwrap()
+    );
+
+    stages.clear();
+    confirm(&runtime.path, &runtime.original, |stage| {
+        stages.push(stage);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(stages, [Stage::FileSync, Stage::DirectorySync]);
+}
+
+#[test]
 fn temporary_popup_ids_are_persisted_without_replay_slots() {
     let source = crate::workspace::checkpoint::tests::source_a();
     let snapshots = source.set.snapshots();
