@@ -10,6 +10,33 @@ names the old key and its replacement.
 
 ## Unreleased
 
+## v0.2.1 (2026-12-26)
+
+### Upgrading from v0.2.0
+
+With Nix, run `nix profile upgrade --refresh eon`. A pinned tag install follows
+the upgrade steps in `docs/USAGE.md`. With the Linux installer, first set the two
+`[updates]` keys shown under Update in `docs/USAGE.md`, then run
+`eon update --install`. Windows that are already open keep running v0.2.0 until
+you quit them, and quitting one ends its terminals, so save your work first.
+
+Two entries below start with `Action needed:`. One is about a replaced Nix
+profile link. If it applies to you, repair the link before you upgrade. The other
+is about the optional `SessionStart` hook for agents. The migration floor stays
+at v0.2.0: Eon still loads every configuration that v0.2.0 loaded.
+
+These things act differently, each explained below:
+
+- The Agent popup starts Claude Code in a new session, not in its
+  `claude --resume` picker, unless you set the command yourself.
+- With an agent.toml, `eon agent launch --pane` reads relative `trusted_settings`,
+  `required_files` and `excluded_roots` paths from the folder you launch from, not
+  from the tab's folder.
+- With an agent.toml on Linux, the Agent popup may start `agy` where it started
+  another agent before.
+
+### Changes
+
 - A window whose last terminal closes just as a new tab, a new session or a new
   session name is asked for now ends cleanly. Before, it could stay open and answer
   every command with an error. Such a request fails with `generation-ending`
@@ -36,7 +63,7 @@ names the old key and its replacement.
 - Deprecated: updating a Nix profile entry through `eon update`. Use
   `nix profile upgrade --refresh ENTRY`, with the entry name that
   `nix profile list` shows. Everything below still works in this release and may
-  first be removed in the first minor release on or after 24 February 2027.
+  first be removed in the first minor release on or after 1 March 2027.
   Direct Linux installs keep `eon update --check` and `eon update --install`
   (`eon-r0ydh`, EON-C37, EON-C41).
   - Flags: `eon update --profile` and `eon update --entry`. Check and Install on
