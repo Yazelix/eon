@@ -1,11 +1,4 @@
 //! Shared EONR v1 topology; bytes grant no process, filesystem or registry authority.
-#![cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the recovery codec has test callers pending Update export and import"
-    )
-)]
 
 use eon_workspace_protocol::v53::{
     MAX_COLUMNS, MAX_DIRECTORY_BYTES, MAX_ENTRIES, MAX_ENTRY_ID_BYTES, MAX_LABEL_BYTES,

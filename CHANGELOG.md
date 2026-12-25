@@ -71,8 +71,8 @@ names the old key and its replacement.
   labels and persistent popups of a local window. It verifies surviving Orbit
   runs before attaching and shows stopped slots for missing runs. Inspect and
   session listings report recovery damage. A crash with no surviving terminals
-  releases the old window for the next launch once its residue is safe to
-  clean. An unsafe checkpoint reports its path and how to recover. After
+  releases the old window and opens a fresh one in the same launch once its
+  residue is safe to clean. An unsafe checkpoint reports its path and how to recover. After
   repair, Start can continue in the same window. Window Stop reports
   checkpoint clearance in JSON.
 

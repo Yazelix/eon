@@ -283,9 +283,10 @@ Recovery promises the last committed selection, not the last visible click.
    sockets and expired scrollback snapshots. Settle the validated private
    publisher temporary file and archive any safe checkpoint. Release the
    lifetime once the directory contains only eligible metadata and verified
-   archives. Exit 1 and tell the user the next bare launch will open a new
-   window once release succeeds. If release is blocked, report the path of
-   the retained generation and any blocking residue.
+   archives. Once the absence of live runs and safe release are established,
+   continue the same launch with a fresh window. Damaged, unsafe or uncertain
+   records still refuse rather than treating uncertainty as absence. If release
+   is blocked, report the path of the retained generation and blocking residue.
 7. A sibling natural exit prunes its own live target but preserves recovered
    stopped siblings. The **last live exit still ends the local window under
    C8**; no placeholder-only window or persistence-retry owner remains.

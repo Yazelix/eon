@@ -696,6 +696,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   Amended on 2026-12-23 (approved by eon-desk) by `eon-7cf0y.20`: detaching does not promise that terminals outlive a logout.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed hint proof remains open.
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-remote-workspaces-52i4.6`: after same-boot recovery a tab may hold stopped slots or be inert, until it is changed or the window's last live terminal ends.
 - **Consumer:** One local Eon session user.
 - **Trigger:** Launch, create or close a tab, create, close or rename a pane, create a column, traverse focus,
   reorder the active tab or selected pane, move the selected pane into a neighbouring column, zoom the
@@ -2080,6 +2081,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   built-in Agent command for Claude is `claude`, in place of `claude --resume`,
   and the rules for a directory with no earlier session and for a command that
   ends.
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-remote-workspaces-52i4.6`: EONW v53, and pins and tags survive same-boot checkpoint recovery.
 - **Consumer:** One local CLI or approved composition controlling a live Eon
   supervisor.
 - **Trigger:** The client submits one versioned session or supervisor-lifecycle
@@ -2832,11 +2834,37 @@ names its socket. CLI JSON names a session `session` and a terminal
   ASCII punctuation keys). Other payload layouts, the six-byte prefix and
   Reserved Stop remain unchanged. Workspace requests and snapshots keep
   exact-version admission.
-  EONW v53 carries recovery state and checkpoint failures in workspace and
-  subscription snapshots. Tabs can be inert; stopped panes and popups carry
-  their stopped reason, and a popup can outlive its catalog entry. C39 adds
-  `recovery-degraded` and `checkpoint-failed` events. Reserved Stop keeps its
-  request and reply bytes.
+  EONW v53 carries recovery state and checkpoint failures. An optional value is
+  one presence byte, 0 or 1, followed by the value when it is 1.
+  A Failure appends an optional checkpoint effect after its code and detail:
+  one durability byte (0 failed, 1 uncertain), then three counted ID lists in
+  the order started terminals, stopped terminals, registrations. The terminal
+  lists hold at most 256 canonical `terminal-N` IDs each, the last list at most
+  32 full persistent IDs. A session's registration error keeps the v52 form,
+  code and detail only.
+  A Tab gains an inert byte (0 or 1) directly after its pending byte. An inert
+  tab is not pending, has no pane and has no live popup.
+  A Pane appends an optional stopped reason (0 ended, 1 start unconfirmed).
+  A Popup appends, in this order, the same optional stopped reason, a
+  catalog-missing byte (0 or 1), an optional saved label and an optional
+  absolute launch directory. A popup with a missing catalog entry carries both.
+  A stopped pane or popup has an empty endpoint and no attention value, and a
+  stopped pane is not live.
+  The Snapshot payload ends with an optional recovery record and then an
+  optional Failure, the last checkpoint failure. A recovery record is one state
+  byte (0 restored, 1 degraded), a code of at most 128 bytes, a detail of at most
+  1024 bytes and an optional absolute preserved path. A subscription's window
+  snapshot ends with the same two values.
+  Event kind 7 is recovery and carries a degraded recovery record without its
+  state byte. Event kind 8 is checkpoint and carries a Failure.
+  A snapshot with a recovery record or a checkpoint failure admits only
+  canonical `terminal-N` IDs of at most 29 bytes. The endpoint of a popup that
+  carries a launch directory has at most 108 bytes. With these two limits every
+  legal Snapshot fits one frame of 2 MiB.
+  Decoding refuses other values. A close scope may name no terminal, for a
+  scope that holds only stopped slots. The six-byte prefix and Reserved Stop's
+  request and reply are unchanged (EON-C11). Workspace requests and snapshots
+  keep exact-version admission.
   The Google wire amendment (`eon-o9f3h.1`) adds optional Google quota and
   failure records to Snapshot: fresh/stale state, observation and windows,
   with at most six scoped windows, only 300/10080-minute periods and unique
@@ -4444,12 +4472,12 @@ popup or automatic tutorial launch.
   Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S1): terminal IDs `terminal-N`.
   Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule) by `eon-30skm` (S3): its prose says session for the product concept.
   Amended on 2026-12-09 (decided under Lucca's delegation) by `eon-7hvmq`:
-  more than 256 valid live runs, not counting pending pairs under the former
-  cleanup policy, refuse recovery
+  more than 256 valid live runs, not counting pending pairs, refuse recovery
   before any lease, as a partial-acquisition failure, publishing no session.
   Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: Recovery checks typed terminal and run IDs.
   Estimated shared Rust LOC: Child A, +105 production / +132 test.
   V11 recovery proof remains open.
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-remote-workspaces-52i4.6`: same-boot recovery restores the window's checkpoint around the surviving terminals, and surviving pending Files runs now count toward the limit of 256 valid live runs.
 - **Consumer:** One local Eon or eonbase user on the same boot and login.
 - **Trigger:** An Eon-launched Orbit crosses Ready, its supervisor disappears,
   its acquired owner dies, a replacement targets the same exact generation,
@@ -4733,6 +4761,7 @@ popup or automatic tutorial launch.
   Amended on 2026-11-09 (approved by Lucca on 2026-11-09, relayed by eon-overseer) by `eon-fv1j0`: a launch's `--dir` is t1's launch directory.
   Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing rule) by `eon-el45.1`: the worktree tab pointer (EON-C42).
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for raw directory bytes.
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-remote-workspaces-52i4.6`: the launch directory persists as far as EON-C15's checkpoint does.
 - **Consumer:** One local Eon session user creating tabs and panes.
 - **Trigger:** Eon creates or recovers a session, creates a tab or pane, or an
   approved same-user client explicitly retargets one live tab.
@@ -4815,6 +4844,7 @@ popup or automatic tutorial launch.
   Amended on 2026-12-02 (approved by eon-desk, ruling 7a) by `eon-wprfa`: Files Ctrl+S search-view exception.
   Amended on 2026-12-02 (approved by eon-desk, 02:49 BRT) by `eon-wprfa`: Files Alt+Enter refusal in virtual directories.
   Amended on 2026-12-09 (approved by Lucca on 2026-11-12, digest row D11) by `eon-a5am3`: launching with `--dir` while recovering live terminals opens a new tab at DIR.
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-remote-workspaces-52i4.6`: recovery keeps a recorded Files popup in its tab and shows the Files run of a pending pair as a pane of the Recovered session.
 - **Consumer:** One person starting or using full Eon.
 - **Trigger:** Eon needs the first pane for a new tab, or the person presses
   Alt+Z or Alt+Shift+Y.
@@ -4909,10 +4939,12 @@ popup or automatic tutorial launch.
   - Venus keeps the tab bar visible and replaces the pane stack with the pair,
     using Eon's fixed popup margins. The
     previous terminal is not composited underneath. Attach and recovery never
-    create an automatic pair. With checkpoint recovery, preserve a verified
-    surviving Files run as ordinary Files. Clear its pending chooser state;
-    recovery does not replay a pick or start a first pane. A stopped Files
-    placeholder cannot receive Files commands.
+    create an automatic pair. Checkpoint recovery keeps a verified surviving
+    Files run. A Files popup that the checkpoint records in a tab returns as
+    that tab's Files popup. The Files run of a pair whose tab was still pending
+    becomes an ordinary pane of the Recovered session, and its pending chooser
+    state is cleared. Recovery does not replay a pick or start a first pane.
+    A stopped Files placeholder cannot receive Files commands.
   - Left/right focus actions continue to traverse and wrap live tabs
     while the pair stays bound to its original tab. Another active tab shows
     its selected pane; returning shows the same pair for normal acceptance or
@@ -7073,6 +7105,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: A stale ID cannot resolve as a display name.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed targeting proof remains open.
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-remote-workspaces-52i4.6`: same-boot recovery restores recorded session membership and the last committed selection.
 - **Consumer:** One full-Eon user, or an agent working for them, who keeps
   several separate sets of work in one Eon window.
 - **Trigger:** Alt+Shift+S or Commands > Switch session; Alt+Shift+1
@@ -7615,6 +7648,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   input is sent. Estimated shared Rust LOC: Child B, +362 production /
   +288 test. Typed send guard and mixed-version refusal proof remains open.
   Amended on 2026-12-24 (approved by eon-desk under Lucca's delegation) by `eon-t8uh9`: `--if-agent`.
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-remote-workspaces-52i4.6`: the request travels in EONW v53.
 - **Consumer:** An agent or script running as the person's user, in an Eon
   terminal or outside one.
 - **Trigger:**
@@ -7837,8 +7871,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - No failure changes focus or session state.
 - **Owner:**
   - Eon Runtime: policy, TEXT and `--key` validation, target resolution, the
-    Enter delay, the current EONW request (v52 from the typed-ID cutover)
-    and the CLI projection;
+    Enter delay, the current EONW request (v53) and the CLI projection;
   - Orbit: ORB-C5 lease input (management v11), owning terminal-state-aware
     key encoding.
 - **Boundary:** None of the following:
@@ -8080,6 +8113,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: One typed ID addresses the same registration.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed projection proof remains open.
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-remote-workspaces-52i4.6`: a recovered session gets its saved persistent ID back after an exact Lookup.
 - **Consumer:** Local Eon session clients and the host's ID-targeted session
   operations: the `eon session` commands and JSON (EON-C10), event
   subscribers (EON-C39) and Venus. Remote clients are planned under the
@@ -8341,6 +8375,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: Event filters reuse typed session targeting.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed filter proof remains open.
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-remote-workspaces-52i4.6`: `recovery-degraded` and `checkpoint-failed` events, and `tab-directory` reports a change of the content state.
 - **Consumer:** An agent or script running as the person's user, in an Eon
   terminal or outside one, that must notice session and attention changes
   without polling: an overseer answering its tab's questions (`eon-ciwn.4`),
@@ -9887,6 +9922,7 @@ reference to existing pane creation, not by the unapproved targeting beads.
 - **Status:** Planned (`eon-el45.1`), approved on 2026-11-10 by eon-overseer
   under Lucca's standing rule to decide unless critical. Nothing is
   implemented.
+  Amended on 2026-12-24 (approved by eon-desk) by `eon-remote-workspaces-52i4.6`: a checkpoint restores a tab's directory bytes, and a synthetic recovery tab proves no earlier worktree use.
 - **Consumer:** A person, or an agent or script running as that person, who starts a piece
   of work in its own Git worktree, lists the worktrees of a repository, and removes one.
 - **Trigger:**
