@@ -518,6 +518,7 @@ fn crash_across_start_publication_never_replays_a_missing_or_live_run() {
             "eon",
             &supervisor::LaunchOptions {
                 directory: env::var_os("EON_TEST_HOSTLESS").map(PathBuf::from),
+                lifetime: env::var_os("EON_TEST_EXACT_LIFETIME").map(|_| LIFE.into()),
                 ..Default::default()
             },
         );
@@ -694,5 +695,69 @@ fn crash_across_start_publication_never_replays_a_missing_or_live_run() {
             if live || fresh { "start\n" } else { "" },
             "{cut}"
         );
+    }
+}
+
+#[test]
+fn hostless_recovery_refuses_damaged_checkpoint_and_never_redirects_exact_attach() {
+    use std::{env, process::Command};
+    const TEST: &str = "supervisor::durability::tests::crash_across_start_publication_never_replays_a_missing_or_live_run";
+    for case in ["damaged", "unsafe", "exact"] {
+        let root = TempDir::private();
+        let runtime = crate::generation::generation_directory(&root, LIFE);
+        prepare_runtime(&runtime).unwrap();
+        let header = header(&root);
+        crate::generation::Identity::initial(LIFE, &header.active_build, None)
+            .publish(&runtime)
+            .unwrap();
+        drop(
+            crate::supervisor::lock_supervisor_lifecycle(&crate::supervisor::supervisor_lock_path(
+                &root, LIFE,
+            ))
+            .unwrap(),
+        );
+        let canonical = runtime.join("recovery.checkpoint");
+        if case == "damaged" {
+            crate::private_file::publish(&canonical, b"invalid").unwrap();
+        }
+        if case == "unsafe" {
+            std::os::unix::fs::symlink(root.join("elsewhere"), &canonical).unwrap();
+        }
+        let mut child = Command::new(env::current_exe().unwrap());
+        child
+            .args(["--exact", TEST, "--nocapture"])
+            .env("EON_TEST_START_REPLACEMENT", &root)
+            .env("EON_RUNTIME_DIR", &root)
+            .env_remove("EON_WINDOW_RUNTIME_DIR")
+            .env("EON_CONFIG_HOME", &root)
+            .env("HOME", &root)
+            .env("XDG_STATE_HOME", root.join("state"))
+            .current_dir(&root);
+        if case == "exact" {
+            child.env("EON_TEST_EXACT_LIFETIME", "1");
+        }
+        let result = child.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let result = fs::read_to_string(root.join("replacement-result")).unwrap();
+        assert!(result.contains("no live recovery"), "{case}: {result}");
+        if case == "exact" {
+            assert!(result.contains("named lifetime has ended"), "{result}");
+            assert!(!runtime.exists());
+        } else {
+            assert!(result.contains("retained"), "{case}: {result}");
+            assert!(runtime.join("identity").exists());
+            if case == "damaged" {
+                assert_eq!(fs::read(&canonical).unwrap(), b"invalid");
+            } else {
+                assert_eq!(fs::read_link(&canonical).unwrap(), root.join("elsewhere"));
+            }
+        }
+        assert!(
+            fs::read_dir(root.join("generations"))
+                .unwrap()
+                .all(|entry| { entry.unwrap().file_name() == LIFE }),
+            "no fresh lifetime without authorization"
+        );
+        assert!(!root.join("starts").exists());
     }
 }
