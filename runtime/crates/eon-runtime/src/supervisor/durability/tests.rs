@@ -516,7 +516,10 @@ fn crash_across_start_publication_never_replays_a_missing_or_live_run() {
             true,
             false,
             "eon",
-            &supervisor::LaunchOptions::default(),
+            &supervisor::LaunchOptions {
+                directory: env::var_os("EON_TEST_HOSTLESS").map(PathBuf::from),
+                ..Default::default()
+            },
         );
         fs::write(
             root.join("replacement-result"),
@@ -590,10 +593,15 @@ fn crash_across_start_publication_never_replays_a_missing_or_live_run() {
         sessions::tests::script(&root.join("venus"), supervisor::tests::ADMITTED_VENUS);
         fs::write(
             root.join("config.toml"),
-            "[terminal]\nfont_fallbacks = []\n[anima]\nenabled = false\n",
+            "[terminal]\nfont_fallbacks = []\n[anima]\nenabled = false\n[shell]\ncommand = [\"sh\", \"-c\", \"exec sleep 60\"]\n",
         )
         .unwrap();
-        let child = Command::new(&image)
+        let fresh = matches!(cut, "before-intent" | "before-record");
+        let mut command = Command::new(&image);
+        if fresh {
+            command.env("EON_TEST_HOSTLESS", &root);
+        }
+        let child = command
             .args(["--exact", TEST, "--nocapture"])
             .env("EON_TEST_START_REPLACEMENT", &root)
             .env("EON_RUNTIME_DIR", &root)
@@ -607,7 +615,40 @@ fn crash_across_start_publication_never_replays_a_missing_or_live_run() {
         let mut child = ChildGuard::new(child);
         let result = root.join("replacement-result");
         let bound = Duration::from_secs(10);
-        if live {
+        if fresh {
+            let (generation, sock, snapshot) = wait_for(
+                "fresh replacement in same launch",
+                bound,
+                || {
+                    assert!(!result.exists(), "{cut}: {:?}", fs::read_to_string(&result));
+                    let entries = fs::read_dir(root.join("generations")).ok()?;
+                    for entry in entries.flatten() {
+                        let generation = entry.file_name().into_string().ok()?;
+                        if generation == LIFE {
+                            continue;
+                        }
+                        let sock = entry.path().join("eon.sock");
+                        if let Ok(control::ControlResponse::Workspace(Response::Snapshot(snapshot))) =
+                            control::send_action(&sock, Action::Workspace(WorkspaceAction::Inspect))
+                            && snapshot
+                                .tabs
+                                .iter()
+                                .any(|tab| tab.panes().any(|pane| pane.live))
+                        {
+                            return Some((generation, sock, snapshot));
+                        }
+                    }
+                    None
+                },
+            );
+            assert!(snapshot.recovery.is_none());
+            assert!(!runtime.join("identity").exists());
+            assert!(!runtime.join("recovery.checkpoint").exists());
+            assert!(matches!(
+                control::send_stop_on(UnixStream::connect(sock).unwrap(), &generation).unwrap(),
+                eon_workspace_protocol::stop::Reply::Stopped { .. }
+            ));
+        } else if live {
             let sock = runtime.join("eon.sock");
             let slot = slot.unwrap();
             let snapshot = wait_for("replacement snapshot", bound, || {
@@ -634,13 +675,7 @@ fn crash_across_start_publication_never_replays_a_missing_or_live_run() {
             fs::read_to_string(&result).ok()
         });
         assert!(child.wait().unwrap().success());
-        let expected = if live {
-            "exit 0"
-        } else if cut == "empty-record" {
-            "record"
-        } else {
-            "no live recovery"
-        };
+        let expected = if live || fresh { "exit 0" } else { "record" };
         assert!(result.contains(expected), "{cut}: {result}");
         if matches!(cut, "before-intent" | "before-record") {
             assert!(!result.contains("retained"), "{cut}: {result}");
@@ -654,6 +689,10 @@ fn crash_across_start_publication_never_replays_a_missing_or_live_run() {
                 None
             );
         }
-        assert_eq!(starts(), if live { "start\n" } else { "" }, "{cut}");
+        assert_eq!(
+            starts(),
+            if live || fresh { "start\n" } else { "" },
+            "{cut}"
+        );
     }
 }

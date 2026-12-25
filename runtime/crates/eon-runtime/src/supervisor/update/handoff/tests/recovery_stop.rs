@@ -10,6 +10,27 @@ fn stop_cli_process() {
     let Some(root) = env::var_os("EON_TEST_R9_CLI").map(PathBuf::from) else {
         return;
     };
+    if env::var_os("EON_TEST_R9_FRESH").is_some() {
+        let mut inputs = inputs(&root, "a");
+        inputs.venus = root.join("venus");
+        assert_eq!(
+            launch_current(
+                &inputs,
+                LaunchMode::Workspace,
+                &["sh".into(), "-c".into(), "exec sleep 60".into()],
+                true,
+                false,
+                "eon",
+                &LaunchOptions {
+                    directory: Some(root.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+            0
+        );
+        return;
+    }
     if env::var_os("EON_TEST_R9_LAUNCH_GATE").is_some() {
         let result = launch_current(
             &inputs(&root, "a"),
@@ -248,25 +269,67 @@ fn reservation_survives_owner_exit_and_releases_on_cli_death() {
             }
             probe.finish();
             cli.finish();
-            let _lifecycle = crate::supervisor::try_lock_supervisor_lifecycle(&lock)
-                .unwrap()
-                .unwrap();
-            cleanup_metadata(&runtime).unwrap();
+            // The next real launch must reclaim the orphan, not require a
+            // caller to run metadata cleanup first.
+            assert!(runtime.join("identity").is_file());
+            assert_eq!(fs::read(&reservation).unwrap(), [1]);
+            sessions::tests::script(
+                &root.join("venus"),
+                crate::supervisor::tests::ADMITTED_VENUS,
+            );
+            let output = File::create(root.join("fresh-launch-output")).unwrap();
+            let mut command = Command::new(env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "supervisor::update::handoff::tests::recovery_stop::stop_cli_process",
+                    "--nocapture",
+                ])
+                .env("EON_TEST_R9_CLI", root)
+                .env("EON_TEST_R9_FRESH", "1")
+                .env_remove("EON_TEST_R9_LAUNCH_GATE")
+                .env("EON_CONFIG_HOME", root)
+                .env("HOME", root)
+                .env("EON_RUNTIME_DIR", root)
+                .env("XDG_STATE_HOME", root.join("state"))
+                .env_remove(WINDOW_RUNTIME)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stdout(output.try_clone().unwrap())
+                .stderr(output);
+            for key in eon_workspace_protocol::launch::TERMINAL_MARKERS {
+                command.env_remove(key);
+            }
+            let mut fresh = ChildGuard::new(command.spawn().unwrap());
+            let (generation, socket) =
+                crate::test_support::wait_for("fresh lifetime", START, || {
+                    assert!(
+                        fresh.try_wait().unwrap().is_none(),
+                        "{}",
+                        fs::read_to_string(root.join("fresh-launch-output")).unwrap()
+                    );
+                    fs::read_dir(root.join("generations"))
+                        .unwrap()
+                        .flatten()
+                        .find_map(|entry| {
+                            let generation = entry.file_name().into_string().ok()?;
+                            if generation == LIFE {
+                                return None;
+                            }
+                            let socket = entry.path().join("eon.sock");
+                            let reply = crate::control::probe_generation_runtime(&socket).ok()?;
+                            (!reply.terminal_inventory.is_empty()).then_some((generation, socket))
+                        })
+                });
             assert!(!runtime.exists());
-            drop(_lifecycle);
-            let namespace =
-                NamespaceLock::acquire(crate::generation::Namespace::standalone(root)).unwrap();
-            assert_eq!(namespace.select(&build).unwrap(), None);
-            let fresh = namespace.allocate(&launch_inputs).unwrap();
-            let _lifecycle =
-                lock_supervisor_lifecycle(&supervisor_lock_path(root, &fresh)).unwrap();
-            let identity = crate::generation::record_launcher(
-                &launch_inputs,
-                &generation_directory(root, &fresh),
-            )
-            .unwrap();
-            assert_eq!(identity.active_build, build);
-            assert_eq!(namespace.select(&build).unwrap(), Some(fresh));
+            assert!(matches!(
+                send_stop_on(connect_control(&socket).unwrap(), &generation).unwrap(),
+                stop::Reply::Stopped { .. }
+            ));
+            until("fresh supervisor exit", || {
+                fresh.try_wait().unwrap().is_some()
+            });
+            assert!(fresh.wait().unwrap().success());
         }
     }
 }

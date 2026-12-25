@@ -243,6 +243,44 @@ pub(super) fn launch_current(
     application_id: &str,
     options: &LaunchOptions,
 ) -> Result<i32, String> {
+    // Keep the inherited display descriptor across a safely retired hostless lifetime.
+    let mut display = None;
+    let mut isolated = false;
+    loop {
+        if let Some(code) = launch_selected(
+            inputs,
+            mode,
+            child,
+            attach_existing,
+            decorations,
+            application_id,
+            options,
+            &mut display,
+            &mut isolated,
+        )? {
+            return Ok(code);
+        }
+        if options.lifetime.is_some() {
+            return Err("no live recovery: the named lifetime has ended".into());
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "launch inputs and descriptor ownership"
+)]
+fn launch_selected(
+    inputs: &Inputs,
+    mode: LaunchMode,
+    child: &[OsString],
+    attach_existing: bool,
+    decorations: bool,
+    application_id: &str,
+    options: &LaunchOptions,
+    display: &mut Option<OwnedFd>,
+    isolated: &mut bool,
+) -> Result<Option<i32>, String> {
     let base = base_runtime_directory(if mode == LaunchMode::Workspace {
         "eon"
     } else {
@@ -422,19 +460,21 @@ pub(super) fn launch_current(
             }
         };
         reason = Some("launch descriptor isolation failed");
-        let display = isolate_launch_descriptors()
-            .map_err(|error| format!("cannot isolate launch descriptors: {error}"))?;
+        if !*isolated {
+            *display = isolate_launch_descriptors()
+                .map_err(|error| format!("cannot isolate launch descriptors: {error}"))?;
+            *isolated = true;
+        }
         Ok(ControlFlow::Continue((
             generation,
             runtime,
             lifecycle_lock,
             namespace_lock,
-            display,
         )))
     })();
-    let (generation, runtime, lifecycle_lock, namespace_lock, display) = match pre_log {
+    let (generation, runtime, lifecycle_lock, namespace_lock) = match pre_log {
         Ok(ControlFlow::Continue(ready)) => ready,
-        Ok(ControlFlow::Break(code)) => return Ok(code),
+        Ok(ControlFlow::Break(code)) => return Ok(Some(code)),
         Err(error) => {
             if let Some(parsed) = preflight {
                 parsed.warn(None);
@@ -482,7 +522,8 @@ pub(super) fn launch_current(
     // desktop-locale read.
     managed_environment::note_desktop_locale(&log);
     log.record(&match &result {
-        Ok(code) => format!("supervisor exited with status {code}"),
+        Ok(Some(code)) => format!("supervisor exited with status {code}"),
+        Ok(None) => "hostless lifetime retired".into(),
         Err(error) => format!("supervisor failed: {error}"),
     });
     result.or_else(|error| {
@@ -491,6 +532,7 @@ pub(super) fn launch_current(
                 return Err(format!("{error}; {RUNNING_WINDOW_DIRECTORY}"));
             }
             attach_competing_supervisor(inputs, &socket, &runtime, &generation, mode, &error)
+                .map(Some)
         } else {
             Err(error)
         }
@@ -1390,7 +1432,7 @@ fn supervise(
     namespace_lock: Option<super::generation::NamespaceLock<'_>>,
     base: &Path,
     runtime: &Path,
-    mut display: Option<OwnedFd>,
+    display: &mut Option<OwnedFd>,
     child: &[OsString],
     directory: Option<PathBuf>,
     generation: &str,
@@ -1399,7 +1441,7 @@ fn supervise(
     decorations: bool,
     log: &Arc<DiagnosticLog>,
     start_timeout: Duration,
-) -> Result<i32, String> {
+) -> Result<Option<i32>, String> {
     #[cfg(test)]
     crate::fixtures::assert_not_update_validator("supervisor launch resources");
     let build = current_generation(inputs)?;
@@ -1428,31 +1470,11 @@ fn supervise(
             return Err("no live recovery: checkpoint without a private identity".into());
         }
     }
-    let started_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| format!("cannot record supervisor start: {error}"))?
-        .as_millis()
-        .try_into()
-        .map_err(|_| "supervisor start time exceeds Unix milliseconds")?;
     let root = runtime
         .parent()
         .and_then(Path::parent)
         .expect("generation runtime has a root");
-    let window = Namespace { base, root }.window_id();
-    let running = (mode == LaunchMode::Workspace)
-        .then(|| Running::start(base.to_owned(), runtime, generation, Arc::clone(log)))
-        .transpose()?;
-    let first_launch = lifecycle_lock.created;
-    let workspace_ids = if mode == LaunchMode::Workspace {
-        let range = if lifecycle_lock.created {
-            0
-        } else {
-            replacement_id_range(platform::boot_time)?
-        };
-        Some(workspace::IdAllocator::new(runtime.to_path_buf(), range)?)
-    } else {
-        None
-    };
+    let lifecycle_created = lifecycle_lock.created;
     let _lifecycle_lock = lifecycle_lock;
     // A launch `--dir` gives t1 no pair (EON-C18).
     let pair = directory.is_none();
@@ -1492,26 +1514,43 @@ fn supervise(
     )?;
     let mut editor_sockets = Sockets::recover(runtime, &sessions, log);
     if recovered_identity && sessions.is_empty() {
-        let pristine = first_launch
-            && loaded
-                .as_ref()
-                .is_some_and(|source| source.checkpoint.is_none() && source.damage.is_none());
-        if !pristine {
-            let detail = "no live recovery: no surviving terminal in this lifetime";
-            let release = || {
-                Snapshots::retire(runtime)?;
-                if let Some(source) = &loaded {
-                    source.retire(runtime)?;
-                }
-                cleanup_metadata(runtime)
-            };
-            return Err(match release() {
-                Ok(()) => format!("{detail}; the next launch will open a new window"),
-                Err(error) => format!("{detail}; {} retained: {error}", runtime.display()),
-            });
+        let detail = "no live recovery: no surviving terminal in this lifetime";
+        let source = loaded
+            .as_ref()
+            .expect("retained workspace identity has a recovery source");
+        if let Some(damage) = &source.damage {
+            return Err(format!(
+                "{detail}; {} retained: {}",
+                runtime.display(),
+                damage.detail()
+            ));
         }
-        loaded = None;
+        Snapshots::retire(runtime)
+            .and_then(|()| source.retire(runtime))
+            .and_then(|()| cleanup_metadata(runtime))
+            .map_err(|error| format!("{detail}; {} retained: {error}", runtime.display()))?;
+        return Ok(None);
     }
+    let started_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("cannot record supervisor start: {error}"))?
+        .as_millis()
+        .try_into()
+        .map_err(|_| "supervisor start time exceeds Unix milliseconds")?;
+    let window = Namespace { base, root }.window_id();
+    let running = (mode == LaunchMode::Workspace)
+        .then(|| Running::start(base.to_owned(), runtime, generation, Arc::clone(log)))
+        .transpose()?;
+    let workspace_ids = if mode == LaunchMode::Workspace {
+        let range = if lifecycle_created {
+            0
+        } else {
+            replacement_id_range(platform::boot_time)?
+        };
+        Some(workspace::IdAllocator::new(runtime.to_path_buf(), range)?)
+    } else {
+        None
+    };
     if mode == LaunchMode::Workspace
         && let Err(error) = identity.project_launcher(runtime)
     {
@@ -1647,7 +1686,7 @@ fn supervise(
                 (start_pump, update_listener, control_listener),
                 shutdown_reply,
             );
-            return Ok(0);
+            return Ok(Some(0));
         };
         Some(registration)
     } else {
@@ -1973,6 +2012,7 @@ fn supervise(
         None,
         None,
     )
+    .map(Some)
 }
 
 #[expect(clippy::too_many_arguments, reason = "separate lifecycle owners")]
@@ -6556,7 +6596,7 @@ mod tests {
                 None,
                 &root,
                 &runtime,
-                None,
+                &mut None,
                 &[],
                 Some(root.clone()),
                 generation,
@@ -6566,6 +6606,7 @@ mod tests {
                 &log,
                 super::TERMINAL_START_TIMEOUT,
             )
+            .map(|status| status.expect("terminal supervisor cannot retire a workspace"))
         });
         let idle_budget =
             super::TERMINAL_START_TIMEOUT + 2 * SESSION_CLEANUP_TIMEOUT + Duration::from_secs(5);
@@ -7676,7 +7717,7 @@ mod tests {
                 None,
                 &root,
                 &crate::generation::generation_directory(&root, &generation),
-                None,
+                &mut None,
                 &[],
                 None,
                 &generation,
@@ -7686,6 +7727,9 @@ mod tests {
                 &log,
                 super::TERMINAL_START_TIMEOUT,
             )
+            .and_then(|status| {
+                status.ok_or_else(|| "no live recovery: the named lifetime has ended".into())
+            })
         });
         fs::write(
             root.join("startup-result"),
