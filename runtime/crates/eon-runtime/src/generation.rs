@@ -1640,9 +1640,13 @@ pub(super) fn stop_generation(
         );
     }
     let workspace = !matches!(ask, Ask::Stop);
-    let reservation = workspace
-        .then(|| recovery_stop::Reservation::try_new(&runtime, supervisor))
-        .flatten();
+    // The process Stop is version-independent, but a pre-checkpoint owner
+    // cannot acknowledge this reservation and would retain it as residue.
+    // An unknown protocol similarly supplies no clear evidence.
+    let reservation = (workspace
+        && record.workspace_protocol == Some(eon_workspace_protocol::v53::VERSION))
+    .then(|| recovery_stop::Reservation::try_new(&runtime, supervisor))
+    .flatten();
     let stream = match connect_control(&control) {
         Ok(stream) => stream,
         Err(error) => return report_failure(&failure("stop-failed", error.detail), json),
@@ -2101,6 +2105,56 @@ pub(crate) mod tests {
             stream.write_all(reply).unwrap();
         }
         listener
+    }
+
+    #[test]
+    fn old_workspace_stop_does_not_leave_a_checkpoint_reservation() {
+        use std::io::{Read, Write};
+        let id = "g1-11111111111111111111111111111111";
+        let base = TempDir::private();
+        let directory = private_generation_dir(&base, id);
+        let current = super::current_generation(&crate::fixtures::inputs()).unwrap();
+        super::Identity::initial(id, &current, None)
+            .publish(&directory)
+            .unwrap();
+        let socket = directory.join("eon.sock");
+        let listener = bind_private_socket(&socket);
+        let reservation = directory.join("recovery.stop-reservation");
+        let server = thread::spawn(move || {
+            let mut old =
+                fixture_runtime_reply(id, ((&current, &current), Some("w"), false, true, false));
+            old[4..6].copy_from_slice(&52u16.to_le_bytes());
+            let listener = serve_replies(listener, &[&old]);
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let want = super::stop::encode_request(id).unwrap();
+            let mut actual = vec![0; want.len()];
+            stream.read_exact(&mut actual).unwrap();
+            assert_eq!(actual, want);
+            assert!(
+                !reservation.exists(),
+                "a v52 owner cannot retire the v53 reservation"
+            );
+            stream
+                .write_all(
+                    &super::stop::encode_reply(&super::stop::Reply::Stopped {
+                        generation: id.into(),
+                        terminals: vec![],
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+        });
+        let inputs = crate::fixtures::inputs();
+        let ask = super::Ask::StopWindow(id);
+        assert_eq!(
+            super::stop_generation(&inputs, Namespace::standalone(&base), id, true, &ask, false,)
+                .unwrap(),
+            0
+        );
+        server.join().unwrap();
     }
 
     #[test]
