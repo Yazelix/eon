@@ -687,8 +687,9 @@ A stopped slot shows its reason and has no process endpoint. Showing stopped
 Files or revealing a path there reports that reason. Close the stopped entry
 to open a fresh Files instance.
 A replacement that proves no terminals survived archives the private
-checkpoint and starts a fresh window in the same launch once safe cleanup
-succeeds. Damaged, unsafe or uncertain records still refuse. For an unsafe
+checkpoint and starts a fresh window in the same bare launch once safe cleanup
+succeeds. An exact attach to the retired lifetime reports that it ended.
+Damaged, unsafe or uncertain records still refuse. For an unsafe
 checkpoint on a recovered window, Inspect names the path and
 the reason Start is blocked. Set your regular checkpoint file to mode `0600`
 if the mode is wrong, or move an unsafe entry aside. Retry Start in the same

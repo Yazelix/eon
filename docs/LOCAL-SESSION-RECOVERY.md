@@ -284,8 +284,10 @@ Recovery promises the last committed selection, not the last visible click.
    publisher temporary file and archive any safe checkpoint. Release the
    lifetime once the directory contains only eligible metadata and verified
    archives. Once the absence of live runs and safe release are established,
-   continue the same launch with a fresh window. Damaged, unsafe or uncertain
-   records still refuse rather than treating uncertainty as absence. If release
+   continue the same bare launch with a fresh lifetime and window. An exact
+   attach to the retired lifetime reports that it ended, rather than redirecting
+   to a different window. Damaged, unsafe or uncertain records still refuse
+   rather than treating uncertainty as absence. If release
    is blocked, report the path of the retained generation and blocking residue.
 7. A sibling natural exit prunes its own live target but preserves recovered
    stopped siblings. The **last live exit still ends the local window under
