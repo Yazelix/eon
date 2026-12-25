@@ -2120,7 +2120,6 @@ fn service(
                     // A client that connects during the wait is served at once,
                     // so a key is decided on the screen it was sent for.
                     Accepted::None => {
-                        state.poll_recovered_launch(inputs, config, runtime, generation);
                         #[cfg(test)]
                         tests::idle_entered();
                         let idle = idle();
@@ -2166,6 +2165,11 @@ fn service(
                             *pending = Some(stream);
                         }
                     }
+                }
+                // Do not starve the deferred launch under a steady stream of reads,
+                // but honor already admitted clients (especially Stop) first.
+                if !state.start_pump.has_deferred_clients() {
+                    state.poll_recovered_launch(inputs, config, runtime, generation);
                 }
             }
         })();
