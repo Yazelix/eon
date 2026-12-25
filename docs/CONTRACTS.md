@@ -4445,9 +4445,10 @@ popup or automatic tutorial launch.
 
 - **Full Eon checkpoint.** The [local session recovery contract](LOCAL-SESSION-RECOVERY.md)
   specifies EONR v1, Start intent and confirmation, reconciliation and Stop
-  cleanup. The CLI reserves a generation under a separate short-lived guard
-  and releases the guard before sending one Reserved Stop. The reply bytes stay
-  unchanged. Only a committed identity's active build establishes build
+  cleanup. The CLI reserves a generation reporting the known checkpoint-aware
+  EONW version under a separate short-lived guard and releases the guard before
+  sending one Reserved Stop. Older or unknown versions receive the same Stop
+  without a reservation or a durable-clear claim. The reply bytes stay unchanged. Only a committed identity's active build establishes build
   occupancy. A reserved Stop retains that identity until the reservation
   is released. The CLI reports a durable clear in JSON only when it verifies
   completion using its own locked reservation before releasing metadata.

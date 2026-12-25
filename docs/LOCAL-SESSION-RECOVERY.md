@@ -418,8 +418,11 @@ waits. A path taking both locks takes the lifecycle lock first and only tries
 the guard without waiting. A CLI holding the guard never acquires the
 lifecycle lock. No path waits on a reservation record's lock.
 
-After confirmation and before sending Stop, the CLI tries the guard without
-taking the lifecycle lock, which the target supervisor still owns. It
+After confirmation and before sending Stop to a supervisor reporting the known
+checkpoint-aware EONW version, the CLI tries the guard without taking the
+lifecycle lock, which the target supervisor still owns. For older or unknown
+versions it sends the same Reserved Stop without establishing a reservation,
+and cannot claim durable checkpoint clearance. It
 revalidates the exact target and committed identity. It creates a new empty
 private reservation record inside that generation directory and takes an
 exclusive nonblocking `flock`
