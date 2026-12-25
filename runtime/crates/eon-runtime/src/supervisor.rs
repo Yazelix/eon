@@ -8123,6 +8123,81 @@ mod tests {
     }
 
     #[test]
+    fn deferred_recovered_launch_does_not_follow_a_pruned_workspace() {
+        let root = TempDir::private();
+        let config = root.join("config.toml");
+        fs::write(
+            &config,
+            "[shell]\ncommand = [\"sh\", \"-c\", \"exec sleep 60\"]\n",
+        )
+        .unwrap();
+        let mut inputs = crate::fixtures::inputs();
+        inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
+        let (mut state, peer, _) = leased_window(&root);
+        let set = state.workspaces.as_mut().unwrap();
+        let expected = set.snapshot().workspace;
+        set.dispatch(
+            "add-survivor",
+            None,
+            Action::Workspace(WorkspaceAction::NewWorkspace {
+                name: None,
+                focus: false,
+            }),
+            crate::workspace::tests::prepared,
+            |_| Ok(()),
+        )
+        .unwrap();
+        let pair = set.pairs().next().unwrap().0.to_owned();
+        set.session_ended(&pair, crate::workspace::SessionEnd::Exited, |_| Ok(()))
+            .unwrap();
+        let survivor = set
+            .snapshots()
+            .into_iter()
+            .find(|s| s.workspace != expected)
+            .unwrap();
+        let terminal = survivor.tabs[0].panes().next().unwrap().session.clone();
+        let number = terminal.strip_prefix("terminal-").unwrap().parse().unwrap();
+        let live = sessions::tests::leased_orbit_at(
+            &root,
+            number,
+            "exec sleep 60",
+            Duration::from_secs(5),
+        );
+        let run = live.run_id().to_owned();
+        state.sessions.push(live);
+        state.recovered_launch = Some(super::RecoveredLaunch {
+            workspace: expected.clone(),
+            directory: root.clone(),
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
+        assert_eq!(
+            state.workspaces.as_ref().unwrap().snapshot().workspace,
+            expected
+        );
+        // A is still the shown session in the snapshot, but its last pane's
+        // exit is already known to Orbit. The common dispatch must reconcile
+        // that exit, which makes B shown before the deferred request is admitted.
+        drop(peer);
+        sessions::tests::finish(&mut state.sessions[0]);
+        state.poll_recovered_launch(&inputs, &root, &root, ADMISSION_GENERATION);
+        let after = state.workspaces.as_ref().unwrap().snapshot();
+        let rows: Vec<_> = state
+            .sessions
+            .iter()
+            .map(|s| (s.id.clone(), s.run_id().to_owned()))
+            .collect();
+        sessions::stop_managed_sessions(&mut state.sessions, Duration::from_secs(5)).unwrap();
+        assert!(state.recovered_launch.is_none());
+        assert_eq!(after.workspace, survivor.workspace);
+        assert_eq!(after.workspaces.len(), 1);
+        assert_eq!(
+            after.tabs, survivor.tabs,
+            "deferred launch must not start a tab in B"
+        );
+        assert_eq!(rows, [(terminal, run)]);
+    }
+
+    #[test]
     fn c38_restart_keeps_live_terminals_reachable_when_registry_is_unavailable() {
         use crate::{
             control,
