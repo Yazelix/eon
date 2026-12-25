@@ -1214,6 +1214,14 @@ impl WorkspaceSet {
             .iter()
             .find(|popup| popup.entry == "editor")
             .cloned();
+        if let Some(popup) = &live
+            && let Some(reason) = workspace.recovered.reason(&popup.id)
+        {
+            return Err(action_error(
+                "unavailable",
+                format!("Editor {} is stopped: {}", popup.id, reason.as_str()),
+            ));
+        }
         let available = workspace.definition("editor").is_ok();
         let command = prepare(
             &workspace.tabs[target].directory,
@@ -1289,7 +1297,11 @@ impl WorkspaceSet {
             .iter()
             .position(|t| t.id == r.tab)
             .ok_or_else(miss)?;
-        if !ws.tabs[target].popups.iter().any(|p| p.id == r.popup) {
+        if !ws.tabs[target].popups.iter().any(|p| {
+            p.id == r.popup
+                && p.session.endpoint == r.endpoint
+                && !p.session.endpoint.as_os_str().is_empty()
+        }) {
             return Err(miss());
         }
         if let Some(displaced) = ws.displaced_transient(target, Some(&r.popup))? {

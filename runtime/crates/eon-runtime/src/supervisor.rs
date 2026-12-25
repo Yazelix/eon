@@ -2807,6 +2807,7 @@ impl SupervisorState {
                         }
                         other => unreachable!("finish_edit_reuse only stops popups: {other:?}"),
                     })?;
+                    self.defer_checkpoint_selection(Instant::now());
                     self.workspace_snapshot_in(Some(&reuse.workspace))
                 })
                 .map_or_else(Response::Failure, Response::Snapshot);
@@ -14653,6 +14654,151 @@ rows = 30
         .unwrap();
         drop(lock);
         client.join().unwrap();
+    }
+
+    #[test]
+    fn stopped_recovered_editor_refuses_edit_before_preparing_a_listener() {
+        let root = TempDir::private();
+        let inputs = crate::fixtures::inputs();
+        let (mut state, _pane, _) = leased_window(&root);
+        let _editor = lease_test_popup(&mut state, &root, "editor");
+        let core = state
+            .workspaces
+            .as_ref()
+            .unwrap()
+            .recovery_core(1, &|id| super::durability::live_run(&state.sessions, id))
+            .unwrap();
+        let (mut recovered, _) = WorkspaceSet::restore_crashed(
+            &core,
+            &state.sessions[..1],
+            workspace::IdAllocator::new(root.to_path_buf(), 1).unwrap(),
+            None,
+            None,
+            &root,
+            scrollback_catalog(),
+        )
+        .unwrap();
+        let before = recovered.snapshot();
+        assert!(before.tabs[0].popups[0].endpoint.is_empty());
+        assert!(before.tabs[0].popups[0].stopped_reason.is_some());
+        let err = recovered
+            .edit(
+                "edit-stopped",
+                None,
+                b"/file.rs".to_vec(),
+                |directory, file, live, available| {
+                    managed_environment::prepare_edit(
+                        &root,
+                        &inputs.defaults,
+                        &inputs.managed,
+                        directory,
+                        file,
+                        live,
+                        available,
+                        None,
+                    )
+                },
+                |_| panic!("a stopped editor must not start or stop a terminal"),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "unavailable", "{err:?}");
+        assert_eq!(recovered.snapshot().tabs, before.tabs);
+    }
+
+    #[test]
+    fn successful_editor_reuse_persists_the_new_selection() {
+        use crate::checkpoint::{Checkpoint, Header};
+        use crate::editor::ListenerKind;
+        use eon_workspace_protocol::v53::PopupKey;
+        let root = TempDir::private();
+        let generation = ADMISSION_GENERATION;
+        let runtime = crate::generation::generation_directory(&root, generation);
+        prepare_runtime(&runtime).unwrap();
+        let inputs = crate::fixtures::inputs();
+        let (mut state, _pane, _) = leased_window(&runtime);
+        let _editor = lease_test_popup(&mut state, &runtime, "editor");
+        let members = state.workspaces.as_mut().unwrap();
+        let popup = members.snapshot().tabs[0].popups[0].clone();
+        members
+            .dispatch(
+                "hide",
+                None,
+                Action::InvokePopup {
+                    tab: "t1".into(),
+                    entry: "editor".into(),
+                    expected_instance: Some(popup.id.clone()),
+                    intent: eon_workspace_protocol::v53::InvokeIntent::Toggle,
+                },
+                crate::workspace::tests::prepared,
+                |_| panic!("hiding a keep-alive Editor must not stop it"),
+            )
+            .unwrap();
+        assert!(members.snapshot().tabs[0].selected_popup.is_none());
+        let header = Header {
+            namespace: root.to_str().unwrap().into(),
+            generation: generation.into(),
+            created_build: generation.into(),
+            active_build: generation.into(),
+        };
+        state
+            .start_pump
+            .open_checkpoint(header.clone(), None)
+            .unwrap();
+        state.commit_observed_topology(&inputs, false).unwrap();
+        let disk = || {
+            Checkpoint::decode(
+                &fs::read(runtime.join("recovery.checkpoint")).unwrap(),
+                &header,
+                &[],
+            )
+            .unwrap()
+            .core
+        };
+        let before = disk();
+        assert!(before.sessions[0].tabs[0].selected_popup.is_none());
+        let endpoint = state.sessions[1].endpoint.clone();
+        let (tx, _jobs) = std::sync::mpsc::channel();
+        let (done, rx) = std::sync::mpsc::channel();
+        state.edit_queues.push(super::EditorQueue {
+            endpoint: endpoint.clone(),
+            tx,
+            rx,
+            streams: [None].into(),
+        });
+        done.send((
+            workspace::EditReuse {
+                request_id: "edit-reuse".into(),
+                workspace: "s1".into(),
+                tab: "t1".into(),
+                popup: popup.id.clone(),
+                endpoint,
+                file: "/file.rs".into(),
+                kind: ListenerKind::Helix,
+                key: PopupKey::Unbound,
+            },
+            Ok(()),
+        ))
+        .unwrap();
+        state.poll_pending_edits();
+        assert_eq!(
+            state.workspace_snapshot().unwrap().tabs[0]
+                .selected_popup
+                .as_deref(),
+            Some(popup.id.as_str())
+        );
+        assert_eq!(disk(), before);
+        let deadline = state
+            .start_pump
+            .durability
+            .selection
+            .expect("selection was deferred");
+        state.poll_checkpoint_selection(deadline, &inputs);
+        let after = disk();
+        assert_eq!(after.revision, before.revision + 1);
+        assert_eq!(
+            after.sessions[0].tabs[0].selected_popup.as_deref(),
+            Some(popup.id.as_str())
+        );
     }
 
     #[test]
