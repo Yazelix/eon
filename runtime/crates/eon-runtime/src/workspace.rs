@@ -61,6 +61,9 @@ pub(crate) enum SessionEnd {
     Closed,
 }
 
+/// Performs a session operation, for functions that may have none to perform.
+type Operate<'a> = &'a mut dyn FnMut(SessionOperation) -> Result<(), String>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SessionOperation {
     Start {
@@ -1144,14 +1147,15 @@ impl WorkspaceSet {
         action: Action,
         registration: Option<Registration>,
         prepare: impl FnMut(&PopupCommand, &Path) -> Result<PreparedCommand, String>,
-        operate: impl FnMut(SessionOperation) -> Result<(), String>,
+        mut operate: impl FnMut(SessionOperation) -> Result<(), String>,
     ) -> Result<(), Failure> {
         self.reject_duplicate(request_id)?;
         let index = self.caller_workspace(caller)?;
         if let Action::FocusAttention { tab, target } = &action
             && let Some(workspace) = self.attention_destination(caller, tab).map(str::to_owned)
         {
-            return self.jump(request_id, caller, &workspace, tab, target);
+            let operate = Some(&mut operate as Operate);
+            return self.jump(request_id, caller, &workspace, tab, target, operate);
         }
         let mutating = !matches!(
             action,
@@ -1284,7 +1288,8 @@ impl WorkspaceSet {
 
     /// A queue jump: the `FocusAttention` of `tab` and `target` in
     /// `workspace`, which then becomes the shown workspace (EON-C33). Also used by
-    /// `FocusAttention` when its tab belongs to another workspace (EON-C31).
+    /// `FocusAttention` when its tab belongs to another workspace (EON-C31), which
+    /// alone brings `operate` (`focus_attention`).
     pub(crate) fn jump(
         &mut self,
         request_id: &str,
@@ -1292,6 +1297,7 @@ impl WorkspaceSet {
         workspace: &str,
         tab: &str,
         target: &str,
+        operate: Option<Operate>,
     ) -> Result<(), Failure> {
         self.reject_duplicate(request_id)?;
         self.caller_workspace(caller)?;
@@ -1305,7 +1311,7 @@ impl WorkspaceSet {
                     format!("session {workspace} is not live"),
                 )
             })?;
-        self.workspaces[index].focus_attention(tab, target)?;
+        self.workspaces[index].focus_attention(tab, target, operate)?;
         self.show(index);
         self.remember(request_id, true);
         Ok(())
@@ -1987,7 +1993,9 @@ impl Workspace {
             // request is accepted.
             Action::ToggleSidebar | Action::SetSidebar { .. } => {}
             Action::InputLock(_) => unreachable!("the window owns input lock"),
-            Action::FocusAttention { tab, target } => self.focus_attention(&tab, &target)?,
+            Action::FocusAttention { tab, target } => {
+                self.focus_attention(&tab, &target, Some(&mut operate))?;
+            }
             Action::NextAttention | Action::PreviousAttention => {
                 return Err(action_error(
                     "unavailable",
@@ -3233,8 +3241,14 @@ impl Workspace {
 
     /// Focuses the exact pane or popup `target` of `tab` (EON-C31). A shown
     /// keep-alive popup that is not the target is hidden first; a shown
-    /// transient one is left alone, and only the tab is selected.
-    fn focus_attention(&mut self, tab: &str, target: &str) -> Result<(), Failure> {
+    /// transient one is stopped first. Without `operate`, for a queue action,
+    /// the transient one is left alone, and only the tab is selected.
+    fn focus_attention(
+        &mut self,
+        tab: &str,
+        target: &str,
+        operate: Option<Operate>,
+    ) -> Result<(), Failure> {
         let stale = || action_error("stale-target", format!("{tab} holds no terminal {target}"));
         let tab_index = self
             .tabs
@@ -3249,11 +3263,14 @@ impl Workspace {
         if pane.is_none() && !popup {
             return Err(stale());
         }
-        let covered = self.displaced_transient(tab_index, Some(target))?.is_some();
-        self.active = tab_index;
-        if covered {
-            return Ok(());
+        if let Some(popup) = self.displaced_transient(tab_index, Some(target))? {
+            let Some(mut operate) = operate else {
+                self.active = tab_index;
+                return Ok(());
+            };
+            self.stop_popup(tab_index, popup, &mut operate)?;
         }
+        self.active = tab_index;
         if let Some((column, pane)) = pane {
             let tab = &mut self.tabs[tab_index];
             tab.covered_popup = None;
@@ -4418,9 +4435,21 @@ pub(crate) fn required_effects(
         | Action::ToggleSidebar
         | Action::SetSidebar { .. }
         | Action::InputLock(_)
-        | Action::FocusAttention { .. }
         | Action::NextAttention
         | Action::PreviousAttention => Required::new(of(Arrange)),
+        // It stops a transient popup over its target, in any workspace.
+        Action::FocusAttention { tab, target } => {
+            let stops = routed.is_some_and(|(set, ..)| {
+                set.workspaces.iter().any(|workspace| {
+                    workspace.tab_index(tab).is_ok_and(|index| {
+                        workspace
+                            .displaced_transient(index, Some(target))
+                            .map_or(true, |popup| popup.is_some())
+                    })
+                })
+            });
+            Required::new(of(Arrange).with_if(stops, Close))
+        }
         Action::ReadTerminal { .. } | Action::ReadTerminalHistory { .. } => {
             Required::governed(of(Read))
         }
@@ -6481,14 +6510,18 @@ pub(crate) mod tests {
             "duplicate-request"
         );
 
-        set.jump("jump", None, "s2", &tab, &pane).unwrap();
+        set.jump("jump", None, "s2", &tab, &pane, None).unwrap();
         assert_eq!(set.snapshot().workspace, "s2");
         assert_eq!(set.recent_workspaces, ["s2", "s1"]);
         assert_eq!(
-            set.jump("jump", None, "s2", &tab, &pane).unwrap_err().code,
+            set.jump("jump", None, "s2", &tab, &pane, None)
+                .unwrap_err()
+                .code,
             "duplicate-request"
         );
-        let stale = set.jump("stale", None, "s1", &tab, &pane).unwrap_err();
+        let stale = set
+            .jump("stale", None, "s1", &tab, &pane, None)
+            .unwrap_err();
         assert_eq!(stale.code, "stale-target");
         assert_eq!(
             set.snapshot().workspace,
@@ -8600,6 +8633,10 @@ pub(crate) mod tests {
         let t = tab(&plain);
         let p = pane(&plain);
         let focus = |id: &str| Action::Workspace(WorkspaceAction::FocusId(id.into()));
+        let row = |target: &str| Action::FocusAttention {
+            tab: t.clone(),
+            target: target.into(),
+        };
         let toggle = |tab: &str, entry: &str| invoke(tab, entry);
         let dismiss = |tab: &str, instance: &str| {
             Action::DismissPopup(PopupTarget {
@@ -8998,19 +9035,32 @@ pub(crate) mod tests {
                 new(&[Arrange]),
                 true,
             ),
+            // A row closes a transient popup over its target, in any session.
+            (&transient, None, row(&p), new(&[Arrange, Close]), true),
+            (
+                &transient,
+                Some(&caller),
+                row(&p),
+                new(&[Arrange, Close]),
+                true,
+            ),
             (
                 &transient,
                 None,
-                Action::FocusAttention {
-                    tab: t.clone(),
-                    target: p.clone(),
-                },
+                row(&shown(&transient)),
                 new(&[Arrange]),
                 true,
             ),
-            (&plain, None, Action::NextAttention, new(&[Arrange]), false),
+            (&keep_alive, None, row(&p), new(&[Arrange]), true),
             (
-                &plain,
+                &transient,
+                None,
+                Action::NextAttention,
+                new(&[Arrange]),
+                false,
+            ),
+            (
+                &transient,
                 None,
                 Action::PreviousAttention,
                 new(&[Arrange]),
@@ -9346,20 +9396,6 @@ pub(crate) mod tests {
             "unavailable"
         );
         assert_eq!(set, before);
-        // Attention still selects the tab while leaving its transient shown.
-        set.dispatch(
-            "attention",
-            None,
-            Action::FocusAttention {
-                tab: "t1".into(),
-                target: popup.id.clone(),
-            },
-            prepared,
-            |_| panic!("attention operates"),
-        )
-        .unwrap();
-        assert_eq!(set.workspaces[0].active, 0);
-        assert_eq!(set.workspaces[0].tabs[0], before.workspaces[0].tabs[0]);
         set.session_ended(&popup.session.id, SessionEnd::Exited, |_| Ok(()))
             .unwrap();
         let before = set.clone();
@@ -10143,90 +10179,157 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn attention_focus_hides_keep_alive_popups_and_never_stops_a_transient_one() {
-        let mut catalog = catalog();
-        catalog.entries.push(PopupDefinition {
-            id: "anima".into(),
-            label: "Anima".into(),
-            shortcut: PopupKey::Bound(Shortcut {
-                modifiers: ALT,
-                key: "KeyN".into(),
-            }),
-            command: PopupCommand::Argv(vec!["anima".into()]),
-            keep_alive: false,
-        });
-        let mut workspace = WorkspaceSet::with_recovered_sessions(
-            "/runtime".into(),
-            "/".into(),
-            Some("/".into()),
-            vec![(
-                1,
-                Session {
-                    id: "terminal-1".into(),
-                    endpoint: "/runtime/orbit.sock".into(),
-                },
-            )],
-            catalog,
-        )
-        .unwrap();
-        let mut stops = 0;
-        let mut request = |id: &str, action| {
-            workspace
-                .dispatch(id, None, action, prepared, |operation| {
-                    stops += usize::from(matches!(operation, SessionOperation::Stop(_)));
-                    Ok(())
-                })
-                .map(|()| workspace.snapshot())
-        };
-        let invoke = |entry: &str| Action::InvokePopup {
-            tab: "t1".into(),
-            entry: entry.into(),
-            expected_instance: None,
-            intent: InvokeIntent::Focus,
+    fn attention_focus_closes_a_transient_popup_and_reaches_its_target() {
+        let ran = |set: &mut WorkspaceSet, action| {
+            set.dispatch("setup", None, action, prepared, |_| Ok(()))
+                .unwrap();
+            set.recent_mutations.clear();
         };
         let focus = |tab: &str, target: &str| Action::FocusAttention {
             tab: tab.into(),
             target: target.into(),
         };
-        request("p2", new_pane(true)).unwrap();
-        let agent = request("agent", invoke("agent")).unwrap().tabs[0].popups[0]
-            .id
-            .clone();
-
-        // A shown keep-alive popup is hidden, and survives, for another target.
-        let tab = request("f1", focus("t1", "p1")).unwrap().tabs.remove(0);
-        assert_eq!(tab.selected_pane.as_deref(), Some("p1"));
-        assert_eq!(tab.selected_popup, None);
-        assert_eq!(tab.popups.len(), 1);
-        let tab = request("f2", focus("t1", &agent)).unwrap().tabs.remove(0);
-        assert_eq!(tab.selected_popup.as_deref(), Some(agent.as_str()));
-
-        // A shown transient popup is left alone: the action only selects the
-        // tab, from another active tab too, and stops nothing.
-        request("anima", invoke("anima")).unwrap();
-        request("t2", Action::Workspace(WorkspaceAction::CreateTab)).unwrap();
-        for (id, target) in [("f3", "p2"), ("f4", agent.as_str())] {
-            let snapshot = request(id, focus("t1", target)).unwrap();
-            assert_eq!(snapshot.active_tab, "t1");
-            let tab = &snapshot.tabs[0];
-            assert_eq!(tab.selected_pane.as_deref(), Some("p1"));
-            assert_ne!(tab.selected_popup.as_deref(), Some(agent.as_str()));
-            assert_eq!(tab.popups.len(), 2);
+        // Each session's tab holds two panes, Git and Agent, and shows the
+        // transient Commands over Agent.
+        let mut base = two_workspace_set(|_| Ok(()));
+        for index in [1, 0] {
+            base.shown = index;
+            let tab = base.workspaces[index].tabs[0].id.clone();
+            ran(&mut base, new_pane(true));
+            for entry in ["git", "agent", "commands"] {
+                ran(&mut base, invoke(&tab, entry));
+            }
         }
-        assert_eq!(stops, 0);
+        let mut other_tab = base.clone();
+        ran(
+            &mut other_tab,
+            Action::LaunchTab {
+                directory: b"/".to_vec(),
+                argv: Vec::new(),
+                focus: true,
+            },
+        );
+        let mut picker = base.clone();
+        ran(&mut picker, Action::Workspace(WorkspaceAction::CreateTab));
 
-        // A target its tab does not hold is stale, with no fallback.
-        let before = workspace.snapshot();
-        let mut request = |id: &str, action| {
-            workspace
-                .dispatch(id, None, action, prepared, |_| Ok(()))
-                .unwrap_err()
-                .code
-        };
-        for (id, tab, target) in [("s1", "t1", "p9"), ("s2", "t2", "p1"), ("s3", "t9", "p1")] {
-            assert_eq!(request(id, focus(tab, target)), "stale-target");
+        // A caller's own tab changes no shown session, also from a hidden one.
+        let hidden = &base.workspaces[1].tabs[0].columns[0].panes[0].session.id;
+        let covering = &base.workspaces[0].tabs[0].popups[2].session.id;
+        for (place, before, index, caller, shown) in [
+            ("same tab", &base, 0, None, 0),
+            ("another tab", &other_tab, 0, None, 0),
+            ("another tab, under a picker", &picker, 0, None, 0),
+            ("another session", &base, 1, None, 1),
+            ("a hidden caller's tab", &base, 1, Some(hidden.as_str()), 0),
+            ("the popup's own tab", &base, 0, Some(covering.as_str()), 0),
+        ] {
+            let tab = before.workspaces[index].tabs[0].clone();
+            let pane = tab.columns[0].panes[0].id.as_str();
+            let [git, agent, commands] = [0, 1, 2].map(|popup| tab.popups[popup].id.as_str());
+            assert_eq!(tab.selected_popup.as_deref(), Some(commands));
+            assert_eq!(tab.covered_popup.as_deref(), Some(agent));
+
+            let mut set = before.clone();
+            let tabs = before.workspaces.iter().flat_map(|item| &item.tabs);
+            let others = tabs.filter(|other| other.id != tab.id);
+            let stale = [(tab.id.as_str(), "p99"), ("t99", pane)];
+            for (tab, target) in others.map(|other| (other.id.as_str(), pane)).chain(stale) {
+                let stale = set
+                    .dispatch("stale", caller, focus(tab, target), prepared, |_| {
+                        panic!("a stale target operates")
+                    })
+                    .unwrap_err();
+                assert_eq!(stale.code, "stale-target", "{place}");
+                assert_eq!(&set, before, "{place}");
+            }
+
+            for target in [pane, git, agent, commands] {
+                let case = format!("{target} in {place}");
+                let action = || focus(&tab.id, target);
+                let covered = target != commands;
+
+                let mut set = before.clone();
+                if covered {
+                    let failure = set
+                        .dispatch("row", caller, action(), prepared, |_| Err("busy".into()))
+                        .unwrap_err();
+                    assert_eq!(failure.code, "popup-stop", "{case}");
+                    assert_eq!(&set, before, "{case}");
+                }
+
+                let mut stops = Vec::new();
+                set.dispatch("row", caller, action(), prepared, |operation| {
+                    let SessionOperation::Stop(session) = operation else {
+                        panic!("{case} did {operation:?}")
+                    };
+                    stops.push(session);
+                    Ok(())
+                })
+                .unwrap();
+                let stopped = covered.then(|| tab.popups[2].session.id.clone());
+                assert_eq!(stops, Vec::from_iter(stopped), "{case}");
+                let mut expected = before.workspaces.clone();
+                expected[index].active = 0;
+                let reached = &mut expected[index].tabs[0];
+                if covered {
+                    reached.popups.truncate(2);
+                    reached.selected_popup = (target != pane).then_some(target.into());
+                    reached.covered_popup = None;
+                    let recent = if target == git {
+                        [git, agent]
+                    } else {
+                        [agent, git]
+                    };
+                    reached.recent_popups = recent.map(String::from).to_vec();
+                    if target == pane {
+                        reached.columns[0].expanded = 0;
+                    }
+                }
+                assert_eq!(set.workspaces, expected, "{case}");
+                assert_eq!(set.shown, shown, "{case}");
+
+                // A keep-alive popup is hidden and lives; a used ID does nothing.
+                let quiet = |_| panic!("{case} operates again");
+                set.dispatch("agent", None, focus(&tab.id, git), prepared, |_| Ok(()))
+                    .unwrap();
+                set.dispatch("pane", None, focus(&tab.id, pane), prepared, quiet)
+                    .unwrap();
+                let hidden = &set.workspaces[index].tabs[0];
+                assert_eq!((&hidden.selected_popup, hidden.popups.len()), (&None, 2));
+                let used = set.clone();
+                let failure = set.dispatch("row", caller, action(), prepared, quiet);
+                assert_eq!(failure.unwrap_err().code, "duplicate-request", "{case}");
+                assert_eq!(set, used, "{case}");
+
+                // A queue action leaves the popup alone and selects the tab.
+                let mut set = before.clone();
+                let workspace = &before.workspaces[index].id;
+                set.jump("queue", None, workspace, &tab.id, target, None)
+                    .unwrap();
+                let mut expected = before.workspaces.clone();
+                expected[index].active = 0;
+                assert_eq!(set.workspaces, expected, "{case}");
+                assert_eq!(set.shown, index, "{case}");
+            }
         }
-        assert_eq!(workspace.snapshot(), before);
+
+        // A pending directory picker is left alone, also by its own row: from
+        // another tab, a row and a queue action only select its tab.
+        let tab = &picker.workspaces[0].tabs[1];
+        let target = &tab.popups[0].id;
+        let mut row = picker.clone();
+        row.workspaces[0].active = 0;
+        let mut queue = row.clone();
+        row.dispatch("row", None, focus(&tab.id, target), prepared, |_| {
+            panic!("a picker's row operates")
+        })
+        .unwrap();
+        assert_eq!(row.workspaces, picker.workspaces);
+        let workspace = &picker.workspaces[0].id;
+        queue
+            .jump("queue", None, workspace, &tab.id, target, None)
+            .unwrap();
+        assert_eq!(queue.workspaces, picker.workspaces);
     }
 
     #[test]

@@ -6173,6 +6173,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-12-24 (approved by eon-desk for Lucca) by `eon-bjl3a`: the `--add-dir`
   dialog's newer wording, and its `Adding: ` line in a pane too short to show
   the header.
+  Amended on 2026-12-25 (approved by eon-desk) by `eon-ejb2e`: `FocusAttention`, from a
+  sidebar or inbox row, closes a transient popup that covers its target.
 - **Consumer:** One person supervising coding agents across the tabs and sessions (EON-C33)
   of one full-Eon window.
   eonbase has no poller and no sidebar; its `sidebar` is `Off`.
@@ -6462,8 +6464,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       data, never instructions. This ends Q8's third deviation. The human
       projection carries `state`, `app` and `name` only. EON-C28 freezes
       these fields from 1.0.
-  - **FocusAttention** is what sidebar rows send. It goes to the exact pane or popup under the
-    covered-target rule. Rows do not use `FocusId`, because `FocusId` dismisses a shown popup.
+  - **FocusAttention** is what sidebar and inbox rows send when a person activates one. It goes
+    to the exact pane or popup under the covered-target rule. Rows do not use `FocusId`, which
+    reaches only the caller's session and refuses to replace a shown transient popup with
+    another popup.
     - Its target names the exact pane id, or the exact popup instance (the `expected_instance`
       used by `InvokePopup`).
     - A stale target is rejected as an EONW action rejection, with no fallback, as EON-C10
@@ -6480,10 +6484,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     - **Across sessions.** A jump to a terminal in a hidden session shows that session
       (EON-C33), then focuses its target under the covered-target rule. `FocusAttention` names
       a tab of any session of the window. For a tab of the caller's session it acts as
-      before. For a tab of another session it acts as a queue jump to that target: it shows
-      that session, then focuses the target under the covered-target rule, and a stale
-      target changes nothing. Unlike a queue jump, it resets the cursor, as other focus moves
-      do.
+      before. For a tab of another session it shows that session and focuses the target under
+      the covered-target rule. A stale target or a failed stop changes nothing. Unlike a queue
+      jump, it resets the cursor, as other focus moves do.
     - **The cursor.** The Runtime keeps one cursor per window: the order key of the last jump
       target.
       - `NextAttention` goes to the first entry whose key is greater than the cursor, wrapping
@@ -6505,9 +6508,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - **Covered-target rule.** It applies to `FocusAttention` and both queue actions, for pane and
     popup targets alike. If the target's tab is showing a popup that is not the target:
     - a keep-alive popup is hidden (it survives), and then the target is focused or shown;
-    - a transient popup (one whose dismissal stops its terminal, EON-C10), or a
-      pending directory picker, is left alone. The action only selects the tab and never stops a
-      terminal.
+    - a transient popup (one whose dismissal stops its terminal, EON-C10) is closed by
+      `FocusAttention`, which stops its terminal and then focuses or shows the target. If the
+      stop fails, the action is rejected, the popup, the selection and the shown session stay,
+      and Venus shows a VEN-C8 notice. A queue action leaves the popup alone: it only selects
+      the tab and never stops a terminal;
+    - a pending directory picker is left alone by all three actions, which only select the tab.
   - **Configuration.** `[sidebar] enabled = true` is the default. Setting it to `false` sets
     `sidebar` to `Off`:
     - Venus shows no sidebar;
@@ -6625,11 +6631,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       `the_queue_walks_its_total_order_and_its_cursor_resets` and
       `raises_follow_the_changes_eon_c31_names`, which alone covers Q6 (an
       `idle` from `blocked` does not raise).
-      `attention_focus_hides_keep_alive_popups_and_never_stops_a_transient_one`
-      in `runtime/crates/eon-runtime/src/workspace.rs`, added by `4b150d5`
-      (`eon-agent-sidebar-yx8.7`, whose `nix develop -c eon-test` run its bead
-      records), covers a transient popup over the target, which the installed
-      run did not use.
+      `attention_focus_closes_a_transient_popup_and_reaches_its_target`
+      in `runtime/crates/eon-runtime/src/workspace.rs`, added by `eon-ejb2e`
+      (whose bead records its `nix develop -c eon-test -p eon-runtime` run),
+      covers a transient popup over the target, which the installed run did
+      not use.
       `[sidebar] enabled = false` was observed installed under
       `eon-agent-sidebar-yx8.8` (VEN-C30).
     - **Installed:** states come from `eon workspace` dumps, the stale row from
@@ -7065,6 +7071,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-12-11 (direction approved by Lucca on 2026-12-06, Rex API comparison, exact text approved under the owner's delegation on 2026-12-11) by `eon-tlam2`: A stale ID cannot resolve as a display name.
   Estimated shared Rust LOC: Child B, +362 production / +288 test.
   Typed targeting proof remains open.
+  Amended on 2026-12-25 (approved by eon-desk) by `eon-ejb2e`: an inbox row that
+  jumps into another session can close a transient popup there.
 - **Consumer:** One full-Eon user, or an agent working for them, who keeps
   several separate sets of work in one Eon window.
 - **Trigger:** Alt+Shift+S or Commands > Switch session; Alt+Shift+1
@@ -7088,10 +7096,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - **Showing.** Venus renders only the shown session's tabs and terminals.
     Terminals in hidden sessions keep running; only Venus's view of them is
     detached, as for a background tab. Switching never starts, stops or
-    restarts a terminal. A snapshot change confined to hidden sessions, such
-    as their terminals, attention or tab edits, keeps the shown session's
-    rejected-action notice and disturbs none of its navigation, scroll or
-    attachments. A new window holds one session, `s1`, and a window with one
+    restarts a terminal. An inbox row that jumps into another session can
+    close a transient popup there (EON-C31). A snapshot change confined to
+    hidden sessions, such as their terminals, attention or tab edits, keeps
+    the shown session's rejected-action notice and disturbs none of its
+    navigation, scroll or attachments. A new window holds one session, `s1`, and a window with one
     unnamed session looks and behaves as before, without a label.
   - **Listing.** `eon session ls [--json]` lists this window's sessions in
     order. Each entry gives `id`, `name` (null when unnamed), `shown`, `tabs`

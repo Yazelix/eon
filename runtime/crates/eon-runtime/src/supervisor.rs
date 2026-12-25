@@ -5117,6 +5117,7 @@ fn dispatch_registered_request(
                         target_workspace,
                         tab,
                         target,
+                        None,
                     ),
                 (_, Action::Edit { file }) => workspace
                     .edit(
@@ -9927,6 +9928,64 @@ mod tests {
         drop(original);
         stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap();
         drop(state);
+    }
+
+    /// EON-C31: a queue jump to a target under a transient popup selects its
+    /// tab and stops nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_queue_jump_leaves_a_transient_popup_over_its_target_running() {
+        let root = temporary_directory();
+        let (mut state, gate) = finishing_window(&root);
+        raise_finish(&mut state, &gate);
+        let peer = lease_test_popup(&mut state, &root, "anima");
+        let before = state.workspace_snapshot_in(None).unwrap();
+        let popup = &before.tabs[0].selected_popup;
+        assert!(popup.is_some());
+        let away = Action::LaunchTab {
+            directory: b"/".to_vec(),
+            argv: Vec::new(),
+            focus: true,
+        };
+        let workspaces = state.workspaces.as_mut().unwrap();
+        workspaces
+            .dispatch(
+                "away",
+                None,
+                away,
+                crate::workspace::tests::prepared,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_ne!(workspaces.snapshot().active_tab, before.active_tab);
+
+        let inputs = crate::fixtures::inputs();
+        let answer = |state: &mut SupervisorState, id: &str, caller, action| {
+            let id = id.into();
+            let request = super::Request { id, caller, action };
+            let generation = ADMISSION_GENERATION;
+            match super::dispatch_control_request(request, state, &inputs, &root, &root, generation)
+            {
+                (super::ControlResponse::Workspace(super::Response::Snapshot(after)), _) => after,
+                (reply, _) => panic!("refused: {reply:?}"),
+            }
+        };
+        let after = answer(&mut state, "jump", None, Action::NextAttention);
+        assert_eq!(after.active_tab, before.active_tab);
+        assert_eq!(&after.tabs[0].selected_popup, popup);
+        let mut runs = state.sessions.iter();
+        let run = runs.find(|run| run.id == "terminal-2").unwrap();
+
+        // A row that the popup's own program activates ends it, with an answer.
+        let caller = sessions::terminal_identity(&run.id, run.run_id());
+        drop(peer);
+        let row = Action::FocusAttention {
+            tab: before.active_tab.clone(),
+            target: before.tabs[0].selected_pane.clone().unwrap(),
+        };
+        let after = answer(&mut state, "row", Some(caller), row);
+        assert!(after.tabs[0].popups.is_empty());
+        assert!(state.sessions.iter().all(|run| run.id != "terminal-2"));
     }
 
     #[test]

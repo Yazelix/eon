@@ -2723,6 +2723,8 @@ automated proof. Later proof records retain their own exact scope.
   (`codex-app-ga-logo.dfddfb85d7.png`), untinted and not dimmed when stale,
   keeping OpenAI Blossom on the Eon Bar quota chip only. Installed proof
   pending.
+  Amended on 2026-12-25 (approved by eon-desk) by `eon-ejb2e`: a row activation closes a
+  transient popup that covers the target, so none still covers it on success.
 - **Consumer:** One person using a Venus window attached to a full Eon
   workspace. The sidebar itself needs `sidebar` other than `Off`. When
   admitted under VEN-C8 and VEN-C20, Alt+G and Alt+Shift+G work under `Off` too.
@@ -2905,10 +2907,10 @@ automated proof. Later proof records retain their own exact scope.
     - Activating a row sends `FocusAttention`. A pointer activation leaves
       keyboard focus on the terminal. A focused row activated by keyboard
       keeps focus while the jump is pending and on rejection while the row
-      remains. On success, keyboard focus moves to the target terminal, or
-      the visible terminal of the selected tab when a popup still covers
-      the target. VEN-C18 governs the fallback when no terminal attaches.
-      A row activation never stops a terminal.
+      remains. On success, keyboard focus moves to the target terminal.
+      VEN-C18 governs the fallback when no terminal attaches.
+      A row activation closes a transient popup that covers the target, which
+      stops that popup's terminal (EON-C31). It stops no other terminal.
     - While unlocked (VEN-C8), F6 cycles Terminal → Sidebar → Tabs → Panes,
       and skips Sidebar while it
       is not visible or has no rows, since the empty state holds no focus
@@ -2933,7 +2935,8 @@ automated proof. Later proof records retain their own exact scope.
     whole tag when set (`tag eon-igae.25`) and message.
 - **Important failures:**
   - With no attention, the sidebar shows an explanatory empty state.
-  - The sidebar never takes desktop focus and never changes Orbit state.
+  - The sidebar never takes desktop focus. It changes Orbit state only by the
+    popup stop that a row activation causes (EON-C31).
   - Record text renders only as plain text, never as markup or links.
 - **Owner:**
   - **Venus** owns layout, hiding for width, rendering, input and
@@ -3364,6 +3367,8 @@ automated proof. Later proof records retain their own exact scope.
   adds `, in session NAME` to its accessible name.
   Amended on 2026-11-23 (approved by Lucca, relayed by eon-lead) by `eon-ici95.1`: release of the attention inbox shortcut.
   Amended on 2026-12-01 (approved by eon-desk, item 7) by `eon-28737`: Inbox terminal focus reports.
+  Amended on 2026-12-25 (approved by eon-desk) by `eon-ejb2e`: a row activation
+  closes a transient popup that covers its target.
 - **Consumer:** One person using a Venus window attached to a full Eon workspace, under every
   `sidebar` value.
 - **Trigger:**
@@ -3414,7 +3419,8 @@ automated proof. Later proof records retain their own exact scope.
 - **Important failures:**
   - The inbox leaves desktop focus alone. Opening it marks no raise as seen.
     Ordinary inbox interaction leaves Orbit state alone apart from the
-    terminal focus reporting described above.
+    terminal focus reporting described above and the transient popup that a
+    row activation closes (EON-C31).
   - Record text renders only as plain text, never as markup or links.
   - eonbase has no Eon workspace, so the inbox does not open there.
   - Workspace loss, an empty or full (256-entry) queue, long labels, resize, scale and tiny

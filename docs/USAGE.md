@@ -1376,8 +1376,8 @@ reports, the sidebar says so.
 
 Click a row, or press Enter or Space on it, to jump to that agent: Eon selects
 its tab and shows its pane or popup, and keyboard focus moves to that terminal.
-If a transient popup covers the agent, the jump only selects the tab and
-keyboard focus goes to the visible terminal in that tab. Clicking a row
+If a transient popup covers the agent, the jump closes that popup, which ends
+what runs in it. Clicking a row
 leaves keyboard focus on the terminal. F6 moves keyboard focus from
 the terminal into the sidebar, back to the row it last focused while that row
 remains, then to the tabs and panes. Up and Down move between rows, and Escape

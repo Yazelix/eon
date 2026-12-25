@@ -221,7 +221,7 @@ last focused while that row remains. Up/Down traverse sidebar rows. Enter,
 Space or a click sends `FocusAttention` for the row. A click leaves focus on
 the terminal. With keyboard activation, focus stays on the row during the
 jump and on rejection while the row remains. On success, focus moves to the
-target terminal or the terminal still visible if a popup covers the target.
+target terminal.
 Arrow keys traverse focused tabs or panes, and Left/Right with tabs focused
 walks columns before tabs like Alt+H/L. Tab and Shift+Tab traverse the header
 controls and skip the read-only session label. Enter
