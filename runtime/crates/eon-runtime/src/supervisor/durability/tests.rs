@@ -254,15 +254,15 @@ fn a_stop_received_during_start_pump_publication_precedes_queued_changes() {
     let _stop = connect(&stop::encode_request(LIFE).unwrap());
     pump.wait(Instant::now() + Duration::from_millis(100));
     let cancelled = pump.durability.stopping;
-    let first = pump.next_held().map(|client| client.incoming);
-    let next = pump.next_held().map(|client| client.incoming);
+    let first = pump.next_held().and_then(|client| client.incoming.ok());
+    let next = pump.next_held().and_then(|client| client.incoming.ok());
     release.send(()).unwrap();
     pump.fence_checkpoint();
 
     assert!(wrong_did_not_cancel);
     assert!(cancelled);
-    assert!(matches!(first, Some(Ok(Incoming::Stop(ref generation))) if generation == LIFE));
-    assert!(matches!(next, Some(Ok(Incoming::Request(ref request))) if request.id == "new-tab"));
+    assert!(matches!(first, Some(Incoming::Stop(ref generation)) if generation == LIFE));
+    assert!(matches!(next, Some(Incoming::Request(ref request)) if request.id == "new-tab"));
 }
 
 fn launch_initial_pane(
