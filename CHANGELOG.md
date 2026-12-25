@@ -125,8 +125,8 @@ names the old key and its replacement.
   when a shell starts, and history keeps that path even if mise puts another
   Atuin on PATH later. Eon supports Atuin 18.2.0 or later. If yours cannot start
   its shell integration, the shell says so and runs without it. Eon windows that
-  are already open keep the old behavior, so open a new window after the update
-  (`eon-0w5w1`).
+  are already open keep the old behavior. After the update, open a new window
+  from your desktop's app menu or from a terminal outside Eon (`eon-0w5w1`).
 - The Nix packages `default` and `no-helix` accept
   `.override { atuinPackage = ...; }` to replace the bundled Atuin.
   `eon versions` reports such a build as `local-override` (`eon-0w5w1`).
@@ -153,6 +153,10 @@ names the old key and its replacement.
 - `eon report` can show the reason a desktop launch failed before the
   supervisor opened its log (`eon-w65o2.1`). It still shows the GPU adapter
   recorded by the latest supervisor generation, when available (`eon-rljx0`).
+- `eon report` now also hides a short user name that directly follows an escaped
+  character such as `\n`, `\t` or `\x1b` (`eon-or4nt`).
+- When user names, home paths or secrets overlap each other in the text,
+  `eon report` now hides all of them completely (`eon-2nc4t`).
 - Escape now also closes the popup above a keycap in the hints bar when your
   keyboard layout gives the key no name (`eon-iu360`).
 - For non-UTF-8 paths, `eon config path` and `eon config dir` now print the

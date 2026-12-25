@@ -262,7 +262,8 @@ fn count_work(steps: usize) {
 fn count_work(_steps: usize) {}
 
 /// What the report removes; at each position the longest valid match wins, with ties broken in
-/// pattern priority order (`Home`, then `Name`, then `Value`).
+/// pattern priority order (`Home`, then `Name`, then `Value`). Every valid match that starts
+/// inside a hidden one goes with it, so no byte of a valid match is ever shown.
 struct Redaction {
     patterns: Vec<Pattern>,
 }
@@ -368,51 +369,74 @@ impl Redaction {
         let text_has_backslash = text.contains('\\');
         let mut slash_index: Option<SlashIndex> = None;
         let mut slash_matches: Vec<Option<SlashMatches>> = vec![None; self.patterns.len()];
-        let mut result = String::with_capacity(text.len());
-        let mut index = 0;
-        while let Some(ch) = text[index..].chars().next() {
-            let rest = &text[index..];
-            let before = prev_decoded_char(&text[..index]);
+        // Call it with growing positions only: the cached matches are read forwards.
+        let mut len_at = |pat_idx: usize, at: usize| {
+            count_work(1);
+            let pattern = &self.patterns[pat_idx];
+            let rest = &text[at..];
+            if rest.len() < pattern.min_len || !rest.starts_with([pattern.first, '\\']) {
+                return None;
+            }
+            if let Some(chars) = pattern.literal_only() {
+                return match_literal(chars, rest)
+                    .filter(|&len| accept_end(pattern.kind, at + len));
+            }
+            if !text_has_backslash {
+                return None;
+            }
+            let cached = slash_matches[pat_idx].get_or_insert_with(|| {
+                let slash_index = slash_index.get_or_insert_with(|| SlashIndex::new(text));
+                SlashMatches::new(match_slash_pattern(
+                    &pattern.segments,
+                    text,
+                    slash_index,
+                    |abs_end| accept_end(pattern.kind, abs_end),
+                ))
+            });
+            cached.len_at(at)
+        };
+        let mut longest_at = |at: usize| {
+            let before = prev_decoded_char(&text[..at]);
             let mut best: Option<(usize, Kind)> = None;
             for (pat_idx, pattern) in self.patterns.iter().enumerate() {
-                count_work(1);
-                if rest.len() < pattern.min_len || (ch != pattern.first && ch != '\\') {
-                    continue;
-                }
                 if pattern.kind == Kind::Name && before.is_some_and(word) {
+                    count_work(1);
                     continue;
                 }
-                let matched_len = if let Some(chars) = pattern.literal_only() {
-                    match_literal(chars, rest).filter(|&len| accept_end(pattern.kind, index + len))
-                } else {
-                    if !text_has_backslash {
-                        continue;
-                    }
-                    let cached = slash_matches[pat_idx].get_or_insert_with(|| {
-                        let slash_index = slash_index.get_or_insert_with(|| SlashIndex::new(text));
-                        SlashMatches::new(match_slash_pattern(
-                            &pattern.segments,
-                            text,
-                            slash_index,
-                            |abs_end| accept_end(pattern.kind, abs_end),
-                        ))
-                    });
-                    cached.len_at(index)
-                };
-                if let Some(len) = matched_len
+                if let Some(len) = len_at(pat_idx, at)
                     && best.is_none_or(|(best_len, _)| len > best_len)
                 {
                     best = Some((len, pattern.kind));
                 }
             }
-            match best {
+            best
+        };
+        let mut result = String::with_capacity(text.len());
+        let mut index = 0;
+        while let Some(ch) = text[index..].chars().next() {
+            match longest_at(index) {
                 Some((len, kind)) => {
                     result.push_str(match kind {
                         Kind::Home => "~",
                         Kind::Value => "[redacted]",
                         Kind::Name => "[user]",
                     });
+                    // `mask-12345678` holds the name `mask` and the value `sk-12345678`: what
+                    // starts inside the hidden span goes with it, to the end of the last one.
+                    let mut at = index + 1;
                     index += len;
+                    let match_end = index;
+                    while at < index {
+                        if text.is_char_boundary(at)
+                            && let Some((len, _)) = longest_at(at)
+                        {
+                            index = index.max(at + len);
+                        }
+                        at += 1;
+                    }
+                    if index > match_end && kind != Kind::Value {
+                        result.push_str("[redacted]");
+                    }
                 }
                 None => {
                     result.push(ch);
@@ -445,8 +469,9 @@ fn next_decoded_char(rest: &str) -> Option<char> {
 }
 
 /// Decodes the logical character immediately before the end of `prefix` when it ends with a
-/// single- or double-escaped `\u{...}` sequence (whose trailing `}` would otherwise look like
-/// punctuation to `Kind::Name`'s word boundary check).
+/// single- or double-escaped sequence, whose last character would otherwise mislead
+/// `Kind::Name`'s word boundary check. An end that is also plain text, as in `C:\n`, counts as
+/// the escape when that ends a word, so that the name behind it is hidden.
 fn prev_decoded_char(prefix: &str) -> Option<char> {
     let last = prefix.chars().next_back()?;
     if last == '}'
@@ -472,6 +497,24 @@ fn prev_decoded_char(prefix: &str) -> Option<char> {
                 && let Some(ch) = parse_hex_u32(hex).and_then(char::from_u32)
             {
                 return Some(ch);
+            }
+        }
+    }
+    if last.is_ascii_alphanumeric() {
+        // The longest body that ends in a letter or digit is a doubled pair: `ud83d\\ude00`.
+        for start in prefix.len().saturating_sub(12).max(1)..prefix.len() {
+            count_work(1);
+            if prefix.as_bytes()[start - 1] != b'\\' {
+                continue;
+            }
+            let body = &prefix[start..];
+            for doubled in [false, true] {
+                if let Some((ch, len)) = decode_escape_body(body, doubled)
+                    && len == body.len()
+                    && !ch.is_alphanumeric()
+                {
+                    return Some(ch);
+                }
             }
         }
     }
@@ -1585,6 +1628,141 @@ mod tests {
             long.apply(r"longuser-host xlonguser2 O\'Brien O\\'Brien"),
             "[user]-host x[redacted]2 [user] [user]"
         );
+    }
+
+    #[test]
+    fn user_names_go_after_every_escape_mark_and_stay_inside_words() {
+        let names = redaction(&[("USER", "al")], None);
+        // Each mark as Rust or JSON writes it, then as an escaped text is escaped again.
+        let twice = |mark: &str| [mark.to_owned(), mark.replace('\\', r"\\")];
+        let mut cases: Vec<(String, String)> = [
+            r"\n",
+            r"\r",
+            r"\t",
+            r"\0",
+            r"\b",
+            r"\f",
+            r"\x1b",
+            r"\u001b",
+            r"\ud83d\ude00",
+        ]
+        .into_iter()
+        .flat_map(twice)
+        .map(|mark| (format!("x{mark}al"), format!("x{mark}[user]")))
+        .collect();
+        // An unknown setting as the configuration warning prints it.
+        let warning = |name: &str| {
+            let key = "bad\nNAME\tNAME".escape_debug().to_string();
+            format!("eon: ignoring unknown setting {key} in config.toml").replace("NAME", name)
+        };
+        cases.push((warning("al"), warning("[user]")));
+        // A mark at the start of the text, behind a character of two bytes and behind another
+        // mark. In the fifth row the look back begins inside a character. The last is a path or a
+        // line end: the name goes when one reading ends a word before it.
+        let fronts = r"\n|\ud83d\ude00|é\n|\n\t|é\x1b\\u001b|C:\n".split('|');
+        cases.extend(fronts.map(|front| (format!("{front}al"), format!("{front}[user]"))));
+        let readable: Vec<String> = cases
+            .into_iter()
+            .filter(|(text, expected)| names.apply(text) != *expected)
+            .map(|(text, _)| text)
+            .collect();
+        assert!(readable.is_empty(), "wrong:\n{}", readable.join("\n"));
+
+        for text in [
+            r"\x61al",
+            r"\u0061al",
+            r"\ud800\udc00al",
+            r"\nxal",
+            r"\nally",
+        ]
+        .into_iter()
+        .flat_map(twice)
+        {
+            assert_eq!(names.apply(&text), text);
+        }
+    }
+
+    #[test]
+    fn a_secret_that_starts_inside_a_user_name_goes_with_it() {
+        let names = redaction(
+            &[
+                ("USER", "mask"),
+                ("TOKEN", "sk-12345678"),
+                ("LONGER", "k-12345678-more"),
+                ("NEXT", "more-87654321"),
+                ("QUOTED", r#"sk"12345678"#),
+                ("SLASHED", r"sk\12345678"),
+                ("LOGNAME", "x-abcdefgh-y"),
+                ("INSIDE", "abcdefgh"),
+                ("AT_THE_END", "cdefgh-y"),
+            ],
+            None,
+        );
+        // The third row chains three secrets. The fourth writes the first letter of the secret as
+        // a mark. The secret of the last holds a backslash, so the escape index finds it.
+        let joined = [
+            "mask-12345678",
+            "mask-12345678-more",
+            "mask-12345678-more-87654321",
+            r"ma\x73k-12345678",
+            r#"mask\"12345678"#,
+            r"mask\\12345678",
+        ];
+        let readable: Vec<String> = [" ", r"\n"]
+            .into_iter()
+            .flat_map(|front| joined.map(|text| (front, format!("{front}{text}"))))
+            .filter(|(front, text)| names.apply(text) != format!("{front}[user][redacted]"))
+            .map(|(_, text)| text)
+            .collect();
+        assert!(readable.is_empty(), "wrong:\n{}", readable.join("\n"));
+
+        // Side by side, and inside the name or up to its end, nothing is added.
+        assert_eq!(
+            names.apply("mask sk-12345678 mask-sk-12345678 x-abcdefgh-y."),
+            "[user] [redacted] [user]-[redacted] [user]."
+        );
+    }
+
+    #[test]
+    fn no_byte_of_a_match_is_shown_whatever_overlaps() {
+        let names = ["HOME", "USER", "LOGNAME", "V1", "V2", "V3", "V4"];
+        let values = "/home/pat|mask|alice|sk-12345-a|sk-12345/|e/home/p|pat mask-".split('|');
+        let hidden: Vec<(&str, &str)> = names.into_iter().zip(values).collect();
+        let all = redaction(&hidden, None);
+        let mut wrong = vec!["mask-12345-alice".into(), "mask-12345/home/pat".into()];
+        wrong.retain(|text: &String| all.apply(text) != "[user][redacted]");
+
+        // All joins of five pieces, plain and with one character written as a mark. A direct
+        // search in the plain text hides each match on its own, the rest is what may be shown.
+        let pieces = ["mask", "-12345", "-alice", "/home/pat", " "];
+        let word = char::is_alphanumeric;
+        for n in 0..5_usize.pow(5) {
+            let plain: String = (0..5).map(|k| pieces[n / 5_usize.pow(k) % 5]).collect();
+            let mut shown = plain.clone();
+            for &(name, value) in &hidden {
+                for (at, _) in plain.match_indices(value) {
+                    let (before, after) = (&plain[..at], &plain[at + value.len()..]);
+                    let accepted = match name {
+                        "HOME" => !after.starts_with(word) && !after.starts_with('-'),
+                        "USER" | "LOGNAME" => !before.ends_with(word) && !after.starts_with(word),
+                        _ => true,
+                    };
+                    if accepted {
+                        shown.replace_range(at..at + value.len(), &"~".repeat(value.len()));
+                    }
+                }
+            }
+            for ch in ['?', 'k', '-', 'a', '/'] {
+                let mark = format!(r"\x{:02x}", ch as u32);
+                let text = plain.replace(ch, &mark);
+                let output = all.apply(&text).replace("[user]", "~");
+                let output = output.replace("[redacted]", "~").replace('~', "");
+                let expected = shown.replace('~', "").replace(ch, &mark);
+                wrong.extend((output != expected).then_some(text));
+            }
+        }
+        wrong.truncate(9);
+        assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
     }
 
     #[test]
