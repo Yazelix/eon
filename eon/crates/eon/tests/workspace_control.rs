@@ -14857,14 +14857,17 @@ fn replacement_reconciles_tombstone_and_recovery_markers_before_fresh_launch() {
             .open(generation.join(name))
             .unwrap();
     }
-    let refused = replacement().output().unwrap();
-    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-    let detail = String::from_utf8_lossy(&refused.stderr);
-    assert!(detail.contains("no live recovery"), "{detail}");
-    assert!(
-        detail.contains("the next launch will open a new window"),
-        "{detail}"
-    );
+    // After reconciling the tombstone and retiring a safe hostless lifetime,
+    // this same bare launch starts a fresh window instead of failing once.
+    let mut fresh = TestProcess::spawn(&mut replacement(), stop.clone());
+    poll_until("old lifetime retired", WAIT, |_| {
+        if generation.join("identity").exists() {
+            Err("old identity still present")
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
     for entry in [&record, &presentation, &management, &control] {
         assert!(!entry.exists(), "{}", entry.display());
     }
@@ -14881,8 +14884,6 @@ fn replacement_reconciles_tombstone_and_recovery_markers_before_fresh_launch() {
             .starts_with("recovery.checkpoint.preserved.")
     );
     assert_eq!(fs::read(&archives[0]).unwrap(), saved);
-    assert_eq!(fs::read_to_string(&orbit_log).unwrap().lines().count(), 1);
-    let mut fresh = TestProcess::spawn(&mut replacement(), stop.clone());
     let next = generation_runtime_for_build(&runtime, build);
     assert_ne!(next, generation);
     wait_for_ready(&next.join("eon.sock"));
