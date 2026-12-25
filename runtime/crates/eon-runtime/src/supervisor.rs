@@ -14671,7 +14671,7 @@ rows = 30
         let (mut recovered, _) = WorkspaceSet::restore_crashed(
             &core,
             &state.sessions[..1],
-            workspace::IdAllocator::new(root.to_path_buf(), 1).unwrap(),
+            crate::workspace::IdAllocator::new(root.to_path_buf(), 1).unwrap(),
             None,
             None,
             &root,
@@ -14687,7 +14687,7 @@ rows = 30
                 None,
                 b"/file.rs".to_vec(),
                 |directory, file, live, available| {
-                    managed_environment::prepare_edit(
+                    crate::managed_environment::prepare_edit(
                         &root,
                         &inputs.defaults,
                         &inputs.managed,
@@ -14766,7 +14766,7 @@ rows = 30
             streams: [None].into(),
         });
         done.send((
-            workspace::EditReuse {
+            crate::workspace::EditReuse {
                 request_id: "edit-reuse".into(),
                 workspace: "s1".into(),
                 tab: "t1".into(),
