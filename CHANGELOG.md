@@ -24,7 +24,7 @@ names the old key and its replacement.
 - Deprecated: updating a Nix profile entry through `eon update`. Use
   `nix profile upgrade --refresh ENTRY`, with the entry name that
   `nix profile list` shows. Everything below still works in this release and may
-  first be removed in the first minor release at least 60 days after v0.2.1.
+  first be removed in the first minor release on or after 24 February 2027.
   Direct Linux installs keep `eon update --check` and `eon update --install`
   (`eon-r0ydh`, EON-C37, EON-C41).
   - Flags: `eon update --profile` and `eon update --entry`. Check and Install on

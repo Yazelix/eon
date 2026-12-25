@@ -26,7 +26,7 @@ and walks through the `attach` example below.
 
 | Crates | ORBS | ORBF | ORBM (internal) | Launch command | Eon server |
 | --- | --- | --- | --- | --- | --- |
-| `0.2` | v16 | v3 | v11 | `eon-orbit serve SOCKET [-- COMMAND]` | `edge`. No release packages the server alone yet |
+| `0.2` | v16 | v3 | v11 | `eon-orbit serve SOCKET [-- COMMAND]` | v0.2.1, the first release that packages the server alone |
 
 Client and server must speak the same ORBS and ORBF versions. There is no
 compatibility window.
