@@ -25,7 +25,7 @@ use super::{
         terminal_history_json, terminal_sent_json, terminal_text_json,
     },
 };
-use eon_workspace_protocol::v52::{
+use eon_workspace_protocol::v53::{
     Action, AttentionState, CloseConsent, CloseEnd, CloseScope, Direction, FILES_ENTRY, Failure,
     InputLock, InvokeIntent, MAX_DETAIL_BYTES, MAX_HISTORY_TEXT_BYTES, MAX_PASTE_BYTES, Pane,
     PopupTarget, Response, SHIFT, Sent, Side, Snapshot, Tab, TargetId, TerminalHistory,
@@ -2505,9 +2505,9 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
     }
     let action = |input, expected_terminal| Action::SendTerminal {
         target: if send.target == "focused" {
-            eon_workspace_protocol::v52::SendTarget::Focused { expected_terminal }
+            eon_workspace_protocol::v53::SendTarget::Focused { expected_terminal }
         } else {
-            eon_workspace_protocol::v52::SendTarget::Id(send.target.clone())
+            eon_workspace_protocol::v53::SendTarget::Id(send.target.clone())
         },
         input,
         force: send.force,
@@ -2757,15 +2757,11 @@ fn close_question(
     let Some(target_label) = close_target_label(action) else {
         return Ok(None);
     };
-    let tab_terminals = |tab: &eon_workspace_protocol::v52::Tab| -> Vec<(String, String)> {
+    let tab_terminals = |tab: &eon_workspace_protocol::v53::Tab| -> Vec<(String, String)> {
         tab.panes()
             .map(|pane| (pane.session.clone(), pane.label.clone()))
             .chain(tab.popups.iter().map(|popup| {
-                let label = snapshot
-                    .entries
-                    .iter()
-                    .find(|entry| entry.id == popup.entry)
-                    .map_or_else(|| popup.entry.clone(), |entry| entry.label.clone());
+                let label = popup.display_label(&snapshot.entries).to_owned();
                 (popup.session.clone(), label)
             }))
             .collect()
@@ -3763,7 +3759,7 @@ fn parse_pane_rename_arguments(arguments: &[OsString]) -> Result<(Action, bool),
         ),
         _ => return Err(Error::usage(EON_USAGE)),
     };
-    eon_workspace_protocol::v52::validate_pane_rename(name, tag)
+    eon_workspace_protocol::v53::validate_pane_rename(name, tag)
         .map_err(|error| Error::usage(error.to_string()))?;
     Ok((
         Action::RenamePane {
@@ -3798,7 +3794,7 @@ pub(super) fn parse_session_target(value: &str) -> Result<SessionTarget, Error> 
     } else if ids::persistent_session(value).is_some() {
         Ok(SessionTarget::PersistentId(value.into()))
     } else if let Some(name) = value.strip_prefix("name:")
-        && eon_workspace_protocol::v52::validate_workspace_name(name).is_ok()
+        && eon_workspace_protocol::v53::validate_workspace_name(name).is_ok()
     {
         Ok(SessionTarget::Name(name.into()))
     } else {
@@ -4499,7 +4495,7 @@ mod tests {
     #[test]
     fn startup_notice_fails_closed_if_supervision_is_lost_while_waiting_for_peers() {
         use crate::workspace::{WorkspaceSet, tests};
-        use eon_workspace_protocol::v52::{RunningWindows, WindowEntry, WindowState};
+        use eon_workspace_protocol::v53::{RunningWindows, WindowEntry, WindowState};
         let root = crate::test_support::TempDir::new();
         let workspace = WorkspaceSet::pending(
             root.join("runtime"),
@@ -4710,8 +4706,8 @@ mod tests {
     }
 
     #[test]
-    fn column_close_refusals_show_runtimes_scope() {
-        use eon_workspace_protocol::v52::{CloseTerminal, TerminalTarget, UntrackedRun};
+    fn column_close_steps_follow_runtimes_answer() {
+        use eon_workspace_protocol::v53::{CloseTerminal, TerminalTarget, UntrackedRun};
         let mut scope = CloseScope {
             generation: "g1".into(),
             pane: "p3".into(),
@@ -4940,7 +4936,7 @@ mod tests {
         );
         assert!(custom("compat").is_err(), "unprefixed custom popups load");
         let failed = crate::control::failure("stop-failed", "detail");
-        let target = eon_workspace_protocol::v52::TerminalTarget {
+        let target = eon_workspace_protocol::v53::TerminalTarget {
             workspace: "s1".into(),
             tab: "t1".into(),
             id: TargetId::Pane("p1".into()),
@@ -6379,7 +6375,7 @@ mod tests {
     fn reveal_parser_refuses_ambiguous_or_unrepresentable_requests() {
         let long_path = format!(
             "/{}",
-            "x".repeat(eon_workspace_protocol::v52::MAX_DIRECTORY_BYTES)
+            "x".repeat(eon_workspace_protocol::v53::MAX_DIRECTORY_BYTES)
         );
         for words in [
             &["files", "reveal"][..],
@@ -6654,11 +6650,12 @@ mod tests {
 
     #[test]
     fn close_question_is_target_scoped_and_conservative() {
-        use eon_workspace_protocol::v52::{
+        use eon_workspace_protocol::v53::{
             BusyTerminal, BusyTerminals, Column, Pane, Popup, PopupEntry, PopupGeometry, PopupKey,
             Sidebar, Tab, TargetId, TerminalTarget,
         };
         let pane = |id: &str, session: &str| Pane {
+            stopped_reason: None,
             id: id.into(),
             label: id.into(),
             pinned_name: None,
@@ -6678,6 +6675,8 @@ mod tests {
             name: name.into(),
         };
         let base_snapshot = || Snapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             input_lock: crate::fixtures::input_lock(),
             input_locked: false,
@@ -6708,6 +6707,7 @@ mod tests {
             }],
             tabs: vec![
                 Tab {
+                    inert: false,
                     id: "t1".into(),
                     directory: b"/".to_vec(),
                     pending: false,
@@ -6721,6 +6721,7 @@ mod tests {
                     attention_rollup: None,
                 },
                 Tab {
+                    inert: false,
                     id: "t2".into(),
                     directory: b"/".to_vec(),
                     pending: false,
@@ -6730,6 +6731,10 @@ mod tests {
                     }],
                     selected_pane: Some("p2".into()),
                     popups: vec![Popup {
+                        stopped_reason: None,
+                        catalog_missing: false,
+                        launch_directory: None,
+                        saved_label: None,
                         id: "u1".into(),
                         entry: "git".into(),
                         session: "s4".into(),
@@ -6913,11 +6918,13 @@ mod tests {
 
     #[test]
     fn close_question_combines_busy_and_final_warnings_once() {
-        use eon_workspace_protocol::v52::{
+        use eon_workspace_protocol::v53::{
             BusyTerminal, BusyTerminals, Column, Pane, Popup, PopupEntry, PopupGeometry, PopupKey,
             Sidebar, Tab, TargetId, TerminalTarget,
         };
         let mut snap = Snapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             input_lock: crate::fixtures::input_lock(),
             input_locked: false,
@@ -6947,11 +6954,13 @@ mod tests {
                 shortcut: PopupKey::Unbound,
             }],
             tabs: vec![Tab {
+                inert: false,
                 id: "t1".into(),
                 directory: b"/".to_vec(),
                 pending: false,
                 columns: vec![Column {
                     panes: vec![Pane {
+                        stopped_reason: None,
                         id: "p1".into(),
                         label: "p1".into(),
                         pinned_name: None,
@@ -7000,6 +7009,10 @@ mod tests {
         // A busy final close asks once whether or not the warning applies.
         // The last-pane prompt names only the directly stopped pane.
         snap.tabs[0].popups.push(Popup {
+            stopped_reason: None,
+            catalog_missing: false,
+            launch_directory: None,
+            saved_label: None,
             id: "u1".into(),
             entry: "agent".into(),
             session: "s2".into(),
@@ -7210,7 +7223,7 @@ mod tests {
     /// key's spelling parses back to it.
     #[test]
     fn parse_terminal_key_grammar_and_spelling_round_trip() {
-        use eon_workspace_protocol::v52::{ALT, CTRL, SUPER};
+        use eon_workspace_protocol::v53::{ALT, CTRL, SUPER};
         let key = |modifiers, key: &str| {
             Ok(TerminalKey {
                 modifiers,

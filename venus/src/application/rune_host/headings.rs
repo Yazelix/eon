@@ -238,6 +238,12 @@ fn control_view(
             (run.origin[0] - run.bounds.left) / scale,
             (run.origin[1] - run.bounds.top) / scale,
         );
+        let text = if matches!(control.target, HeadingTarget::Title(_)) && !control.label.is_empty()
+        {
+            text.role("heading").level(2).label(control.label.clone())
+        } else {
+            text
+        };
         el = el.child(local(run.bounds).clip_soft(0.0).child(text));
     }
     el

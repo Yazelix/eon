@@ -223,6 +223,23 @@
         "type": "github"
       }
     },
+    "r9-baseline": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796092934,
+        "narHash": "sha256-u0lXh5vbtje5W3FI1FXOAO8QGW1bk1a43wSnArJIS/I=",
+        "owner": "Yazelix",
+        "repo": "eon",
+        "rev": "8dde993e5953468ee19fc57fb907ed228acc5959",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Yazelix",
+        "repo": "eon",
+        "rev": "8dde993e5953468ee19fc57fb907ed228acc5959",
+        "type": "github"
+      }
+    },
     "ratconfig": {
       "flake": false,
       "locked": {
@@ -272,6 +289,7 @@
         "kinestra": "kinestra",
         "nixpkgs": "nixpkgs_2",
         "nixpkgs-zig": "nixpkgs-zig",
+        "r9-baseline": "r9-baseline",
         "ratconfig": "ratconfig",
         "rust-overlay": "rust-overlay_3",
         "yazi": "yazi"

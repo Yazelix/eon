@@ -5,11 +5,11 @@ use super::{
     managed_environment, platform,
     private_file::{self, Access, Kind, PrivateLock, owned},
     supervisor::{
-        LaunchMode, SESSION_CLEANUP_TIMEOUT, effective_uid, request_id, status_code, stop,
+        LaunchMode, SESSION_CLEANUP_TIMEOUT, effective_uid, status_code, stop,
         validate_private_directory,
     },
 };
-use eon_workspace_protocol::v52::{
+use eon_workspace_protocol::v53::{
     Failure, MAX_APP_BYTES, MAX_HISTORY_TEXT_BYTES, MAX_NAME_BYTES, MAX_OTHER_RECORDS,
     MAX_PASTE_BYTES, MAX_SESSIONS, MAX_STATUS_MESSAGE_BYTES, MAX_TERMINAL_METADATA_BYTES,
     MAX_TERMINAL_TEXT_BYTES, MAX_TITLE_BYTES,
@@ -573,14 +573,24 @@ pub(super) fn settle_pending_pair(endpoint: &Path) -> Result<(), String> {
     }
 }
 
-fn cleanup_record(path: &Path, expected: ObjectIdentity) -> Result<(), String> {
-    cleanup_record_with(path, expected, false, || {})
+#[derive(Clone, Copy)]
+enum PairCleanup {
+    WithRecord,
+    RecoverySweep,
+}
+fn cleanup_record(
+    path: &Path,
+    expected: ObjectIdentity,
+    pair_cleanup: PairCleanup,
+) -> Result<(), String> {
+    cleanup_record_with(path, expected, false, pair_cleanup, || {})
 }
 
 fn cleanup_record_with(
     path: &Path,
     expected: ObjectIdentity,
     locked: bool,
+    pair_cleanup: PairCleanup,
     before_unlink: impl FnOnce(),
 ) -> Result<(), String> {
     let shown = path.display();
@@ -600,7 +610,9 @@ fn cleanup_record_with(
     }
     // Remove ancillary pair artifacts before deleting the record so a retry
     // after a cleanup failure never loses a known terminal outcome.
-    if let Some(endpoint) = path.as_os_str().as_bytes().strip_suffix(b".record") {
+    if let PairCleanup::WithRecord = pair_cleanup
+        && let Some(endpoint) = path.as_os_str().as_bytes().strip_suffix(b".record")
+    {
         let endpoint = Path::new(OsStr::from_bytes(endpoint));
         super::pair::terminal_ended(endpoint)?;
         settle_pending_pair(endpoint)?;
@@ -651,10 +663,11 @@ fn retire_dead_run(
     identity: &LiveIdentity,
     child: Option<&mut Child>,
     deadline: Instant,
+    pair_cleanup: PairCleanup,
 ) -> Result<Option<ProcessOutcome>, WaitError> {
     remove_dead_endpoints(identity)?;
     let host_outcome = reap_child_process(child, identity, deadline)?;
-    cleanup_record(record, object)?;
+    cleanup_record(record, object, pair_cleanup)?;
     Ok(host_outcome)
 }
 
@@ -663,6 +676,7 @@ fn remove_dead_endpoints(identity: &LiveIdentity) -> Result<(), String> {
     remove_dead_endpoint(&identity.management)
 }
 
+#[cfg(test)]
 pub(super) fn recover_sessions(
     runtime: &Path,
     mode: LaunchMode,
@@ -670,22 +684,27 @@ pub(super) fn recover_sessions(
     orbit_logs: Option<&Path>,
     deadline: Instant,
 ) -> Result<(Vec<RunningSession>, bool), String> {
-    let candidates = untracked_runs(runtime, mode, component_generation, &[], deadline)?;
+    let sessions = acquire_runs(
+        startup_candidates(runtime, mode, component_generation, deadline)?,
+        orbit_logs,
+        deadline,
+    )?;
+    settle_recovered_sessions(runtime, sessions, deadline, false)
+}
+
+pub(super) fn settle_recovered_sessions(
+    runtime: &Path,
+    sessions: Vec<RunningSession>,
+    deadline: Instant,
+    retain_picker: bool,
+) -> Result<(Vec<RunningSession>, bool), String> {
     // A pending tab's pair is stopped, never adopted as a pane (EON-C18); a
     // committed tab's Files carries no marker and recovers as a pane.
-    let (pairs, adoptable): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
-        fs::symlink_metadata(pending_pair_marker(&candidate.endpoint)).is_ok()
+    let (pairs, sessions): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|session| {
+        !retain_picker
+            && fs::symlink_metadata(pending_pair_marker(&session.endpoint))
+                .is_ok_and(|metadata| owned(&metadata, Kind::File))
     });
-    if adoptable.len() > MAX_SESSIONS {
-        return Err(format!(
-            "terminal runtime {} has {} live runs, exceeding the {MAX_SESSIONS}-terminal recovery limit",
-            runtime.display(),
-            adoptable.len(),
-        ));
-    }
-    // Acquire both before stopping any pair so a lease failure stops nothing.
-    let sessions = acquire_runs(adoptable, orbit_logs, deadline)?;
-    let pairs = acquire_runs(pairs, orbit_logs, deadline)?;
     let recovered_pair = !pairs.is_empty();
     for mut pair in pairs {
         stop_managed_sessions(
@@ -710,16 +729,27 @@ pub(super) fn recover_sessions(
         let path = entry
             .map_err(|error| format!("cannot inspect terminal runtime entry: {error}"))?
             .path();
-        if path.as_os_str().as_bytes().ends_with(b".sock.pending") {
-            fs::remove_file(&path).map_err(|error| {
-                format!(
-                    "cannot remove stale pending pair marker {}: {error}",
-                    path.display()
-                )
-            })?;
-        }
-        if let Some((endpoint, kind)) = crate::pair::marker_endpoint(&path)
+        let canonical = |endpoint: &Path| {
+            endpoint.extension() == Some(OsStr::new("sock"))
+                && endpoint
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(|stem| {
+                        session_number(stem).is_some() || (!retain_picker && stem == "orbit")
+                    })
+        };
+        if let Some(endpoint) = path.as_os_str().as_bytes().strip_suffix(b".pending")
+            && canonical(Path::new(OsStr::from_bytes(endpoint)))
+        {
+            if fs::symlink_metadata(&path).is_ok_and(|metadata| owned(&metadata, Kind::File)) {
+                settle_pending_pair(Path::new(OsStr::from_bytes(endpoint)))?;
+            }
+        } else if let Some((endpoint, kind)) = crate::pair::marker_endpoint(&path)
+            && canonical(&endpoint)
             && (kind == crate::pair::MarkerKind::Pending || !live.contains(&endpoint))
+            // The quick-search producer uses the ordinary file creation mode and umask.
+            && fs::symlink_metadata(&path)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.uid() == effective_uid())
         {
             crate::pair::remove_marker(&path)?;
         }
@@ -750,7 +780,51 @@ pub(super) fn untracked_runs(
     owned: &[RunningSession],
     deadline: Instant,
 ) -> Result<Vec<ManagedCandidate>, String> {
-    discover_untracked_runs(runtime, mode, component_generation, owned, deadline, |_| {})
+    discover_untracked_runs(
+        runtime,
+        mode,
+        component_generation,
+        owned,
+        deadline,
+        PairCleanup::WithRecord,
+        |_| {},
+    )
+}
+
+/// Discovery may inspect an additional tombstone. Count only surviving live
+/// candidates, before taking any lease or interpreting a damaged checkpoint.
+pub(super) fn check_live_bound(count: usize) -> Result<(), String> {
+    let limit = MAX_SESSIONS;
+    if count > limit {
+        return Err(format!(
+            "capacity: recovery discovered {count} live terminals; limit is {limit}"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn startup_candidates(
+    runtime: &Path,
+    mode: LaunchMode,
+    component_generation: &str,
+    deadline: Instant,
+) -> Result<Vec<ManagedCandidate>, String> {
+    // Workspace startup settles markers in the guarded sweep after checkpoint inspection.
+    let pair_cleanup = match mode {
+        LaunchMode::Workspace => PairCleanup::RecoverySweep,
+        LaunchMode::Terminal => PairCleanup::WithRecord,
+    };
+    let candidates = discover_untracked_runs(
+        runtime,
+        mode,
+        component_generation,
+        &[],
+        deadline,
+        pair_cleanup,
+        |_| {},
+    )?;
+    check_live_bound(candidates.len())?;
+    Ok(candidates)
 }
 
 /// Reconciles an ended run's tombstone by waiting for its endpoints to go,
@@ -761,6 +835,7 @@ fn reconcile_tombstone(
     tombstone: &Tombstone,
     component_generation: &str,
     deadline: Instant,
+    pair_cleanup: PairCleanup,
 ) -> Result<(), String> {
     let (_, endpoint) =
         validate_management_identity(&tombstone.identity, component_generation, None, false)?;
@@ -774,7 +849,7 @@ fn reconcile_tombstone(
         .map_err(wait_error)?;
     recorded_process_is_dead(&tombstone.identity)?;
     reap_untracked_child(&tombstone.identity, deadline).map_err(wait_error)?;
-    cleanup_record(record_path, object)
+    cleanup_record(record_path, object, pair_cleanup)
 }
 
 /// Reconciles the run from the first read if it ended during endpoint validation.
@@ -786,6 +861,7 @@ fn reconcile_if_ended(
     identity: &LiveIdentity,
     component_generation: &str,
     deadline: Instant,
+    pair_cleanup: PairCleanup,
 ) -> Result<bool, String> {
     let Some(fresh) = read_management_record(record_path)? else {
         return Ok(false);
@@ -798,6 +874,7 @@ fn reconcile_if_ended(
                 &tombstone,
                 component_generation,
                 deadline,
+                pair_cleanup,
             )?;
             Ok(true)
         }
@@ -805,7 +882,8 @@ fn reconcile_if_ended(
             if !recorded_process_is_dead(identity)? {
                 return Ok(false);
             }
-            retire_dead_run(record_path, object, identity, None, deadline).map_err(wait_error)?;
+            retire_dead_run(record_path, object, identity, None, deadline, pair_cleanup)
+                .map_err(wait_error)?;
             Ok(true)
         }
         _ => Ok(false),
@@ -820,6 +898,7 @@ fn discover_untracked_runs(
     component_generation: &str,
     owned: &[RunningSession],
     deadline: Instant,
+    pair_cleanup: PairCleanup,
     mut before_endpoint_check: impl FnMut(&LiveIdentity),
 ) -> Result<Vec<ManagedCandidate>, String> {
     let mut paths = fs::read_dir(runtime)
@@ -871,6 +950,7 @@ fn discover_untracked_runs(
                     &tombstone,
                     component_generation,
                     deadline,
+                    pair_cleanup,
                 )?;
                 continue;
             }
@@ -884,8 +964,15 @@ fn discover_untracked_runs(
             ));
         }
         if recorded_process_is_dead(&identity)? {
-            retire_dead_run(&record_path, snapshot.object, &identity, None, deadline)
-                .map_err(wait_error)?;
+            retire_dead_run(
+                &record_path,
+                snapshot.object,
+                &identity,
+                None,
+                deadline,
+                pair_cleanup,
+            )
+            .map_err(wait_error)?;
             continue;
         }
         before_endpoint_check(&identity);
@@ -898,6 +985,7 @@ fn discover_untracked_runs(
                 &identity,
                 component_generation,
                 deadline,
+                pair_cleanup,
             )? {
                 continue;
             }
@@ -2237,8 +2325,8 @@ pub(super) fn validate_carried_lease(
 }
 
 impl RunningSession {
-    pub(super) fn inventory(&self) -> eon_workspace_protocol::v52::TerminalInventory {
-        eon_workspace_protocol::v52::TerminalInventory {
+    pub(super) fn inventory(&self) -> eon_workspace_protocol::v53::TerminalInventory {
+        eon_workspace_protocol::v53::TerminalInventory {
             terminal: self.id.clone(),
             run: self.identity.run_id.clone(),
             origin_build: self.origin_build.clone(),
@@ -2432,6 +2520,7 @@ impl From<String> for StartFailure {
 
 #[expect(clippy::too_many_arguments, reason = "borrow wait and failure state")]
 pub(super) fn start_orbit(
+    run_id: &str,
     inputs: &Inputs,
     config: &Path,
     socket: &Path,
@@ -2460,14 +2549,13 @@ pub(super) fn start_orbit(
             management.display()
         ).into());
     }
-    let run_id = format!("run-{}", request_id());
     let record_path = artifact_path(socket, ".record");
     let mut orbit_command = orbit_command(
         inputs,
         config,
         socket,
         session_id,
-        &run_id,
+        run_id,
         component_generation,
         directory,
         child,
@@ -2479,7 +2567,7 @@ pub(super) fn start_orbit(
         .orbit_directory()
         .map_err(str::to_string)
         .and_then(|directory| {
-            diagnostics::open_orbit_log(directory, component_generation, session_id, &run_id)
+            diagnostics::open_orbit_log(directory, component_generation, session_id, run_id)
         })
         .map(|(file, path)| (Stdio::from(file), Some(path)))
         .unwrap_or_else(|error| {
@@ -2489,6 +2577,8 @@ pub(super) fn start_orbit(
             (Stdio::null(), None)
         });
     orbit_command.stderr(orbit_stderr);
+    #[cfg(test)]
+    crate::supervisor::durability::tests::crash_start_at("before-record");
     let claim = ReadyClaim::create(&record_path).map_err(|error| {
         let tail = if launch_record_remains(socket) {
             "; a new terminal takes another number while this launch record remains"
@@ -2497,6 +2587,8 @@ pub(super) fn start_orbit(
         };
         format!("{error}; command was not started by this request{tail}")
     })?;
+    #[cfg(test)]
+    crate::supervisor::durability::tests::crash_start_at("empty-record");
     let spawned = orbit_command.spawn();
     // Only Orbit should retain the log's open file description and liveness lock.
     drop(orbit_command);
@@ -2553,7 +2645,7 @@ pub(super) fn start_orbit(
                     let (number, endpoint) = validate_management_identity(
                         &identity,
                         component_generation,
-                        Some(&run_id),
+                        Some(run_id),
                         true,
                     )?;
                     if identity.session_id != session_id || endpoint != socket {
@@ -2644,7 +2736,7 @@ pub(super) fn start_orbit(
             let error = match rollback_unleased_orbit(
                 &mut orbit,
                 &claim,
-                (&run_id, component_generation, socket),
+                (run_id, component_generation, socket),
                 SESSION_CLEANUP_TIMEOUT,
                 wait,
             ) {
@@ -2656,7 +2748,7 @@ pub(super) fn start_orbit(
                         child: orbit,
                         claim,
                         terminal: session_id.into(),
-                        run_id,
+                        run_id: run_id.to_owned(),
                         generation: component_generation.into(),
                         socket: socket.into(),
                         exited: false,
@@ -2766,7 +2858,13 @@ fn retire_exited_start(
 ) -> Result<(), String> {
     if claim.retains_path()? {
         claim.lock_for_rollback(Instant::now(), &mut |_| {})?;
-        return cleanup_record_with(&claim.path, claim.object, true, || {});
+        return cleanup_record_with(
+            &claim.path,
+            claim.object,
+            true,
+            PairCleanup::WithRecord,
+            || {},
+        );
     }
     let Some(RecordSnapshot { object, record }) = read_management_record(&claim.path)? else {
         return Ok(());
@@ -2797,7 +2895,7 @@ fn retire_exited_start(
             _ => remove_dead_endpoint(endpoint)?,
         }
     }
-    cleanup_record(&claim.path, object)
+    cleanup_record(&claim.path, object, PairCleanup::WithRecord)
 }
 
 #[expect(clippy::too_many_arguments, reason = "launch and endpoint inputs")]
@@ -3052,6 +3150,7 @@ fn wait_and_finalize_tombstone(
                         &identity,
                         session.child.as_mut(),
                         deadline,
+                        PairCleanup::WithRecord,
                     )?;
                     return Ok(owner_lost(session, reason, host_outcome)?);
                 }
@@ -3072,7 +3171,7 @@ fn wait_and_finalize_tombstone(
     };
     wait_endpoints_removed(&session.identity, "terminal endpoint cleanup", deadline)?;
     reap_child_process(session.child.as_mut(), &session.identity, deadline)?;
-    cleanup_record(&session.record, record_object)?;
+    cleanup_record(&session.record, record_object, PairCleanup::WithRecord)?;
     let end = SessionEnd::Managed(reason, outcome);
     session.finished = Some(end);
     Ok(end)
@@ -3996,7 +4095,7 @@ pub(crate) mod tests {
 
     #[test]
     fn discovery_reaps_untracked_ended_children_before_removing_records() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         for reason in [
             Some(TerminationReason::NaturalExit),
             Some(TerminationReason::ExplicitStop),
@@ -4085,11 +4184,15 @@ pub(crate) mod tests {
                 assert!(record.exists(), "wrong identity retired its record");
                 fs::write(&record, management::encode_record(&value).unwrap()).unwrap();
             }
-            let sessions = super::acquire_generation_sessions(
+            let pending_pair = super::pending_pair_marker(&endpoint);
+            fs::write(&pending_pair, b"keep").unwrap();
+            fs::set_permissions(&pending_pair, fs::Permissions::from_mode(0o644)).unwrap();
+            let quick = crate::pair::marker(&endpoint);
+            fs::write(&quick, b"expired").unwrap();
+            let (sessions, _) = super::recover_sessions(
                 &root,
                 super::LaunchMode::Workspace,
                 "g1-00000000000000000000000000000001",
-                &[],
                 None,
                 deadline,
             )
@@ -4102,6 +4205,9 @@ pub(crate) mod tests {
                 reaped,
                 "discovery removed {reason:?} record without reaping its child"
             );
+            assert_eq!(fs::read(&pending_pair).unwrap(), b"keep");
+            assert!(!quick.exists());
+            fs::remove_file(pending_pair).unwrap();
         }
     }
 
@@ -4129,6 +4235,7 @@ pub(crate) mod tests {
                 "g1-00000000000000000000000000000001",
                 &[],
                 Instant::now() + timeout,
+                super::PairCleanup::WithRecord,
                 |identity| {
                     checks += 1;
                     assert_eq!(identity, &self.identity);
@@ -4352,6 +4459,7 @@ pub(crate) mod tests {
                 "g1-00000000000000000000000000000001",
                 &[],
                 Instant::now() + Duration::from_secs(5),
+                super::PairCleanup::WithRecord,
                 |_| panic!("a v10 record reached its endpoint check"),
             )
             .err()
@@ -5190,6 +5298,7 @@ pub(crate) mod tests {
         inputs.orbit = orbit.into();
         let log = DiagnosticLog::open_in(Ok(runtime.join("launch-logs")), "g1-test", "eon");
         super::start_orbit(
+            &crate::supervisor::new_run_id(),
             &inputs,
             runtime,
             &crate::workspace::terminal_endpoint(runtime, number),
@@ -5366,9 +5475,15 @@ pub(crate) mod tests {
     fn untracked_count(root: &Path) -> Result<usize, String> {
         let g = "g1-00000000000000000000000000000001";
         let t = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-        super::discover_untracked_runs(root, super::LaunchMode::Workspace, g, &[], t, |_| {
-            panic!("unpublished start reached endpoint check")
-        })
+        super::discover_untracked_runs(
+            root,
+            super::LaunchMode::Workspace,
+            g,
+            &[],
+            t,
+            super::PairCleanup::WithRecord,
+            |_| panic!("unpublished start reached endpoint check"),
+        )
         .map(|runs| runs.len())
     }
 
@@ -5701,15 +5816,25 @@ pub(crate) mod tests {
             let expected = claim.object;
             claim.file.try_lock().unwrap();
             if !marked {
-                assert!(super::cleanup_record(&record, expected).is_err() && record.exists());
+                assert!(
+                    super::cleanup_record(&record, expected, super::PairCleanup::WithRecord)
+                        .is_err()
+                        && record.exists()
+                );
                 claim.file.unlock().unwrap();
             }
             let (mut res, mut after) = ((true, String::new()), None);
-            let cleanup = super::cleanup_record_with(&record, expected, marked, || {
-                res = run(&socket);
-                let m = fs::symlink_metadata(&record).ok();
-                after = m.as_ref().map(super::object_identity);
-            });
+            let cleanup = super::cleanup_record_with(
+                &record,
+                expected,
+                marked,
+                super::PairCleanup::WithRecord,
+                || {
+                    res = run(&socket);
+                    let m = fs::symlink_metadata(&record).ok();
+                    after = m.as_ref().map(super::object_identity);
+                },
+            );
             assert!(cleanup.is_ok() && after == Some(expected) && !record.exists());
             assert!(!res.0 && res.1.contains(&busy), "{}", res.1);
             if !marked {
@@ -5752,6 +5877,7 @@ pub(crate) mod tests {
         inputs.orbit = launcher;
         let log = DiagnosticLog::open_in(Ok(root.join("launch-logs")), "g1-test", "eon");
         let error = super::start_orbit(
+            &crate::supervisor::new_run_id(),
             &inputs,
             &root,
             &root.join("orbit.sock"),
@@ -6399,7 +6525,7 @@ pub(crate) mod tests {
         let (mut session, peer, tombstone) =
             tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let key = || LeaseInput::key(orbs::PhysicalKey::ARROW_LEFT, orbs::Modifiers::SHIFT);
-        let expect = |failure: eon_workspace_protocol::v52::Failure, code, detail, uncertain| {
+        let expect = |failure: eon_workspace_protocol::v53::Failure, code, detail, uncertain| {
             assert_eq!(failure.code, code, "{failure:?}");
             assert!(failure.detail.ends_with(detail), "{failure:?}");
             assert_eq!(
@@ -7186,12 +7312,7 @@ pub(crate) mod tests {
                     stream.set_nonblocking(false).unwrap();
                     assert!(matches!(read_request(&mut stream), Req::Acquire { .. }));
                     send(&mut stream, Rep::Lease(host.identity.clone())).unwrap();
-                    if fs::symlink_metadata(super::pending_pair_marker(&host.endpoint)).is_err() {
-                        held.push(stream);
-                        continue;
-                    }
-                    assert_eq!(read_request(&mut stream), Req::Stop);
-                    send(&mut stream, Rep::Stopped(host.stop_explicitly())).unwrap();
+                    held.push(stream);
                 }
             }
         }
@@ -7200,7 +7321,7 @@ pub(crate) mod tests {
     #[test]
     fn recovery_refuses_more_than_256_live_runs_before_leasing() {
         use crate::workspace::{Session, WorkspaceSet, tests::catalog};
-        use eon_workspace_protocol::v52::{MAX_SESSIONS, Response, encode_response};
+        use eon_workspace_protocol::v53::{MAX_SESSIONS, Response, encode_response};
 
         // 257 listeners plus 256 leased socket pairs need ~770 FDs; macOS defaults to 256.
         let mut limit = getrlimit(Resource::Nofile);
@@ -7222,28 +7343,37 @@ pub(crate) mod tests {
         let run = || {
             let mode = super::LaunchMode::Workspace;
             let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-            super::recover_sessions(&root, mode, TEST_GENERATION, None, deadline)
+            let candidates = super::startup_candidates(&root, mode, TEST_GENERATION, deadline)?;
+            let live = super::acquire_runs(candidates, None, deadline)?;
+            super::settle_recovered_sessions(&root, live, deadline, true)
         };
         thread::scope(|scope| {
             let (ctrl, peer) = UnixStream::pair().unwrap();
             scope.spawn(|| serve_hosts(&hosts, peer, &leased));
             let err = run().err().expect("257 live runs must refuse recovery");
-            assert!(err.contains("256-terminal recovery limit"), "{err}");
+            assert!(err.contains("limit is 256"), "{err}");
             assert_eq!(leased.load(Relaxed), 0, "refusal must not lease");
 
             let pending = &hosts[1];
             super::mark_pending_pair(&pending.endpoint).unwrap();
+            let err = run()
+                .err()
+                .expect("pending Files also occupies a live slot");
+            assert!(err.contains("limit is 256"), "{err}");
+            assert_eq!(leased.load(Relaxed), 0);
+            assert!(pending.record.exists());
+
+            // One fixture is absent from discovery; the remaining full set is admissible.
+            fs::remove_file(&hosts[MAX_SESSIONS].record).unwrap();
             let (sessions, recovered_pair) = run().unwrap();
-            assert!(recovered_pair, "expected pending pair cleanup");
+            assert!(!recovered_pair, "verified pending Files must survive");
             assert_eq!(sessions.len(), MAX_SESSIONS, "wrong recovered count");
-            let pending_id = &pending.identity.run_id;
             assert!(
-                !sessions
+                sessions
                     .iter()
-                    .any(|item| &item.identity.run_id == pending_id),
-                "pending pair {pending_id} was adopted"
+                    .any(|item| item.identity.run_id == pending.identity.run_id)
             );
-            assert!(!pending.record.exists(), "pending record was not removed");
+            assert!(pending.record.exists());
 
             let dir = root.to_path_buf();
             let mut panes = Vec::with_capacity(sessions.len());

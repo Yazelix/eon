@@ -1,5 +1,5 @@
 use eon_workspace_protocol::stop;
-use eon_workspace_protocol::v52::{
+use eon_workspace_protocol::v53::{
     self as workspace, Action as WorkspaceAction, Request as WorkspaceRequest,
     Response as WorkspaceResponse,
 };
@@ -100,7 +100,7 @@ pub enum WorkspaceEvent {
     },
 }
 
-/// Bounded semantic-action handle for EONW v52.
+/// Bounded semantic-action handle for EONW v53.
 pub struct WorkspaceTransport {
     /// Serialized with the next ticket so queued actions reach the worker in ticket order.
     actions: Mutex<(mpsc::SyncSender<WorkerItem>, u64)>,
@@ -1018,6 +1018,7 @@ fn exchange_on_stream(
         }
         stop::Reply::Failure { code, detail } => {
             Ok(WorkspaceResponse::Failure(workspace::Failure {
+                checkpoint: None,
                 code,
                 detail,
             }))
@@ -1160,10 +1161,19 @@ fn read_workspace_reply(stream: &mut impl Read) -> Result<WorkspaceResponse, Exc
     })?;
     let response = workspace::decode_response(&bytes).map_err(invalid_response)?;
     if let WorkspaceResponse::Snapshot(snapshot) = &response
-        && let Some(tab) = snapshot
-            .tabs
-            .iter()
-            .find(|tab| tab.columns.is_empty() && tab.selected_popup.is_none())
+        // Checkpoint restoration preserves the shown target, including a stopped
+        // slot or no selection after a transient popup was omitted (EON-C15).
+        && snapshot
+            .recovery
+            .as_ref()
+            .is_none_or(|recovery| recovery.state != workspace::RecoveryState::Restored)
+        && let Some(tab) = snapshot.tabs.iter().find(|tab| {
+            !tab.inert
+                && tab.columns.is_empty()
+                && !tab.popups.iter().any(|popup| {
+                    Some(&popup.id) == tab.selected_popup.as_ref() && popup.stopped_reason.is_none()
+                })
+        })
     {
         return Err(ExchangeError::Invalid(format!(
             "Eon sent tab {} without a pane or shown popup",
@@ -1805,7 +1815,7 @@ pub fn frame_elapsed(start: Option<u64>) -> u64 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use eon_workspace_protocol::v52::{
+    use eon_workspace_protocol::v53::{
         InvokeIntent, Pane, Popup, PopupEntry, PopupKey, Shortcut, Snapshot, SubscriptionMessage,
         Tab,
     };
@@ -2490,8 +2500,49 @@ pub(crate) mod tests {
         shown.tabs[0].selected_pane = None;
         let mut blank = shown.clone();
         blank.tabs[0].selected_popup = None;
+        let mut inert = blank.clone();
+        inert.tabs[0].inert = true;
+        inert.tabs[0].popups.clear();
+        let inert = WorkspaceResponse::Snapshot(inert);
+        let encoded = workspace::encode_response(&inert).unwrap();
+        assert_eq!(
+            read_workspace_response(&mut encoded.as_slice()).unwrap(),
+            inert
+        );
+
+        let mut restored = blank.clone();
+        restored.recovery = Some(workspace::Recovery {
+            state: workspace::RecoveryState::Restored,
+            code: "checkpoint-restored".into(),
+            detail: "restored the original workspace".into(),
+            preserved_path: None,
+        });
+        restored.tabs[0].popups[0].session = "terminal-1".into();
+        restored.entries.push(PopupEntry {
+            id: "tools".into(),
+            label: "Tools".into(),
+            shortcut: PopupKey::Unbound,
+        });
+        let mut stopped = restored.tabs[0].popups[0].clone();
+        stopped.id = "u2".into();
+        stopped.entry = "tools".into();
+        stopped.session = "terminal-2".into();
+        stopped.endpoint.clear();
+        stopped.stopped_reason = Some(workspace::StoppedReason::Ended);
+        restored.tabs[0].popups.push(stopped);
+        for selected in [Some("u2"), None] {
+            restored.tabs[0].selected_popup = selected.map(str::to_owned);
+            let reply = WorkspaceResponse::Snapshot(restored.clone());
+            let bytes = workspace::encode_response(&reply).unwrap();
+            let received = read_workspace_response(&mut bytes.as_slice()).unwrap();
+            assert_eq!(received, reply);
+            let mut model = crate::model::WorkspaceModel::default();
+            model.apply(received);
+            assert!(model.active_attachment().is_none());
+        }
+
         let bytes = workspace::encode_response(&WorkspaceResponse::Snapshot(blank.clone()))
-            .expect("EONW v52 admits a tab with hidden popups");
+            .expect("EONW v53 admits a tab with hidden popups");
         assert!(
             read_workspace_response(&mut bytes.as_slice())
                 .unwrap_err()
@@ -2526,6 +2577,7 @@ pub(crate) mod tests {
             stream.read_exact(&mut request).unwrap();
             let mut response =
                 workspace::encode_response(&WorkspaceResponse::Failure(workspace::Failure {
+                    checkpoint: None,
                     code: "unused".into(),
                     detail: "unused".into(),
                 }))
@@ -3083,6 +3135,7 @@ pub(crate) mod tests {
             generation: GENERATION.into(),
         };
         let failure = workspace::Failure {
+            checkpoint: None,
             code: "stop-failed".into(),
             detail: "an Orbit host refused".into(),
         };
@@ -3280,6 +3333,7 @@ pub(crate) mod tests {
         let ticket = transport.send(focus_pane()).unwrap();
         let (mut refused, _) = eon.exchange();
         let failure = workspace::Failure {
+            checkpoint: None,
             code: "unknown-pane".into(),
             detail: "no pane p1".into(),
         };
@@ -3726,6 +3780,7 @@ pub(crate) mod tests {
         );
         let snapshot = workspace_snapshot();
         let refused = workspace::SubscriptionMessage::Failure(workspace::Failure {
+            checkpoint: None,
             code: "subscriber-limit".into(),
             detail: "this window already serves 32 event subscribers".into(),
         });
@@ -4020,6 +4075,8 @@ pub(crate) mod tests {
 
     pub(crate) fn workspace_snapshot() -> Snapshot {
         Snapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             released_shortcuts: Default::default(),
             input_locked: false,
@@ -4029,7 +4086,7 @@ pub(crate) mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v53::WorkspaceInfo {
                 id: "s1".into(),
                 persistent_id: Some(format!("ps-{:048x}", 1)),
                 registration_error: None,
@@ -4040,9 +4097,14 @@ pub(crate) mod tests {
             }],
             active_tab: "t1".into(),
             tabs: vec![Tab {
+                inert: false,
                 pending: false,
                 selected_popup: None,
                 popups: vec![Popup {
+                    stopped_reason: None,
+                    catalog_missing: false,
+                    launch_directory: None,
+                    saved_label: None,
                     id: "u1".into(),
                     entry: "agent".into(),
                     session: "popup-session".into(),
@@ -4052,8 +4114,9 @@ pub(crate) mod tests {
                 id: "t1".into(),
                 directory: b"/tmp/eon".to_vec(),
                 selected_pane: Some("p1".into()),
-                columns: vec![eon_workspace_protocol::v52::Column {
+                columns: vec![eon_workspace_protocol::v53::Column {
                     panes: vec![Pane {
+                        stopped_reason: None,
                         label: "p1".into(),
                         pinned_name: None,
                         tag: None,
@@ -4067,7 +4130,7 @@ pub(crate) mod tests {
                 }],
                 attention_rollup: None,
             }],
-            geometry: eon_workspace_protocol::v52::PopupGeometry {
+            geometry: eon_workspace_protocol::v53::PopupGeometry {
                 side_margin: 8.0,
                 vertical_margin: 4.0,
             },
@@ -4087,21 +4150,23 @@ pub(crate) mod tests {
             claude_quota_failure: None,
             running: None,
             busy: None,
-            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v53::Sidebar::Open,
             attention_queue: Vec::new(),
         }
     }
 
     fn second_workspace_tab() -> Tab {
         Tab {
+            inert: false,
             pending: false,
             selected_popup: None,
             popups: Vec::new(),
             id: "t2".into(),
             directory: b"/tmp/nova".to_vec(),
             selected_pane: Some("p2".into()),
-            columns: vec![eon_workspace_protocol::v52::Column {
+            columns: vec![eon_workspace_protocol::v53::Column {
                 panes: vec![Pane {
+                    stopped_reason: None,
                     label: "p2".into(),
                     pinned_name: None,
                     tag: None,

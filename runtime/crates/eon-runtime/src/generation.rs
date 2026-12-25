@@ -2,8 +2,7 @@ use super::cli::Inputs;
 use super::control::{
     CONTROL_TIMEOUT, EndpointFailure, EndpointFailureKind, Error, Format, connect_control, failure,
     probe_generation_runtime, probe_generation_runtime_from, probe_generation_runtime_until,
-    remove_stale_socket, report_failure, send_stop_on, socket_identity, socket_identity_from,
-    stdout_intact, write_stdout,
+    report_failure, send_stop_on, socket_identity, stdout_intact, write_stdout,
 };
 use super::running::Fingerprint;
 use super::supervisor::{
@@ -13,7 +12,7 @@ use super::supervisor::{
 use super::windows::{DEFAULT_WINDOW, WINDOW_RUNTIME, canonical_window_id, valid_window_id};
 use super::workspace::{busy_json, json_inventory, json_line, json_text, object, terminal_text};
 use eon_workspace_protocol::stop;
-use eon_workspace_protocol::v52::{
+use eon_workspace_protocol::v53::{
     Availability, BusyTerminals, Failure, MAX_RUNNING_WINDOWS, WindowEntry, WindowState,
 };
 use serde::Serialize;
@@ -39,6 +38,7 @@ pub(crate) use discovery::{
 mod identity;
 pub(super) use identity::Identity;
 mod launch;
+pub(crate) mod recovery_stop;
 pub(super) use launch::NamespaceLock;
 
 /// This build's exact digest, `g1-…`; it is not a lifetime lookup.
@@ -59,7 +59,7 @@ fn generation_id(input: &[u8]) -> String {
 }
 
 pub(super) fn valid_generation(value: &str) -> bool {
-    eon_workspace_protocol::v52::valid_generation(value)
+    eon_workspace_protocol::v53::valid_generation(value)
 }
 
 pub(super) const SHORT_PARENT: &str = "g";
@@ -72,6 +72,15 @@ pub(super) struct Namespace<'a> {
 }
 
 impl<'a> Namespace<'a> {
+    pub(crate) fn from_root(root: &'a Path) -> Self {
+        let base = root
+            .parent()
+            .filter(|p| p.ends_with("w"))
+            .and_then(Path::parent)
+            .unwrap_or(root);
+        Self { base, root }
+    }
+
     pub(super) fn standalone(root: &'a Path) -> Self {
         Self { base: root, root }
     }
@@ -284,62 +293,10 @@ const ENDPOINTS: [&str; 2] = ["eon.sock", "update.sock"];
 
 /// Under the lifecycle lock, remove metadata only after every host owner settled.
 pub(super) fn cleanup_metadata(runtime: &Path) -> Result<(), String> {
-    validate_private_directory(runtime)?;
-    let parent = crate::private_file::object(runtime)?;
-    for socket in ENDPOINTS {
-        let _ = remove_stale_socket(&runtime.join(socket), "Eon supervisor");
+    match recovery_stop::cleanup(runtime)? {
+        recovery_stop::Release::Released => Ok(()),
+        recovery_stop::Release::Occupied(reason) => Err(reason),
     }
-    let refusal = "retaining metadata: unsafe or active object";
-    let mut metadata = Vec::with_capacity(4);
-    let mut dds_socket = None;
-    for entry in fs::read_dir(runtime)
-        .map_err(|error| format!("cannot list {}: {error}", runtime.display()))?
-    {
-        let entry =
-            entry.map_err(|error| format!("cannot inspect {}: {error}", runtime.display()))?;
-        let (name, path) = (entry.file_name(), entry.path());
-        let safe: fn(&fs::Metadata) -> bool = match name.to_str() {
-            Some("eon") => |object| object.file_type().is_symlink(),
-            Some("identity") => {
-                |object| crate::private_file::owned(object, crate::private_file::Kind::File)
-            }
-            // A remaining endpoint was not safely removed as dead above.
-            Some("eon.sock" | "update.sock") => |_| false,
-            // Removed below by its listed name: a macOS lookup also finds `DDS.sock`.
-            Some("dds.sock") => {
-                dds_socket = Some(path);
-                continue;
-            }
-            _ => {
-                return Err(format!(
-                    "retaining metadata in {}: residue {}",
-                    runtime.display(),
-                    name.to_string_lossy()
-                ));
-            }
-        };
-        let object = fs::symlink_metadata(&path)
-            .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
-        if object.uid() != effective_uid() || !safe(&object) {
-            return Err(format!("{refusal} {}", path.display()));
-        }
-        metadata.push((path, socket_identity_from(&object)));
-    }
-    if let Some(path) = dds_socket {
-        remove_stale_socket(&path, "Eon supervisor")
-            .and_then(|()| crate::private_file::revalidate(&path, None))
-            .map_err(|_| format!("{refusal} {}", path.display()))?;
-    }
-    crate::private_file::revalidate_directory(runtime, parent)?;
-    for (path, identity) in &metadata {
-        crate::private_file::revalidate(path, Some(*identity))?;
-    }
-    for (path, identity) in metadata {
-        crate::private_file::revalidate(&path, Some(identity))?;
-        fs::remove_file(&path)
-            .map_err(|error| format!("cannot remove {}: {error}", path.display()))?;
-    }
-    fs::remove_dir(runtime).map_err(|error| format!("cannot remove {}: {error}", runtime.display()))
 }
 
 /// The active `eon` that lifetime `runtime`'s committed identity records.
@@ -475,7 +432,7 @@ fn count_generations(
 #[derive(Debug, Default)]
 struct KnownTerminals {
     ids: Vec<String>,
-    inventory: Vec<eon_workspace_protocol::v52::TerminalInventory>,
+    inventory: Vec<eon_workspace_protocol::v53::TerminalInventory>,
 }
 
 #[derive(Debug)]
@@ -523,7 +480,7 @@ impl GenerationRecord {
             .map_or_else(|| unknown.into(), |ids| ids.len().to_string())
     }
 
-    fn terminal_inventory(&self) -> Option<&[eon_workspace_protocol::v52::TerminalInventory]> {
+    fn terminal_inventory(&self) -> Option<&[eon_workspace_protocol::v53::TerminalInventory]> {
         self.known_terminals().map(|t| t.inventory.as_slice())
     }
 
@@ -1682,6 +1639,14 @@ pub(super) fn stop_generation(
             json,
         );
     }
+    let workspace = !matches!(ask, Ask::Stop);
+    // The process Stop is version-independent, but a pre-checkpoint owner
+    // cannot acknowledge this reservation and would retain it as residue.
+    // An unknown protocol similarly supplies no clear evidence.
+    let reservation = (workspace
+        && record.workspace_protocol == Some(eon_workspace_protocol::v53::VERSION))
+    .then(|| recovery_stop::Reservation::try_new(&runtime, supervisor))
+    .flatten();
     let stream = match connect_control(&control) {
         Ok(stream) => stream,
         Err(error) => return report_failure(&failure("stop-failed", error.detail), json),
@@ -1699,10 +1664,18 @@ pub(super) fn stop_generation(
         Ok(stop::Reply::Stopped {
             generation,
             terminals,
-        }) if generation == target => report_stopped(&generation, &terminals, json, &subject),
-        Ok(stop::Reply::Failure { code, detail }) => {
-            report_failure(&Failure { code, detail }, json)
+        }) if generation == target => {
+            let cleared = workspace.then(|| reservation.is_some_and(|r| r.finish()));
+            report_stopped(&generation, &terminals, cleared, json, &subject)
         }
+        Ok(stop::Reply::Failure { code, detail }) => report_failure(
+            &Failure {
+                checkpoint: None,
+                code,
+                detail,
+            },
+            json,
+        ),
         Ok(stop::Reply::Stopped { .. }) => report_failure(
             &failure(
                 "stop-failed",
@@ -1719,10 +1692,11 @@ pub(super) fn stop_generation(
 fn report_stopped(
     generation: &str,
     terminals: &[String],
+    checkpoint_cleared: Option<bool>,
     json: Format,
     subject: &str,
 ) -> Result<i32, String> {
-    let stopped = object! { generation, terminals };
+    let stopped = object! { generation, terminals, #[serde(flatten)] checkpoint: checkpoint_cleared.map(|checkpoint_cleared| object! { checkpoint_cleared }) };
     write_stdout(match json {
         Format::Human => format!("stopped {subject}: {}\n", terminals.join(", ")),
         Format::Json => json_line(&object! { schema_version: 1, stopped }),
@@ -2079,7 +2053,7 @@ pub(crate) mod tests {
         id: &str,
         opt: ((&str, &str), Option<&str>, bool, bool, bool),
     ) -> Vec<u8> {
-        use eon_workspace_protocol::v52::*;
+        use eon_workspace_protocol::v53::*;
         let (builds, name, term, attach, busy) = opt;
         let ok = Availability {
             available: true,
@@ -2120,7 +2094,7 @@ pub(crate) mod tests {
     }
 
     fn serve_replies(listener: UnixListener, replies: &[&[u8]]) -> UnixListener {
-        use eon_workspace_protocol::v52::{HEADER_BYTES, declared_message_len};
+        use eon_workspace_protocol::v53::{HEADER_BYTES, declared_message_len};
         use std::io::{Read, Write};
         for reply in replies {
             let (mut stream, _) = listener.accept().unwrap();
@@ -2134,8 +2108,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn old_workspace_stop_does_not_leave_a_checkpoint_reservation() {
+        use std::io::{Read, Write};
+        let id = "g1-11111111111111111111111111111111";
+        let base = TempDir::private();
+        let directory = private_generation_dir(&base, id);
+        let current = super::current_generation(&crate::fixtures::inputs()).unwrap();
+        super::Identity::initial(id, &current, None)
+            .publish(&directory)
+            .unwrap();
+        let socket = directory.join("eon.sock");
+        let listener = bind_private_socket(&socket);
+        let reservation = directory.join("recovery.stop-reservation");
+        let server = thread::spawn(move || {
+            let mut old =
+                fixture_runtime_reply(id, ((&current, &current), Some("w"), false, true, false));
+            old[4..6].copy_from_slice(&52u16.to_le_bytes());
+            let listener = serve_replies(listener, &[&old]);
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let want = super::stop::encode_request(id).unwrap();
+            let mut actual = vec![0; want.len()];
+            stream.read_exact(&mut actual).unwrap();
+            assert_eq!(actual, want);
+            assert!(
+                !reservation.exists(),
+                "a v52 owner cannot retire the v53 reservation"
+            );
+            stream
+                .write_all(
+                    &super::stop::encode_reply(&super::stop::Reply::Stopped {
+                        generation: id.into(),
+                        terminals: vec![],
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+        });
+        let inputs = crate::fixtures::inputs();
+        let ask = super::Ask::StopWindow(id);
+        assert_eq!(
+            super::stop_generation(&inputs, Namespace::standalone(&base), id, true, &ask, false,)
+                .unwrap(),
+            0
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
     fn read_only_inventory_preserves_build_roles_and_excludes_eonbase() {
-        use eon_workspace_protocol::v52::VERSION;
+        use eon_workspace_protocol::v53::VERSION;
         let id = "g1-11111111111111111111111111111111";
         let created = "g1-22222222222222222222222222222222";
         let active = "g1-33333333333333333333333333333333";
@@ -2324,7 +2348,7 @@ pub(crate) mod tests {
 
     #[test]
     fn quit_asks_only_while_busy_in_window_language() {
-        use eon_workspace_protocol::v52::{BusyTerminal, TargetId, TerminalTarget};
+        use eon_workspace_protocol::v53::{BusyTerminal, TargetId, TerminalTarget};
         let mut record = super::dead_generation("g1", "current", "/runtime".into(), "ended");
         let sessions = ["terminal-1".to_owned(), "terminal-2".to_owned()];
         let busy = |names: &[&str], omitted| BusyTerminals {
@@ -2418,7 +2442,7 @@ pub(crate) mod tests {
 
     #[test]
     fn window_json_leaves_out_labels_only_when_asked() {
-        use eon_workspace_protocol::v52::{BusyTerminal, TargetId, TerminalTarget};
+        use eon_workspace_protocol::v53::{BusyTerminal, TargetId, TerminalTarget};
         let mut record = super::dead_generation("g1", "current", "/runtime".into(), "ended");
         record.name = Some("client-acme-window".into());
         record.state = "live";
@@ -2662,12 +2686,17 @@ pub(crate) mod tests {
             (Some("dds.sock"), "symlink to a dead socket"),
             (Some("DDS.sock"), "dead"),
         ] {
-            let runtime = TempDir::private();
+            let root = TempDir::private();
+            let id = "g1-00000000000000000000000000000001";
+            let runtime = generation_directory(&root, id);
+            crate::supervisor::prepare_runtime(&runtime).unwrap();
             for name in ["eon.sock", "update.sock", "dds.sock"] {
                 drop(UnixListener::bind(runtime.join(name)).unwrap());
             }
             symlink("/old/eon", runtime.join("eon")).unwrap();
-            fs::write(runtime.join("identity"), "identity").unwrap();
+            super::Identity::initial(id, id, None)
+                .publish(&runtime)
+                .unwrap();
             fs::set_permissions(runtime.join("identity"), fs::Permissions::from_mode(0o600))
                 .unwrap();
             let Some(name) = kept else {
@@ -2709,7 +2738,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_busy_listener_neither_stalls_nor_loses_its_socket() {
-        let runtime = TempDir::private();
+        let root = TempDir::private();
+        let runtime = super::generation_directory(
+            &root,
+            &super::current_generation(&crate::fixtures::inputs()).unwrap(),
+        );
+        crate::supervisor::prepare_runtime(&runtime).unwrap();
         drop(std::os::unix::net::UnixListener::bind(runtime.join("eon.sock")).unwrap());
         let busy = runtime.join("update.sock");
         let (_listener, _queued) = eon_process::testing::busy_listener(&busy);
@@ -2734,7 +2768,7 @@ pub(crate) mod tests {
 
     #[test]
     fn listing_distinguishes_unknown_and_known_terminals() {
-        use eon_workspace_protocol::v52::VERSION;
+        use eon_workspace_protocol::v53::VERSION;
         use std::io::ErrorKind::WouldBlock;
         assert_eq!(
             size_of::<Option<super::KnownTerminals>>(),

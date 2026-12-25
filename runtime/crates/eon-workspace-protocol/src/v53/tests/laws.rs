@@ -1,4 +1,4 @@
-//! The laws of EONW v52 (EON-C10, C11, C28, C39), fuzzed with proptest.
+//! The laws of EONW v53 (EON-C10, C11, C28, C39), fuzzed with proptest.
 //! Requests, which any same-UID process may send a supervisor, have a
 //! structural strategy; responses and subscription messages grow from seed
 //! values by byte sweeps. Each law is stated once, for every codec it binds.
@@ -58,12 +58,12 @@ impl<T: Clone + Debug + PartialEq> Codec<T> {
     }
 
     /// `bytes`, the encoding of `value`, decode to it; its frame length is
-    /// its whole encoding, which keeps the `EONW` and version 52 prefix and
+    /// its whole encoding, which keeps the `EONW` and version 53 prefix and
     /// is never a Reserved Stop.
     fn round_trips(&self, value: &T, bytes: &[u8]) -> Law {
         prop_assert_eq!((self.decode)(bytes), Ok(value.clone()));
         prop_assert_eq!((self.len)(bytes), Ok(bytes.len()));
-        prop_assert_eq!(&bytes[..6], b"EONW\x34\x00");
+        prop_assert_eq!(&bytes[..6], b"EONW\x35\x00");
         prop_assert_eq!(stop::version(bytes), Some(VERSION));
         prop_assert!(!stop::is_reserved(bytes));
         Ok(())
@@ -127,6 +127,7 @@ impl<T: Clone + Debug + PartialEq> Codec<T> {
 fn responses() -> (Vec<Response>, Vec<LifecycleResponse>) {
     let pane = || terminal_target(TargetId::Pane("p2".into()), "terminal-2");
     let failure = Failure {
+        checkpoint: None,
         code: "busy".into(),
         detail: "no".into(),
     };

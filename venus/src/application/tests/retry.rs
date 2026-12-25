@@ -457,7 +457,7 @@ fn replacement_peer_helper() {
 
 #[test]
 fn visible_pane_role_swaps_preserve_endpoint_pin_and_retry_state() {
-    use eon_workspace_protocol::v52::Response::Snapshot;
+    use eon_workspace_protocol::v53::Response::Snapshot;
     let peer = OrbitPeer::new("col");
     let p1 = b"/tmp/p1.sock".to_vec();
     let p2 = peer.socket.as_os_str().as_encoded_bytes().to_vec();
@@ -554,7 +554,7 @@ fn visible_pane_role_swaps_preserve_endpoint_pin_and_retry_state() {
 fn deliberate_popup_close_defers_orbit_loss_without_hiding_failures() {
     use {
         ConnectionState::Lost, TransportEvent::Server, WorkspaceEvent::*, chrome::JumpRig,
-        eon_workspace_protocol::v52::Failure,
+        eon_workspace_protocol::v53::Failure,
     };
     let base = busy_window_snapshot(b"/p1".to_vec());
     let mut shown = base.clone();
@@ -593,6 +593,7 @@ fn deliberate_popup_close_defers_orbit_loss_without_hiding_failures() {
         };
         let kept = answer(0, true, Some((shown.workspace.clone(), target.clone())));
         let refused = Response(WorkspaceResponse::Failure(Failure {
+            checkpoint: None,
             code: "refused".into(),
             detail: "busy".into(),
         }));

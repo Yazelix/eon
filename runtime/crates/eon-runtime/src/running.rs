@@ -7,7 +7,7 @@ use super::{
     supervisor::supervisor_lock_path,
     windows::{canonical_window_id, valid_window_id},
 };
-use eon_workspace_protocol::v52::{
+use eon_workspace_protocol::v53::{
     MAX_RUNNING_WINDOWS, RunningWindows, Snapshot, WindowEntry, WindowState,
 };
 use std::{

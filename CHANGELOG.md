@@ -86,6 +86,16 @@ names the old key and its replacement.
   may still be running. This request was not sent.` Before, it said `cannot
   connect to supervisor` and advised using another `eon`. The code
   `supervisor-unavailable` and exit status 4 stay (`eon-eon-agent-lr8sx.49`).
+- A replacement supervisor on the same boot restores the sessions, tabs, pane
+  labels and persistent popups of a local window. It verifies surviving Orbit
+  runs before attaching and shows stopped slots for missing runs. Inspect and
+  session listings report recovery damage. A crash with no surviving terminals
+  releases the old window and opens a fresh one in the same bare launch once
+  its residue is safe to clean. An unsafe checkpoint reports its path and how
+  to recover. After
+  repair, Start can continue in the same window. Window Stop reports
+  checkpoint clearance in JSON.
+
 - EON-C32 becomes Partially proved on x86_64 Linux: installed proof of changed
   CPU temperature thresholds, of the critical temperature level, of the opt-in
   NVIDIA GPU chip, and of the level dots and red critical outline on a recorded

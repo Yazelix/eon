@@ -103,7 +103,7 @@ fn checkpoint_nested_v1_field_order_has_independent_golden_bytes() {
     assert_eq!(expected.encode().unwrap(), bytes);
 }
 
-fn fixture() -> Checkpoint {
+pub(crate) fn fixture() -> Checkpoint {
     let mut checkpoint = empty();
     checkpoint.core.shown_session = Some("s1".into());
     checkpoint.core.terminal_id_high_water = 50;
@@ -449,7 +449,7 @@ fn checkpoint_rejects_truncation_invalid_tags_and_unconsumed_bytes() {
     );
 }
 
-fn full_slots(length: usize) -> Checkpoint {
+pub(crate) fn full_slots(length: usize) -> Checkpoint {
     let mut checkpoint = fixture();
     checkpoint.core.sessions.truncate(1);
     checkpoint.sections.clear();

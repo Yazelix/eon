@@ -924,10 +924,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
             return Err(error);
         }
     };
-    let _cleanup = GenerationCleanup {
-        runtime: &runtime,
-        log: &log,
-    };
+    let cleanup = GenerationCleanup::new(&runtime, &log);
     control.0.enable_cleanup();
     update.0.enable_cleanup();
     let last = if venus.is_some() {
@@ -960,6 +957,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         &settings.config,
         &lifecycle,
         &base,
+        &cleanup,
         &runtime,
         generation,
         LaunchMode::Workspace,

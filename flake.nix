@@ -9,6 +9,11 @@
   };
 
   inputs = {
+    # R9 exercises the unmodified pre-reservation cleaner.
+    r9-baseline = {
+      url = "github:Yazelix/eon/8dde993e5953468ee19fc57fb907ed228acc5959";
+      flake = false;
+    };
     nixpkgs.url = "github:NixOS/nixpkgs/567a49d1913ce81ac6e9582e3553dd90a955875f";
     crane.url = "github:ipetkov/crane/79fd63528501446749c09f08cad486a58c7d173e";
     rust-overlay = {
@@ -54,6 +59,7 @@
   outputs =
     {
       self,
+      r9-baseline,
       nixpkgs,
       nixpkgs-zig,
       rust-overlay,
@@ -77,6 +83,8 @@
             inherit system;
             overlays = [ rust-overlay.overlays.default ];
           };
+          r9CompatFilter = "test(=supervisor::update::handoff::tests::recovery_stop::reservation_survives_owner_exit_and_releases_on_cli_death)";
+          r9ProductFilter = "not (${r9CompatFilter})";
           rustToolchain = pkgs.rust-bin.stable."1.100.0".default;
           darwinRustTarget = "aarch64-apple-darwin";
           devRustToolchain =
@@ -267,6 +275,22 @@
             outputHashes."libghostty-vt-0.2.1" = "sha256-Wl/JOS2KD/s+fiUz5W2bgXt07gLhwWO9MkPWik/9/gs=";
             outputHashes."rune-0.0.1" = "sha256-Mb7aqbnfdNDXxpR7NiGxlE/dnS5vvFLIv+ywM0qjCtY=";
           };
+          r9Baseline = rustPlatform.buildRustPackage {
+            pname = "eon-r9-baseline";
+            inherit ((builtins.fromTOML (builtins.readFile "${r9-baseline}/eon/crates/eon/Cargo.toml")).package) version;
+            src = r9-baseline;
+            cargoLock = {
+              lockFile = "${r9-baseline}/Cargo.lock";
+              # Fixed with the historical lock, independently of the product's pins.
+              outputHashes."dpi-0.1.1" = "sha256-5PryoOJXKGW/5cGtDynPnyTwk5kZg5azgeDbYSj0Q9k=";
+              outputHashes."libghostty-vt-0.2.1" = "sha256-Wl/JOS2KD/s+fiUz5W2bgXt07gLhwWO9MkPWik/9/gs=";
+              outputHashes."rune-0.0.1" = "sha256-6Vx7hGY/3MpGj8U4JGXVw1jOKhM6dMqSyni+Gq3Dlpc=";
+            };
+            cargoBuildFlags = [ "--locked" "-p" "eon" "--bin" "eon" ];
+            strictDeps = true;
+            doCheck = false;
+          };
+          r9BaselineCli = "${r9Baseline}/bin/eon";
           venusRuneGraphCheck = let
             winitPatch = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).patch.crates-io.winit;
             winitSource = "${winitPatch.git}?rev=${winitPatch.rev}#${builtins.substring 0 8 winitPatch.rev}";
@@ -1444,7 +1468,7 @@
                 eonNextestFlags=(--cargo-profile release --build-jobs "$NIX_BUILD_CORES"
                   "''${eonTestFlags[@]}" --show-progress=none --no-fail-fast)
                 ${pkgs.rust.envVars.setEnv} cargo nextest run "''${eonNextestFlags[@]}" \
-                  --test-threads "$NIX_BUILD_CORES"
+                  --test-threads "$NIX_BUILD_CORES" -E '${r9ProductFilter}'
                 ${pkgs.rust.envVars.setEnv} cargo nextest run "''${eonNextestFlags[@]}" \
                   --run-ignored only --test-threads 1
                 ${pkgs.rust.envVars.setEnv} cargo test --profile release -j "$NIX_BUILD_CORES" \
@@ -1674,14 +1698,17 @@
             installCargoArtifactsMode = "use-symlink";
           });
           testTools = import ./nix/test-tools.nix { inherit pkgs; };
-          eonTests = (craneLib.overrideScope (_: _: {
+          packagedNextest = (craneLib.overrideScope (_: _: {
             inherit inheritCargoArtifactsHook;
-          })).cargoNextest (eonTestArgs // {
+          })).cargoNextest;
+          eonTestCheckArgs = eonTestArgs // {
             cargoArtifacts = eonTestCargoArtifacts;
             doInstallCargoArtifacts = false;
             allowedReferences = [ ];
             ORBIT_BIN = "${orbitPackage}/bin/${workspacePackages.orbit}";
-          } // quickSearchTestEnvironment // {
+            cargoNextestExtraArgs = ''--config-file ${./.config/nextest.toml} --profile nix-eon-check --no-fail-fast --no-tests fail --test-threads "$NIX_BUILD_CORES"'';
+          };
+          eonTests = packagedNextest (eonTestCheckArgs // quickSearchTestEnvironment // {
             # Build sandboxes without unprivileged user namespaces (GitHub's Ubuntu runners) skip
             # the bwrap PID-namespace test with a diagnostic; hosts that have them still run it, and
             # eon-test does not set this, so it fails there when bwrap cannot start (eon-w5udv).
@@ -1691,7 +1718,7 @@
               nushellPackage # Runtime command round-trips.
               pkgs.jq # Test inventory in preCheck.
             ] ++ testTools.common;
-            cargoNextestExtraArgs = ''--config-file ${./.config/nextest.toml} --profile nix-eon-check --no-fail-fast --no-tests fail --test-threads "$NIX_BUILD_CORES"'';
+            cargoNextestExtraArgs = eonTestCheckArgs.cargoNextestExtraArgs + " -E '${r9ProductFilter}'";
             preCheck = ''
               eonTestBuildTmpdir="$TMPDIR"
               export TMPDIR=/dev/shm
@@ -1699,7 +1726,8 @@
               (
                 set -o pipefail
                 cargo nextest list --cargo-profile "$CARGO_PROFILE" ${eonTestArgs.cargoExtraArgs} \
-                  --config-file ${./.config/nextest.toml} --profile nix-eon-check --message-format json | jq -ce '
+                  --config-file ${./.config/nextest.toml} --profile nix-eon-check \
+                  -E '${r9ProductFilter}' --message-format json | jq -ce '
                     (."rust-build-meta".platforms | .host.libdir, .targets[].libdir) =
                       {status: "unavailable", reason: "build-only"}
                   '
@@ -1713,6 +1741,13 @@
               cargo test --profile "$CARGO_PROFILE" ${eonTestArgs.cargoExtraArgs} --doc
               export TMPDIR="$eonTestBuildTmpdir"
             '';
+          });
+          eonR9Compat = packagedNextest (eonTestCheckArgs // {
+            pname = "eon-r9-compat";
+            EON_R9_BASELINE_CLI = r9BaselineCli;
+            nativeCheckInputs = testTools.common;
+            cargoNextestExtraArgs = eonTestCheckArgs.cargoNextestExtraArgs + " -E '${r9CompatFilter}' --success-output immediate";
+            preCheck = "export TMPDIR=/dev/shm";
           });
           accelerandoGrant = import ./nix/notices/accelerando-grant.nix { inherit lib; };
           accelerandoCheck = import ./nix/accelerando-check.nix {
@@ -2159,7 +2194,7 @@
             for operand in "" -c; do check 2 ${tools.cc} -arch "$operand" </dev/null; done
             check 2 ${tools.cc} -arch </dev/null
           '';
-          eonTest = import ./nix/test-sandbox.nix { inherit pkgs rustToolchain; };
+          eonTest = import ./nix/test-sandbox.nix { inherit pkgs rustToolchain r9BaselineCli r9CompatFilter; };
         in
         {
           # The installer, the manual bundle, the release files, the demo recorder
@@ -2309,6 +2344,7 @@
             eon-update-launch-environment = updateLaunchEnvironmentCheck;
             eon-tests = eonTests;
             venus-vulkan-drivers = import ./nix/venus-vulkan-drivers-check.nix { inherit pkgs venusVulkanDrivers venusPackage nvidiaIcdStager; };
+            eon-r9-compat = eonR9Compat;
             bundle-relink = bundleRelink.tree;
             bundle-launch = bundleRelink.launch;
           } // orbitChecks;

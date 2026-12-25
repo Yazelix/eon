@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Venus reads recovered workspace state over EONW v53. Stopped panes and
+  popups receive no terminal input. A recovered popup whose configuration
+  entry was removed keeps its saved label.
 - VEN-C31 becomes Partially proved: a budget refusal and its resync in a running
   Eon and three device-loss recovery cases are still open. Behavior is unchanged
   (`eon-so8o.4`).

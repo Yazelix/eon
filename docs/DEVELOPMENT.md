@@ -220,6 +220,20 @@ failures exit 101. Use the exit status to decide whether the run passed.
 A test that passes on its bead-linked retry still appears as `FLAKY` and counts
 toward `(K flaky)` in the summary, and the proof record names it with its flake bead.
 
+On Linux, `checks.x86_64-linux.eon-tests` runs the regular packaged tests
+and produces the test inventory that the Linux product packages require.
+`checks.x86_64-linux.eon-r9-compat` runs the single R9 case that exercises
+the Stop reservation with the historical CLI. To run both packaged checks:
+
+```sh
+nix build --no-link .#checks.x86_64-linux.eon-tests .#checks.x86_64-linux.eon-r9-compat
+```
+
+Both `eon-test` and Darwin's `workspace-tests` job run the full R9 coverage.
+They supply the CLI built from the pinned old source and its Cargo lock
+automatically. Product builds and installations have no historical CLI
+dependency.
+
 Stress runs (`--stress-count`, `--stress-duration`) invoke the pinned patched
 `cargo-nextest` directly with the default `--no-fail-fast`, which an explicit
 failure control before `--` overrides, printing `Summary [...] ...
