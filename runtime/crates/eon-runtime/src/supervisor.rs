@@ -2754,7 +2754,7 @@ impl SupervisorState {
                     focus: true,
                 },
             };
-            match dispatch_as(
+            match dispatch_expected(
                 Incoming::Request(request),
                 Principal::Owner,
                 self,
@@ -2762,6 +2762,7 @@ impl SupervisorState {
                 config,
                 runtime,
                 generation,
+                Some(&pending.workspace),
             ) {
                 Dispatched::Reply(ControlResponse::Workspace(Response::Failure(error)), _) => {
                     Some(error)
@@ -4929,6 +4930,27 @@ fn dispatch_as(
     runtime: &Path,
     generation: &str,
 ) -> Dispatched {
+    dispatch_expected(
+        incoming, principal, state, inputs, config, runtime, generation, None,
+    )
+}
+
+/// The one-shot recovery launch must not follow an implicit change of shown
+/// session. External callers retain ordinary routing and wire semantics.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "dispatch scope and expected session"
+)]
+fn dispatch_expected(
+    incoming: Incoming,
+    principal: Principal,
+    state: &mut SupervisorState,
+    inputs: &Inputs,
+    config: &Path,
+    runtime: &Path,
+    generation: &str,
+    expected: Option<&str>,
+) -> Dispatched {
     let request = match incoming {
         Incoming::Stop(target) => {
             super::diagnostics::bench_trace("dispatch_begin", "");
@@ -4966,7 +4988,25 @@ fn dispatch_as(
     if state.stopping.is_none() {
         reconcile(state, inputs, config);
     }
-    let required = match admit_request(principal, &request, state, generation) {
+    let expected_error = |state: &SupervisorState| {
+        expected
+            .filter(|expected| {
+                !state
+                    .workspaces
+                    .as_ref()
+                    .is_some_and(|set| set.snapshot().workspace == *expected)
+            })
+            .map(|_| {
+                failure(
+                    "session-changed",
+                    "the recovered session is no longer shown",
+                )
+            })
+    };
+    let required = match expected_error(state).map_or_else(
+        || admit_request(principal, &request, state, generation),
+        Err,
+    ) {
         Ok(required) => required,
         Err(error) => {
             super::diagnostics::bench_trace("dispatch_end", "");
@@ -4980,6 +5020,11 @@ fn dispatch_as(
     if required.effects.contains(admission::Effect::Run)
         && let Err(error) = state.repair_before_start(inputs, config)
     {
+        return Dispatched::Reply(refused(&request.action, error), false);
+    }
+    // Check again after publication waits, which can serve independent
+    // navigation before the ordinary request takes its effect.
+    if let Some(error) = expected_error(state) {
         return Dispatched::Reply(refused(&request.action, error), false);
     }
     if matches!(request.action, Action::Subscribe { .. }) && state.stopping.is_none() {
