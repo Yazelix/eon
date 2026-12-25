@@ -312,7 +312,7 @@ fn repaired_checkpoint_allows_start_in_the_same_window_after_preservation() {
         &root,
     )
     .unwrap();
-    let mut state = tests::admission_state(&root, Some(set), vec![live]);
+    let mut state = crate::supervisor::tests::admission_state(&root, Some(set), vec![live]);
     state.start_pump = pump;
     state.registry_worker = Some(session_registry::Worker::start(registry.clone()).unwrap());
     state
