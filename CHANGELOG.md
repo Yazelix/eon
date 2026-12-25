@@ -16,6 +16,8 @@ names the old key and its replacement.
 - Keeping the Attention Inbox open no longer causes Venus to spin a CPU core
   when an entry's age timer fires, when the window is occluded, or during GPU
   recovery (`eon-xa62h`).
+- Output that switches a terminal's width with DECCOLM no longer ends a tall
+  terminal by crossing the 100,000-cell limit (`eon-6sz3w`, ORB-C6).
 - A pane where Claude Code asks whether to trust an `--add-dir` folder now shows
   as needing input with the newer wording of Claude Code 2.1.348 and 2.1.354, and
   when the pane is too short to show the top of the question but still shows both

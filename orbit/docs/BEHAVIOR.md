@@ -758,11 +758,13 @@ the rows times the cell height of the client's last size, without its padding
 in-band size report when a program sets the mode, through a callback that
 returns the size Orbit last gave the PTY, so the answers and the PTY agree. A
 program's own switch to 132 or 80 columns (DECCOLM, with mode 40 set) resizes
-libghostty's grid but changes neither. Orbit starts the child at 80x24 before
-any client sends a size, and no cell size is known until one does: the pixel
-fields and the pixel answers are then zero, so a program that reads its size
-at startup, such as the first program in a popup, sees the real size only
-after the SIGWINCH that the client's size brings.
+libghostty's grid but changes neither. A switch that would pass the
+100,000-cell limit gets fewer columns, such as 125 at 800 rows. Pointer input
+follows the grid as it is now. Orbit starts the child at 80x24 before any
+client sends a size, and no cell size is known until one does: the pixel fields
+and the pixel answers are then zero, so a program that reads its size at
+startup, such as the first program in a popup, sees the real size only after
+the SIGWINCH that the client's size brings.
 
 The real-PTY pixel-size check reads the PTY's size with `TIOCGWINSZ` from the
 child's terminal, 80x24 with zero pixels before any client size, and has the
@@ -772,6 +774,10 @@ padding: the PTY holds 450x340 pixels, and the same questions answer 450x340,
 9x17 and 50x20, before and after the child switches to 132 columns. With the
 padded surface in the pixel fields, without the callback, or with a callback
 that derives the cell size from libghostty's grid, the check failed.
+
+Two DECCOLM tests in [tests/lifecycle.rs](../tests/lifecycle.rs) check the
+125 columns at 800 rows, the word under a double-click after a switch, and a
+mouse report past the client's own width.
 
 ## Kitty graphics placements
 

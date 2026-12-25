@@ -20,7 +20,7 @@ use libghostty_vt::{
     terminal::ScrollViewport,
 };
 use orbit_protocol::{
-    Frame,
+    Frame, MAX_CELLS,
     management::{LeaseInput, Refusal},
     session::{
         self, ClientMessage, ClipboardLocation, Metadata, ScrollOutcome, ServerMessage,
@@ -371,6 +371,7 @@ impl Orbit {
                 Ok(len) => {
                     let watched = self.pointer.watch(&self.terminal)?;
                     self.terminal.vt_write(&data[..len]);
+                    self.sync_surface_after_output()?;
                     self.extractor.below = None;
                     if let Some(tracked_before) = watched {
                         self.pointer.after_output(&self.terminal, tracked_before)?;
@@ -511,6 +512,46 @@ impl Orbit {
         self.terminal
             .is_mouse_tracking()
             .map_err(|_| errno(libc::EIO))
+    }
+
+    /// Keeps PTY-driven grid resizes within MAX_CELLS (ORB-C6) and syncs the
+    /// pointer surface to the live grid without changing pty_size (ORB-C16).
+    fn sync_surface_after_output(&mut self) -> io::Result<()> {
+        let eio = |_| errno(libc::EIO);
+        let s = &mut self.surface;
+        let mut cols = self.terminal.cols().map_err(eio)?;
+        let rows = self.terminal.rows().map_err(eio)?;
+        if usize::from(cols) * usize::from(rows) > MAX_CELLS {
+            cols = (MAX_CELLS / usize::from(rows)) as u16;
+            let sync = self.terminal.mode(Mode::SYNC_OUTPUT).map_err(eio)?;
+            let in_band = self.terminal.mode(Mode::IN_BAND_RESIZE).map_err(eio)?;
+            if in_band {
+                self.terminal
+                    .set_mode(Mode::IN_BAND_RESIZE, false)
+                    .map_err(eio)?;
+            }
+            self.terminal
+                .resize(cols, rows, s.cell_width, s.cell_height)
+                .map_err(eio)?;
+            if sync {
+                self.terminal
+                    .set_mode(Mode::SYNC_OUTPUT, true)
+                    .map_err(eio)?;
+            }
+            if in_band {
+                self.terminal
+                    .set_mode(Mode::IN_BAND_RESIZE, true)
+                    .map_err(eio)?;
+            }
+        }
+        if cols != s.cols {
+            s.cols = cols;
+            s.screen_width = u32::from(cols)
+                .saturating_mul(s.cell_width)
+                .saturating_add(s.padding_left)
+                .saturating_add(s.padding_right);
+        }
+        Ok(())
     }
 
     /// The mouse input a pointer phase sends the terminal on its route: a left
@@ -1296,5 +1337,31 @@ mod tests {
                 .raw_os_error(),
             Some(libc::ESRCH)
         );
+    }
+
+    #[test]
+    fn clamp_keeps_sync_output_and_in_band_resize() {
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let command = ["/bin/sh", "-c", "true"].map(OsString::from);
+        let mut orbit = Orbit::spawn(&command, None, None, 50, 800, false).unwrap();
+        let cases: [(&[u8], &[u8], bool); 2] = [
+            (b"\x1b[?2048h", b"\x1b[?40h\x1b[?3h\x1b[?2026h", true),
+            (b"\x1b[?2026l\x1b[?2048l\x1b[?3l", b"\x1b[?3h", false),
+        ];
+        for (setup, switch, expected) in cases {
+            orbit.terminal.vt_write(setup);
+            assert_eq!(orbit.writes_pending(), expected);
+            orbit.writes.0.borrow_mut().clear();
+
+            orbit.terminal.vt_write(switch);
+            assert_eq!(orbit.terminal.mode(Mode::SYNC_OUTPUT).unwrap(), expected);
+            orbit.sync_surface_after_output().unwrap();
+            assert_eq!(orbit.terminal.cols().unwrap(), 125);
+            assert_eq!(orbit.terminal.mode(Mode::SYNC_OUTPUT).unwrap(), expected);
+            assert_eq!(orbit.terminal.mode(Mode::IN_BAND_RESIZE).unwrap(), expected);
+            assert_eq!(orbit.synchronized(1_000).unwrap(), expected);
+            assert!(!orbit.writes_pending());
+        }
+        let _ = orbit.child.take().unwrap().wait();
     }
 }

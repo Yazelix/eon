@@ -17,7 +17,7 @@ use std::{
     ops::ControlFlow::{self, Break, Continue},
     os::unix::{
         ffi::OsStringExt,
-        fs::{MetadataExt, PermissionsExt},
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -418,12 +418,18 @@ impl Client {
         }
     }
 
+    fn dims(&self) -> (u16, u16) {
+        (self.frame.dimensions.cols, self.frame.dimensions.rows)
+    }
+
     fn select(&mut self, action: SelectionAction) -> TestResult {
-        let finishing = matches!(action, SelectionAction::Finish { .. });
-        if !finishing {
+        if !matches!(action, SelectionAction::Finish { .. }) {
             return self.request_frame(&ClientMessage::Selection(action));
         }
+        self.finish_selection(action, true)
+    }
 
+    fn finish_selection(&mut self, action: SelectionAction, copied: bool) -> TestResult {
         write_message(self.reader.get_mut(), &ClientMessage::Selection(action))?;
         let ServerMessage::SelectionFinished {
             frame_revision: revision,
@@ -437,13 +443,15 @@ impl Client {
         assert_eq!(frame.revision, revision);
         assert!(frame.revision > self.frame.revision);
         self.frame = *frame;
-        assert!(matches!(
-            read_message(&mut self.reader)?,
-            ServerMessage::CopiedText {
-                location: session::ClipboardLocation::Selection,
-                ..
-            }
-        ));
+        if copied {
+            assert!(matches!(
+                read_message(&mut self.reader)?,
+                ServerMessage::CopiedText {
+                    location: session::ClipboardLocation::Selection,
+                    ..
+                }
+            ));
+        }
         Ok(())
     }
 
@@ -2813,4 +2821,148 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
     assert_eq!(tombstone.outcome, ProcessOutcome::ExitCode(23));
     drop(replacement);
     Ok(())
+}
+
+fn pty_window_size(terminal: &Path) -> TestResult<[u16; 4]> {
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(terminal)?;
+    let size = rustix::termios::tcgetwinsize(&opened)?;
+    Ok([size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel])
+}
+
+fn spawn_deccolm(
+    name: &str,
+    cols: u16,
+    rows: u16,
+    body: &str,
+) -> TestResult<(TestDir, Server, Client, PathBuf)> {
+    let dir = TestDir::new(name)?;
+    let socket = dir.0.join("orbit.sock");
+    let script =
+        format!("stty -echo; tty > \"$1/tty\"; printf '\\033]0;READY\\007'; {body}; exit 7");
+    let server = Server(
+        server_command()
+            .arg(&socket)
+            .args(["--", "/bin/sh", "-c", &script, "sh"])
+            .arg(&dir.0)
+            .spawn()?,
+    );
+    let mut client = Client::attach(&socket)?;
+    client.wait_title("READY")?;
+    assert_eq!(client.dims(), (80, 24));
+    let tty = PathBuf::from(fs::read_to_string(dir.0.join("tty"))?.trim_end());
+    client.request_frame(&ClientMessage::Resize(SurfaceSize {
+        cols,
+        rows,
+        screen_width: u32::from(cols) * 10,
+        screen_height: u32::from(rows) * 18,
+        cell_width: 10,
+        cell_height: 18,
+        padding_top: 0,
+        padding_bottom: 0,
+        padding_left: 0,
+        padding_right: 0,
+    }))?;
+    assert_eq!(client.dims(), (cols, rows));
+    assert_eq!(pty_window_size(&tty)?, [rows, cols, cols * 10, rows * 18]);
+    Ok((dir, server, client, tty))
+}
+
+fn finish_deccolm(mut client: Client, server: Server) -> TestResult {
+    client.enter()?;
+    let deadline = Instant::now() + HANG;
+    loop {
+        match read_message_by(deadline, &mut client.reader)? {
+            ServerMessage::Exited { code: 7 } => break,
+            ServerMessage::Frame(frame) => client.frame = *frame,
+            other => return Err(format!("unexpected exit message: {other:?}").into()),
+        }
+    }
+    drop(client);
+    assert_eq!(server.wait()?.code(), Some(7));
+    Ok(())
+}
+
+#[test]
+fn deccolm_past_max_cells_keeps_orbit_alive() -> TestResult {
+    let (_dir, mut server, mut client, tty) = spawn_deccolm(
+        "deccolm-max-cells",
+        50,
+        800,
+        "IFS= read -r _; printf '\\033[?40h\\033[?3h\\033]0;SWITCHED\\007'; IFS= read -r _",
+    )?;
+    assert!(server.0.try_wait()?.is_none());
+
+    client.enter()?;
+    client.wait_title("SWITCHED")?;
+    assert!(server.0.try_wait()?.is_none());
+    assert_eq!(client.dims(), (125, 800));
+    assert_eq!(pty_window_size(&tty)?, [800, 50, 500, 14_400]);
+    finish_deccolm(client, server)
+}
+
+#[test]
+fn deccolm_narrow_click_does_not_fail_with_terminal_error() -> TestResult {
+    let (dir, server, mut client, tty) = spawn_deccolm(
+        "deccolm-pointer",
+        100,
+        24,
+        "IFS= read -r _; printf '\\033[?40h\\033[?3lhello world\\033]0;SWITCHED80\\007'; \
+         IFS= read -r _; printf '\\033[?40h\\033[?3h\\033[1;106Hwide\\033]0;SWITCHED132\\007'; \
+         IFS= read -r _; stty -icanon min 1 time 0; printf '\\033[?1000h\\033[?1006h\\033]0;MOUSE132\\007'; \
+         dd bs=1 count=11 of=\"$1/mouse\" 2>/dev/null; stty icanon; printf '\\033]0;MOUSE_READ\\007'; \
+         IFS= read -r _",
+    )?;
+    let press = |client: &mut Client, x, time_ns| {
+        client.select(SelectionAction::Begin {
+            frame_revision: client.frame.revision,
+            position: SelectionPosition { x, y: 9.0 },
+            time_ns,
+            modifiers: Modifiers::empty(),
+        })
+    };
+    let double_click = |client: &mut Client, x, time_ns: u64, expected: &str| -> TestResult {
+        let finish = SelectionAction::Finish {
+            position: SelectionPosition { x, y: 9.0 },
+            modifiers: Modifiers::empty(),
+        };
+        for (dt, copied) in [(0, false), (100_000_000, true)] {
+            press(client, x, time_ns + dt)?;
+            client.finish_selection(finish, copied)?;
+        }
+        assert_eq!(client.copy()?, Ok(expected.into()));
+        Ok(())
+    };
+    press(&mut client, 855.0, 1_000_000_000)?;
+    client.select(SelectionAction::Cancel)?;
+
+    client.enter()?;
+    client.wait_title("SWITCHED80")?;
+    assert_eq!(client.dims(), (80, 24));
+    assert_eq!(pty_window_size(&tty)?, [24, 100, 1000, 432]);
+
+    let err = press(&mut client, 855.0, 2_000_000_000).unwrap_err();
+    assert!(err.to_string().contains("code: InvalidInput"), "{err}");
+    double_click(&mut client, 5.0, 3_000_000_000, "hello")?;
+
+    client.enter()?;
+    client.wait_title("SWITCHED132")?;
+    assert_eq!(client.dims(), (132, 24));
+    assert_eq!(pty_window_size(&tty)?, [24, 100, 1000, 432]);
+    double_click(&mut client, 1055.0, 4_000_000_000, "wide")?;
+
+    client.enter()?;
+    client.wait_title("MOUSE132")?;
+    client.request(&ClientMessage::Mouse(session::MouseEvent {
+        action: session::MouseAction::Press,
+        button: Some(session::MouseButton::Left),
+        modifiers: Modifiers::empty(),
+        x: 1055.0,
+        y: 9.0,
+    }))?;
+    client.wait_title("MOUSE_READ")?;
+    assert_eq!(fs::read(dir.0.join("mouse"))?, b"\x1b[<0;106;1M");
+    finish_deccolm(client, server)
 }
